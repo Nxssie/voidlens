@@ -964,4 +964,67 @@ mod tests {
             DEMO_PIECES
         );
     }
+
+    #[test]
+    #[ignore = "needs the Vigía catalogue, Tesseract and the Spanish model"]
+    fn four_relics_select_the_right_cards_from_the_full_catalogue() {
+        let dir = crate::store::data_dir().unwrap();
+        let data = catalog::load(&dir, &RequestPacer::new()).unwrap();
+        let (tx, _rx, jobs, queue, generation) = harness();
+        let mut tail = Tail::default();
+        let mut log = String::new();
+        for relic in [
+            "XakuPrimeC",
+            "CitrinePrimeC",
+            "KhoraPrimeB",
+            "CitrinePrimeB",
+        ] {
+            log.push_str(&format!(
+                "ResourceLoader (/Lotus/Types/Game/Projections/T4VoidProjection{relic}Silver)\n"
+            ));
+        }
+        log.push_str("OpenVoidProjectionRewardScreen\nProjectionRewardChoice.lua: Got rewards\n");
+        log.push_str(&"ProjectionRewardChoice.lua: Missing icon data!\n".repeat(4));
+        log.push_str("ProjectionsCountdown.lua: Initialize timer\n");
+        for chunk in log.as_bytes().chunks(17) {
+            tail.feed(chunk, &generation, &tx, &jobs);
+        }
+        let job = queue.try_recv().unwrap();
+        assert_eq!(job.expected, 4);
+        assert_eq!(job.paths.len(), 4);
+        let pool = data.pool(&job.paths);
+        assert!(pool.len() >= 20, "only {} candidate rewards", pool.len());
+        let names = LocalizedNames::from_market_items(
+            "es",
+            &fs::read(dir.join("catalog/market.json")).unwrap(),
+        )
+        .unwrap();
+        let image = image::load_from_memory(include_bytes!(
+            "../../../app/src-tauri/tests/fixtures/reward-screen-es-4p-rescaled.png"
+        ))
+        .unwrap();
+        let result = replay_image(&image, &pool, &data.entries, &names).unwrap();
+        eprintln!(
+            "{} candidates, {} total. OCR: {result:?}",
+            pool.len(),
+            data.entries.len()
+        );
+        assert_eq!(
+            result
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            DEMO_PIECES
+        );
+        for (name, _) in &result {
+            assert_eq!(pool.iter().find(|p| &p.name == name).unwrap().ducats, 15);
+        }
+        tail.feed(
+            b"ProjectionRewardChoice.lua: Relic reward screen shut down\n",
+            &generation,
+            &tx,
+            &jobs,
+        );
+        assert!(!current(&job, &generation, REWARD_TTL));
+    }
 }
