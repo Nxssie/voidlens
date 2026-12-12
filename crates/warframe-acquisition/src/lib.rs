@@ -12,6 +12,7 @@ mod collection_prices;
 mod inventory;
 #[cfg(target_os = "linux")]
 mod linux_proc;
+mod localized_names;
 mod market;
 mod mastery;
 mod orchestrator;
@@ -43,6 +44,7 @@ pub use inventory::{
 };
 #[cfg(target_os = "linux")]
 pub use linux_proc::LinuxProc;
+pub use localized_names::{LocalizedNames, MARKET_ITEMS_URL, fetch_localized_names};
 pub use market::{
     MARKET_MIN_GAP, MarketPriceCache, MarketPriceSource, PriceLookup, RequestPacer,
     WarframeMarketHttp, WarmOutcome, lowest_sell_top, market_slug, slug_and_subtype,

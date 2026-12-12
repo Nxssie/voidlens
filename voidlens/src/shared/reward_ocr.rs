@@ -170,8 +170,23 @@ impl VisualRewardSource for ScreenRewardSource {
         candidates: CardCandidates<'_>,
     ) -> Result<Vec<(String, f32)>, &'static str> {
         let frames = self.capture.capture_candidates()?;
-        read_capture_candidates(&frames, &LATEST_MATCHED_RECT, |frame| {
-            read_cards_in(frame, candidates)
+        // A non-English client's titles are matched against its own spellings too, and reported
+        // under the names the caller offered.
+        let localized = crate::reward_locale::active_names()
+            .map(|names| crate::reward_locale::LocalizedCandidates::new(&names, candidates));
+        let offered = localized.as_ref().map_or(
+            candidates,
+            crate::reward_locale::LocalizedCandidates::candidates,
+        );
+        let read = read_capture_candidates(&frames, &LATEST_MATCHED_RECT, |frame| {
+            read_cards_in(frame, offered)
+        })?;
+        Ok(match &localized {
+            Some(localized) => read
+                .into_iter()
+                .map(|(name, score)| (localized.original(name), score))
+                .collect(),
+            None => read,
         })
     }
 }
@@ -501,7 +516,8 @@ pub fn use_bundled_tesseract(resource_dir: &Path) {
 /// does not need. What it costs is a little leading punctuation, which `normalise` drops before the
 /// match ever sees it.
 pub fn ocr_crop(image: &Path) -> Result<String, &'static str> {
-    run_tesseract(image, "11", None)
+    let languages = crate::reward_locale::tesseract_languages();
+    run_tesseract(image, "11", None, languages.as_deref())
 }
 
 /// Kiosk label slots: `--psm 6`, one uniform block of text.
@@ -513,13 +529,15 @@ pub fn ocr_crop(image: &Path) -> Result<String, &'static str> {
 /// that mass joins the segmentation and eats any glyphs touching it; `psm 6` makes the
 /// narrower claim (one ordered block) for a one-label crop.
 pub fn ocr_crop_block(image: &Path) -> Result<String, &'static str> {
-    run_tesseract(image, "6", None)
+    let languages = crate::reward_locale::tesseract_languages();
+    run_tesseract(image, "6", None, languages.as_deref())
 }
 
 fn run_tesseract(
     image: &Path,
     page_segmentation_mode: &str,
     whitelist: Option<&str>,
+    languages: Option<&str>,
 ) -> Result<String, &'static str> {
     let program = TESSERACT
         .get()
@@ -546,11 +564,50 @@ fn run_tesseract(
     command
         .arg(image)
         .args(["-", "--psm", page_segmentation_mode]);
+    // A non-English client draws its titles in its own language. Unset, tesseract reads English.
+    if let Some(languages) = languages {
+        command.args(["-l", languages]);
+    }
     if let Some(whitelist) = whitelist {
         command.args(["-c", &format!("tessedit_char_whitelist={whitelist}")]);
     }
     let text = command.output().map_err(|_| "tesseract is not available")?;
     Ok(String::from_utf8_lossy(&text.stdout).into_owned())
+}
+
+/// The language models the OCR engine can load, as `tesseract --list-langs` names them.
+///
+/// Asked of the same program and data directory [`run_tesseract`] uses, so a model installed
+/// somewhere the reader cannot see is not reported as available.
+pub fn installed_tesseract_languages() -> Vec<String> {
+    let program = TESSERACT
+        .get()
+        .cloned()
+        .unwrap_or_else(|| "tesseract".into());
+    let mut command = Command::new(&program);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    if let Some(directory) = program.parent().filter(|path| !path.as_os_str().is_empty()) {
+        command.args([
+            std::ffi::OsStr::new("--tessdata-dir"),
+            tessdata_dir_arg(directory).as_os_str(),
+        ]);
+    }
+    let Ok(output) = command.arg("--list-langs").output() else {
+        return Vec::new();
+    };
+    // The header line goes to stdout on some builds and stderr on others; only bare codes count.
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && line
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The `--tessdata-dir` value Tesseract can actually open.
