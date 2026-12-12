@@ -216,7 +216,9 @@ pub fn advise(
         recent.iter().map(|day| day.volume as f32).sum::<f32>() / recent.len().max(1) as f32;
     let liquid = daily_volume >= LIQUID_TRADES_PER_DAY;
 
-    let (verdict, reason) = if percentile >= HIGH_PERCENTILE {
+    // Ties count toward the displayed percentile. A constant market therefore
+    // scores 100% even though the seller would receive no premium.
+    let (verdict, reason) = if percentile >= HIGH_PERCENTILE && current > typical {
         (SellVerdict::SellNow, SellReason::HighForItsHistory)
     } else if percentile >= 50 && !liquid {
         (SellVerdict::SellNow, SellReason::SlowToSell)
@@ -341,6 +343,13 @@ mod tests {
             .map(|day| 10.0 + (day % 10) as f64)
             .collect::<Vec<_>>();
         history(&medians, volume)
+    }
+
+    #[test]
+    fn a_flat_price_is_not_a_premium() {
+        let advice = advise(&history(&[5.0; 90], 20), Some(5), None).unwrap();
+        assert_eq!(advice.verdict, SellVerdict::Neutral);
+        assert_eq!(advice.reason, SellReason::Typical);
     }
 
     #[test]
