@@ -1,0 +1,108 @@
+mod catalog;
+mod chart;
+use gpui::{
+    App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+};
+mod collection;
+mod overlay_window;
+mod reward_capture;
+mod store;
+mod watcher;
+
+// Share the same matcher, translations and log grammar as the legacy UI.
+#[path = "../../../app/src-tauri/src/reward_locale.rs"]
+mod reward_locale;
+#[allow(dead_code, clippy::collapsible_if)]
+#[path = "../../../app/src-tauri/src/reward_log.rs"]
+mod reward_log;
+#[allow(dead_code, clippy::manual_is_multiple_of)]
+#[path = "../../../app/src-tauri/src/reward_ocr.rs"]
+mod reward_ocr;
+
+mod reward_source {
+    use warframe_acquisition::RewardCatalogEntry;
+    #[derive(Clone, Copy)]
+    pub struct CardCandidates<'a> {
+        pub pool: &'a [RewardCatalogEntry],
+        pub catalog: &'a [RewardCatalogEntry],
+    }
+    pub trait VisualRewardSource {
+        fn choices(
+            &mut self,
+            candidates: CardCandidates<'_>,
+        ) -> Result<Vec<(String, f32)>, &'static str>;
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    // GPUI chooses the platform at startup. Keep Wayland enabled for other processes.
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_some() {
+        use std::os::unix::process::CommandExt;
+        return Err(std::process::Command::new(std::env::current_exe()?)
+            .args(std::env::args_os().skip(1))
+            .env_remove("WAYLAND_DISPLAY")
+            .exec()
+            .into());
+    }
+    let dir = store::data_dir()?;
+    store::init(&dir)?;
+    if store::command(&dir)? {
+        return Ok(());
+    }
+    Application::new().run(move |cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(1110.), px(744.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                app_id: Some("vigia".into()),
+                window_min_size: Some(size(px(990.), px(605.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Vigía · Arsenal Prime".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            |window, cx| cx.new(|cx| collection::Collection::start(dir, window, cx)),
+        )
+        .expect("No se pudo abrir la colección");
+    });
+    Ok(())
+}
+
+/// Exercise the same OCR and market worker without creating either GPUI window.
+fn check_replay(dir: &std::path::Path) -> anyhow::Result<()> {
+    use std::time::{Duration, Instant};
+    let (tx, rx) = async_channel::unbounded();
+    let demo = watcher::start(dir.into(), warframe_acquisition::RequestPacer::new(), tx);
+    demo.send(())?;
+    let deadline = Instant::now() + Duration::from_secs(42);
+    let mut last = String::new();
+    let mut id = None;
+    let mut live = 0;
+    while Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok(watcher::Message::Show(g, _, cards, true)) => {
+                if id.is_none() {
+                    anyhow::ensure!(cards.len() == 4, "Número de tarjetas inesperado");
+                    for card in &cards {
+                        println!(
+                            "{} · {} pl · {} duc.",
+                            card.name,
+                            card.price.map_or_else(|| "—".to_owned(), |p| p.to_string()),
+                            card.ducats
+                        );
+                    }
+                    id = Some(g);
+                }
+                live = cards.iter().filter(|c| c.live).count();
+            }
+            Ok(watcher::Message::Status(s)) => last = s,
+            Ok(watcher::Message::Hide(g)) if Some(g) == id => {
+                println!("{live}/4 ofertas en vivo · cierre confirmado");
+                return Ok(());
+            }
+            _ => std::thread::sleep(Duration::from_millis(40)),
+        }
+    }
+    anyhow::bail!("No se completó el ensayo. Último estado: {last}")
+}

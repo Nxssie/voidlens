@@ -1,0 +1,28 @@
+[workspace]
+
+[package]
+name = "vigia"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "pnm"] }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+async-channel = "2"
+warframe-acquisition = { path = "../../crates/warframe-acquisition" }
+rusqlite = "0.37"
+serde_json = "1"
+anyhow = "1"
+# xattr 0.2.3 (via zed-async-tar) still references libc::ENOATTR on Linux.
+libc = "=0.2.186"
+gpui = "=0.2.2"
+x11rb = { version = "0.13", features = ["shape"] }
+
+[profile.dev]
+debug = 0
+
+[dev-dependencies]
+tempfile = "3"

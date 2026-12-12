@@ -1,0 +1,967 @@
+use crate::{
+    catalog::{self, Catalog},
+    overlay_window::WindowRect,
+    reward_capture, reward_locale,
+    reward_log::{RewardLogEvent as Event, RewardLogMachine},
+    reward_ocr,
+    reward_source::{CardCandidates, VisualRewardSource},
+};
+use std::{
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+use warframe_acquisition::{
+    CollectionPriceCache, LocalizedNames, MARKET_MIN_GAP, MarketPriceSource, PriceLookup,
+    RequestPacer, RewardCatalogEntry, WarframeMarketHttp,
+};
+
+#[derive(Clone, Debug)]
+pub struct Card {
+    pub name: String,
+    pub ducats: u32,
+    pub price: Option<u32>,
+    pub live: bool,
+}
+pub enum Message {
+    Status(String),
+    Show(u64, WindowRect, Vec<Card>, bool),
+    Hide(u64),
+}
+type Sender = async_channel::Sender<Message>;
+
+/// The overlay sits below the card row, and the UI retires a demo by itself after this long. The
+/// watcher uses the same deadline so a demo read cannot publish after the UI has hidden it, and it
+/// schedules a generation-scoped `Hide` for the same instant.
+const DEMO_TTL: Duration = Duration::from_secs(9);
+/// Stop accepting results before the UI timeout, even if the close line never arrives.
+const REWARD_TTL: Duration = Duration::from_secs(9);
+const CATALOG_RETRY: Duration = Duration::from_secs(30);
+const JOB_POLL: Duration = Duration::from_millis(150);
+const READ_RETRY: Duration = Duration::from_millis(220);
+const LOG_POLL: Duration = Duration::from_millis(100);
+const MAX_CARRY: usize = 64 * 1024;
+const TIMER_MARKER: &str = "ProjectionsCountdown.lua: Initialize timer";
+
+/// The four genuine cards from the Spanish capture in `app/src-tauri/tests/fixtures`, under the
+/// warframe.market names the catalogue and the overlay use. The demo reads that screen with these
+/// as its pool, so the demo exercises the same matcher a real Spanish client goes through.
+const DEMO_PIECES: [&str; 4] = [
+    "Quassus Prime Handle",
+    "Sarofang Prime Handle",
+    "Nagantaka Prime Barrel",
+    "Alternox Prime Receiver",
+];
+
+fn status(tx: &Sender, text: impl Into<String>) {
+    let _ = tx.send_blocking(Message::Status(text.into()));
+}
+
+fn log_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("VIGIA_EE_LOG") {
+        return path.into();
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let suffix =
+        "steamapps/compatdata/230410/pfx/drive_c/users/steamuser/AppData/Local/Warframe/EE.log";
+    [
+        ".local/share/Steam",
+        ".steam/steam",
+        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+    ]
+    .iter()
+    .map(|base| home.join(base).join(suffix))
+    .find(|path| path.is_file())
+    .unwrap_or_else(|| home.join(".local/share/Steam").join(suffix))
+}
+
+struct Job {
+    id: u64,
+    paths: Vec<String>,
+    expected: usize,
+    started: Instant,
+}
+
+fn current(job: &Job, generation: &AtomicU64, ttl: Duration) -> bool {
+    generation.load(Ordering::SeqCst) == job.id && job.started.elapsed() < ttl
+}
+
+/// Publish a frame only while its job still owns the generation. The second check closes the
+/// window between the first check and the channel send: a `Closed` that lands while the send is
+/// blocked turns the just-sent frame into a `Hide` for the same generation. `Hide` is scoped to
+/// the generation it names, so this can never retract a newer overlay.
+fn publish(
+    tx: &Sender,
+    generation: &AtomicU64,
+    job: &Job,
+    ttl: Duration,
+    rect: WindowRect,
+    cards: &[Card],
+    demo: bool,
+) -> bool {
+    if !current(job, generation, ttl) {
+        return false;
+    }
+    if tx
+        .send_blocking(Message::Show(job.id, rect, cards.to_vec(), demo))
+        .is_err()
+    {
+        return false;
+    }
+    if !current(job, generation, ttl) {
+        let _ = tx.send_blocking(Message::Hide(job.id));
+        return false;
+    }
+    true
+}
+
+/// The demo's own generation, distinct from every log generation. Its expiry can then name the
+/// demo without touching a real reward screen, and a later demo or `Closed` retires it first.
+fn demo_job(generation: &AtomicU64) -> Job {
+    Job {
+        id: generation.fetch_add(1, Ordering::SeqCst) + 1,
+        paths: Vec::new(),
+        expected: DEMO_PIECES.len(),
+        started: Instant::now(),
+    }
+}
+
+fn demo_hide(generation: &AtomicU64, id: u64) -> Option<Message> {
+    (generation.load(Ordering::SeqCst) == id).then_some(Message::Hide(id))
+}
+
+fn schedule_demo_hide(tx: Sender, generation: Arc<AtomicU64>, id: u64) {
+    let _ = thread::Builder::new()
+        .name("demo-hide".into())
+        .spawn(move || {
+            thread::sleep(DEMO_TTL);
+            if let Some(message) = demo_hide(&generation, id) {
+                let _ = tx.send_blocking(message);
+            }
+        });
+}
+
+#[derive(Default)]
+struct Tail {
+    machine: RewardLogMachine,
+    paths: Vec<String>,
+    issued: bool,
+    /// Bytes after the last newline. The timer fallback needs whole lines even when a read ends
+    /// in the middle of one, which is what the per-chunk byte search used to miss.
+    carry: Vec<u8>,
+}
+
+impl Tail {
+    fn feed(
+        &mut self,
+        bytes: &[u8],
+        generation: &AtomicU64,
+        tx: &Sender,
+        jobs: &mpsc::Sender<Job>,
+    ) {
+        self.carry.extend_from_slice(bytes);
+        let complete = self
+            .carry
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |index| index + 1);
+        if complete == 0 {
+            if self.carry.len() > MAX_CARRY {
+                self.carry.clear();
+            }
+            return;
+        }
+        let lines = self.carry.drain(..complete).collect::<Vec<_>>();
+        for line in String::from_utf8_lossy(&lines).lines() {
+            for event in self.machine.observe_line(line) {
+                self.observe(event, generation, tx, jobs);
+            }
+            // Some clients omit the per-card log lines. The OCR matcher checks the layout itself,
+            // so the timer line alone is enough to start a read.
+            if line.contains(TIMER_MARKER) && self.machine.reward_window_open() {
+                self.submit(0, generation, jobs);
+            }
+        }
+    }
+
+    fn observe(
+        &mut self,
+        event: Event,
+        generation: &AtomicU64,
+        tx: &Sender,
+        jobs: &mpsc::Sender<Job>,
+    ) {
+        match event {
+            Event::BaselineRequested { relic_paths } => self.paths = relic_paths,
+            Event::RewardWindowOpened => {
+                // A new screen retires whatever the previous one left on display, including a
+                // demo, without letting its pending read publish again.
+                self.issued = false;
+                let old = generation.fetch_add(1, Ordering::SeqCst);
+                let _ = tx.send_blocking(Message::Hide(old));
+            }
+            Event::ChoicesReady {
+                expected_choices, ..
+            } => self.submit(expected_choices, generation, jobs),
+            Event::Closed => {
+                // The close is authoritative even when no timer line ever arrived: cancel the
+                // pending read and hide what this generation was showing.
+                let old = generation.fetch_add(1, Ordering::SeqCst);
+                let _ = tx.send_blocking(Message::Hide(old));
+                self.paths.clear();
+                self.issued = false;
+            }
+            _ => {}
+        }
+    }
+
+    fn submit(&mut self, expected: usize, generation: &AtomicU64, jobs: &mpsc::Sender<Job>) {
+        if self.issued {
+            return;
+        }
+        self.issued = true;
+        let _ = jobs.send(Job {
+            id: generation.load(Ordering::SeqCst),
+            paths: self.paths.clone(),
+            expected,
+            started: Instant::now(),
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LogIdentity {
+    dev: u64,
+    ino: u64,
+    created: Option<u64>,
+}
+
+impl LogIdentity {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            created: metadata
+                .created()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|since| since.as_secs()),
+        }
+    }
+}
+
+/// Whether the followed path is no longer the file this reader opened, or has been truncated.
+/// Both mean the old byte offset has no meaning: reopen at the end instead of replaying from zero,
+/// which is what would repeat an old mission's rewards.
+fn log_changed(identity: LogIdentity, current: &fs::Metadata, offset: u64) -> bool {
+    let now = LogIdentity::of(current);
+    now.dev != identity.dev
+        || now.ino != identity.ino
+        || now.created != identity.created
+        || current.len() < offset
+}
+
+struct LogFile {
+    file: File,
+    identity: LogIdentity,
+    offset: u64,
+}
+
+impl LogFile {
+    /// Attach at the end: the log may hold hours of earlier missions and none of it is this
+    /// session's. A missing path is the caller's wait state, not an error to report here.
+    fn open(path: &Path) -> std::io::Result<Self> {
+        let mut file = File::open(path)?;
+        let metadata = file.metadata()?;
+        let offset = file.seek(SeekFrom::End(0))?;
+        Ok(Self {
+            file,
+            identity: LogIdentity::of(&metadata),
+            offset,
+        })
+    }
+
+    fn changed(&self, path: &Path) -> bool {
+        fs::metadata(path).map_or(true, |metadata| {
+            log_changed(self.identity, &metadata, self.offset)
+        })
+    }
+
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.file.read(buffer)?;
+        self.offset += read as u64;
+        Ok(read)
+    }
+}
+
+fn follow(tx: Sender, generation: Arc<AtomicU64>, jobs: mpsc::Sender<Job>) {
+    let path = log_path();
+    let mut waiting = false;
+    while !tx.is_closed() {
+        let mut log = match LogFile::open(&path) {
+            Ok(log) => log,
+            Err(_) => {
+                if !waiting {
+                    status(&tx, "Esperando EE.log");
+                    waiting = true;
+                }
+                thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        waiting = false;
+        reward_locale::prepare(&path);
+        let mut tail = Tail::default();
+        let mut buffer = [0; 65536];
+        status(&tx, "Escuchando EE.log");
+        while !tx.is_closed() {
+            if log.changed(&path) {
+                break;
+            }
+            match log.read(&mut buffer) {
+                Ok(0) => thread::sleep(LOG_POLL),
+                Ok(read) => tail.feed(&buffer[..read], &generation, &tx, &jobs),
+                Err(_) => break,
+            }
+        }
+        // The file's identity or length moved under us. Everything read from it is over; cancel
+        // pending work with the generation the UI last saw so a newer overlay is never hidden.
+        let old = generation.fetch_add(1, Ordering::SeqCst);
+        let _ = tx.send_blocking(Message::Hide(old));
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+// Keep the spellings observed in the anonymized fixture independent of log language and network.
+const ES_NAMES: &str = r#"{"data":[
+        {"i18n":{"en":{"name":"Quassus Prime Handle"},"es":{"name":"Empuñadura De Quassus Prime"}}},
+        {"i18n":{"en":{"name":"Sarofang Prime Handle"},"es":{"name":"Empuñadura De Sarofang Prime"}}},
+        {"i18n":{"en":{"name":"Nagantaka Prime Barrel"},"es":{"name":"Cañón De Nagantaka Prime"}}},
+        {"i18n":{"en":{"name":"Alternox Prime Receiver"},"es":{"name":"Receptor De Alternox Prime"}}}
+    ]}"#;
+
+/// The demo pool in warframe.market's spelling, with ducats from the catalogue when it is loaded.
+/// Missing entries stay at zero rather than borrowing another item's value.
+fn demo_catalog(entries: &[RewardCatalogEntry]) -> Vec<RewardCatalogEntry> {
+    DEMO_PIECES
+        .iter()
+        .map(|name| RewardCatalogEntry {
+            name: (*name).to_owned(),
+            ducats: entries
+                .iter()
+                .find(|entry| entry.name == *name)
+                .map_or(0, |entry| entry.ducats),
+        })
+        .collect()
+}
+
+fn replay_image(
+    image: &image::DynamicImage,
+    pool: &[RewardCatalogEntry],
+    catalog: &[RewardCatalogEntry],
+    names: &LocalizedNames,
+) -> Result<Vec<(String, f32)>, &'static str> {
+    let localized =
+        reward_locale::LocalizedCandidates::new(names, CardCandidates { pool, catalog });
+    let read = reward_ocr::read_cards_in(image, localized.candidates())?;
+    Ok(read
+        .into_iter()
+        .map(|(name, score)| (localized.original(name), score))
+        .collect())
+}
+
+fn demo_read(
+    pool: &[RewardCatalogEntry],
+    catalog: &[RewardCatalogEntry],
+) -> Result<Vec<(String, f32)>, &'static str> {
+    let names = LocalizedNames::from_market_items("es", ES_NAMES.as_bytes())
+        .ok_or("Faltan nombres de prueba")?;
+    let image = image::load_from_memory(include_bytes!(
+        "../../../app/src-tauri/tests/fixtures/reward-screen-es-4p-rescaled.png"
+    ))
+    .map_err(|_| "Captura de prueba inválida")?;
+    replay_image(&image, pool, catalog, &names)
+}
+
+/// Without a game there is no window to anchor to. The demo still has to appear, so it uses the
+/// capture's own 720p geometry until a real game rectangle is available.
+fn demo_rect_from(game: Option<WindowRect>) -> WindowRect {
+    game.unwrap_or(WindowRect {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+    })
+}
+
+fn demo_rect() -> WindowRect {
+    demo_rect_from(reward_capture::game_rect())
+}
+
+struct CatalogKeeper {
+    catalog: Option<Catalog>,
+    loader: Option<thread::JoinHandle<anyhow::Result<Catalog>>>,
+    retry_at: Instant,
+}
+
+impl CatalogKeeper {
+    fn new() -> Self {
+        Self {
+            catalog: None,
+            loader: None,
+            retry_at: Instant::now(),
+        }
+    }
+
+    fn get(&self) -> Option<&Catalog> {
+        self.catalog.as_ref()
+    }
+
+    /// Load off the worker thread: the first demo is useful before the catalogue finishes, and a
+    /// slow or offline catalogue must not hold the window at startup.
+    fn poll(&mut self, dir: &Path, pacer: &RequestPacer, tx: &Sender) {
+        if self.catalog.is_some() {
+            return;
+        }
+        if self
+            .loader
+            .as_ref()
+            .is_some_and(|handle| handle.is_finished())
+        {
+            let handle = self.loader.take().expect("checked above");
+            match handle.join() {
+                Ok(Ok(catalog)) => {
+                    self.catalog = Some(catalog);
+                    return;
+                }
+                _ => {
+                    status(tx, "Catálogo sin conexión · reintentando");
+                    self.retry_at = Instant::now() + CATALOG_RETRY;
+                }
+            }
+        }
+        if self.loader.is_none() && Instant::now() >= self.retry_at {
+            let dir = dir.to_path_buf();
+            let pacer = pacer.clone();
+            match thread::Builder::new()
+                .name("catalog".into())
+                .spawn(move || catalog::load(&dir, &pacer))
+            {
+                Ok(handle) => self.loader = Some(handle),
+                Err(_) => self.retry_at = Instant::now() + CATALOG_RETRY,
+            }
+        }
+    }
+}
+
+struct Worker<'a> {
+    screen: reward_ocr::ScreenRewardSource,
+    market: Option<WarframeMarketHttp>,
+    pacer: &'a RequestPacer,
+    dir: &'a Path,
+    tx: &'a Sender,
+    generation: &'a Arc<AtomicU64>,
+}
+impl Worker<'_> {
+    fn run_job(&mut self, job: &Job, demo: bool, catalog: Option<&Catalog>) {
+        let (screen, market, pacer, dir, tx, generation) = (
+            &mut self.screen,
+            self.market.as_ref(),
+            self.pacer,
+            self.dir,
+            self.tx,
+            self.generation,
+        );
+        let ttl = if demo { DEMO_TTL } else { REWARD_TTL };
+        // A demo is allowed to wait for its first Spanish names: its nine seconds start when it is
+        // shown, not when the button was pressed. A real screen is bounded from the log trigger.
+        let alive = |job: &Job| {
+            if demo {
+                generation.load(Ordering::SeqCst) == job.id
+            } else {
+                current(job, generation, ttl)
+            }
+        };
+        if !alive(job) {
+            return;
+        }
+        let read = if demo {
+            let pool = demo_catalog(catalog.map_or(&[], |catalog| catalog.entries.as_slice()));
+            let entries = catalog.map_or(pool.as_slice(), |catalog| catalog.entries.as_slice());
+            status(tx, "Preparando demo…");
+            demo_read(&pool, entries)
+        } else {
+            let Some(catalog) = catalog else {
+                status(tx, "Catálogo sin conexión · reintentando");
+                return;
+            };
+            let pool = catalog.pool(&job.paths);
+            let candidates = CardCandidates {
+                pool: &pool,
+                catalog: &catalog.entries,
+            };
+            status(tx, "Leyendo recompensas…");
+            let mut result = Err("Sin lectura fiable");
+            for _ in 0..5 {
+                if !alive(job) {
+                    return;
+                }
+                result = screen.choices(candidates);
+                if let Ok(read) = &result
+                    && (job.expected == 0 || read.len() == job.expected)
+                {
+                    break;
+                }
+                result = Err("No se pudieron leer todas las tarjetas");
+                thread::sleep(READ_RETRY);
+            }
+            result
+        };
+        let read = match read {
+            Ok(read) => read,
+            Err(reason) => {
+                status(tx, reason);
+                return;
+            }
+        };
+        if !alive(job) {
+            return;
+        }
+        let rect = if demo {
+            demo_rect()
+        } else {
+            match reward_ocr::latest_matched_rect() {
+                Some(rect) => rect,
+                None => {
+                    status(tx, "No se localizó la ventana del juego");
+                    return;
+                }
+            }
+        };
+        // The demo's nine seconds start at its first frame, which is also when the UI starts its own
+        // retirement timer. A real job keeps the screen's own deadline.
+        let shown_job;
+        let job = if demo {
+            shown_job = Job {
+                id: job.id,
+                paths: Vec::new(),
+                expected: job.expected,
+                started: Instant::now(),
+            };
+            &shown_job
+        } else {
+            job
+        };
+        let prices = CollectionPriceCache::new(dir).load_cached();
+        let mut cards = read
+            .into_iter()
+            .map(|(name, _)| Card {
+                // All four items in the Spanish replay are 15-ducat drops. Only use
+                // this fixture value for the demo while its catalogue is cold.
+                ducats: catalog
+                    .and_then(|catalog| catalog.entries.iter().find(|entry| entry.name == name))
+                    .map_or(if demo { 15 } else { 0 }, |entry| entry.ducats),
+                price: prices.as_ref().and_then(|prices| prices.price_for(&name)),
+                name,
+                live: false,
+            })
+            .collect::<Vec<_>>();
+        eprintln!("OCR · {} tarjetas · prueba={demo}", cards.len());
+        if !publish(tx, generation, job, ttl, rect, &cards, demo) {
+            return;
+        }
+        if demo {
+            schedule_demo_hide(tx.clone(), generation.clone(), job.id);
+        }
+        let Some(market) = market else {
+            return;
+        };
+        for index in 0..cards.len() {
+            if !current(job, generation, ttl) {
+                break;
+            }
+            pacer.take_slot(MARKET_MIN_GAP);
+            if let PriceLookup::Priced(price) = market.lowest_sell(&cards[index].name)
+                && current(job, generation, ttl)
+            {
+                cards[index].price = Some(price);
+                cards[index].live = true;
+                if !publish(tx, generation, job, ttl, rect, &cards, demo) {
+                    break;
+                }
+            }
+        }
+    }
+}
+fn run(
+    dir: PathBuf,
+    pacer: RequestPacer,
+    tx: Sender,
+    generation: Arc<AtomicU64>,
+    jobs: mpsc::Receiver<Job>,
+    requests: mpsc::Receiver<()>,
+) {
+    let mut worker = Worker {
+        screen: reward_ocr::ScreenRewardSource::new(),
+        market: WarframeMarketHttp::new(),
+        pacer: &pacer,
+        dir: &dir,
+        tx: &tx,
+        generation: &generation,
+    };
+    let mut catalog = CatalogKeeper::new();
+    let mut pending = None;
+    let mut waiting_catalog = false;
+    while !tx.is_closed() {
+        catalog.poll(&dir, &pacer, &tx);
+
+        if requests.try_recv().is_ok() {
+            let job = demo_job(&generation);
+            worker.run_job(&job, true, catalog.get());
+            continue;
+        }
+
+        let job = match pending.take() {
+            Some(job) => job,
+            None => match jobs.recv_timeout(JOB_POLL) {
+                Ok(job) => job,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            },
+        };
+        if !current(&job, &generation, REWARD_TTL) {
+            continue;
+        }
+        if catalog.get().is_none() {
+            // A real screen outlives the catalogue retry only if the load was already running.
+            // Keep the job until its screen expires instead of starting a read with no names.
+            if !waiting_catalog {
+                status(&tx, "Cargando catálogo…");
+                waiting_catalog = true;
+            }
+            pending = Some(job);
+            thread::sleep(Duration::from_millis(120));
+            continue;
+        }
+        waiting_catalog = false;
+        worker.run_job(&job, false, catalog.get());
+    }
+}
+
+pub fn start(dir: PathBuf, pacer: RequestPacer, tx: Sender) -> mpsc::Sender<()> {
+    let generation = Arc::new(AtomicU64::new(0));
+    let (jobs, rx) = mpsc::channel();
+    let (demo, requests) = mpsc::channel();
+    {
+        let tx = tx.clone();
+        let generation = generation.clone();
+        thread::spawn(move || follow(tx, generation, jobs));
+    }
+    thread::spawn(move || run(dir, pacer, tx, generation, rx, requests));
+    demo
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use warframe_acquisition::LocalizedNames;
+
+    fn rect() -> WindowRect {
+        WindowRect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        }
+    }
+
+    fn harness() -> (
+        Sender,
+        async_channel::Receiver<Message>,
+        mpsc::Sender<Job>,
+        mpsc::Receiver<Job>,
+        AtomicU64,
+    ) {
+        let (tx, rx) = async_channel::unbounded();
+        let (jobs, queue) = mpsc::channel();
+        (tx, rx, jobs, queue, AtomicU64::new(0))
+    }
+
+    #[test]
+    fn split_log_emits_once_and_close_invalidates_read() {
+        let (tx, rx, jobs, queue, generation) = harness();
+        let mut tail = Tail::default();
+        let fixture = include_bytes!("../../../app/src-tauri/tests/fixtures/relic-run-ee.log");
+        for chunk in fixture.chunks(31) {
+            tail.feed(chunk, &generation, &tx, &jobs);
+        }
+        let job = queue.try_recv().unwrap();
+        assert!(!job.paths.is_empty());
+        assert!(queue.try_recv().is_err());
+        assert_ne!(generation.load(Ordering::SeqCst), job.id);
+        let mut hide = None;
+        while let Ok(message) = rx.try_recv() {
+            if let Message::Hide(id) = message {
+                hide = Some(id);
+            }
+        }
+        assert_eq!(hide, Some(job.id));
+        assert!(!publish(
+            &tx,
+            &generation,
+            &job,
+            REWARD_TTL,
+            rect(),
+            &[],
+            false
+        ));
+    }
+
+    #[test]
+    fn a_timer_split_across_reads_starts_exactly_one_read() {
+        let (tx, _, jobs, queue, generation) = harness();
+        let mut tail = Tail::default();
+        let log = concat!(
+            "1.000 Sys [Info]: VoidProjections: OpenVoidProjectionRewardScreenRMI\n",
+            "1.001 Script [Info]: ProjectionsCountdown.lua: Initialize timer nil\t15\n",
+        );
+        for chunk in log.as_bytes().chunks(9) {
+            tail.feed(chunk, &generation, &tx, &jobs);
+        }
+        let job = queue.try_recv().unwrap();
+        assert_eq!(
+            job.expected, 0,
+            "the timer fallback cannot know the card count"
+        );
+        assert_eq!(job.id, generation.load(Ordering::SeqCst));
+        assert!(queue.try_recv().is_err());
+
+        // The same lines again, this time in one read: the screen is already issued.
+        tail.feed(log.as_bytes(), &generation, &tx, &jobs);
+        assert!(queue.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_close_without_a_timer_hides_and_allows_the_next_screen() {
+        let (tx, rx, jobs, queue, generation) = harness();
+        let mut tail = Tail::default();
+        tail.feed(
+            b"1.000 Sys [Info]: VoidProjections: OpenVoidProjectionRewardScreenRMI\n",
+            &generation,
+            &tx,
+            &jobs,
+        );
+        assert!(queue.try_recv().is_err());
+
+        tail.feed(
+            b"2.000 Script [Info]: ProjectionRewardChoice.lua: Relic reward screen shut down\n",
+            &generation,
+            &tx,
+            &jobs,
+        );
+        assert!(queue.try_recv().is_err());
+        assert!(matches!(rx.try_recv(), Ok(Message::Hide(0))));
+        assert!(matches!(rx.try_recv(), Ok(Message::Hide(1))));
+
+        tail.feed(
+            concat!(
+                "3.000 Sys [Info]: VoidProjections: OpenVoidProjectionRewardScreenRMI\n",
+                "3.001 Script [Info]: ProjectionsCountdown.lua: Initialize timer nil\t15\n",
+            )
+            .as_bytes(),
+            &generation,
+            &tx,
+            &jobs,
+        );
+        let job = queue.try_recv().unwrap();
+        assert_eq!(job.id, generation.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_read_from_a_closed_screen_is_never_shown() {
+        let (tx, rx, jobs, queue, generation) = harness();
+        let mut tail = Tail::default();
+        tail.feed(
+            concat!(
+                "1.000 Sys [Info]: VoidProjections: OpenVoidProjectionRewardScreenRMI\n",
+                "1.001 Script [Info]: ProjectionsCountdown.lua: Initialize timer nil\t15\n",
+            )
+            .as_bytes(),
+            &generation,
+            &tx,
+            &jobs,
+        );
+        let job = queue.try_recv().unwrap();
+        while rx.try_recv().is_ok() {}
+        assert!(publish(
+            &tx,
+            &generation,
+            &job,
+            REWARD_TTL,
+            rect(),
+            &[],
+            false
+        ));
+        assert!(matches!(rx.try_recv(), Ok(Message::Show(id, ..)) if id == job.id));
+
+        tail.feed(
+            b"2.000 Script [Info]: ProjectionRewardChoice.lua: Relic reward screen shut down\n",
+            &generation,
+            &tx,
+            &jobs,
+        );
+        while rx.try_recv().is_ok() {}
+        assert!(!current(&job, &generation, REWARD_TTL));
+        assert!(!publish(
+            &tx,
+            &generation,
+            &job,
+            REWARD_TTL,
+            rect(),
+            &[],
+            false
+        ));
+        assert!(rx.try_recv().is_err(), "a cancelled read must not publish");
+    }
+
+    #[test]
+    fn attaching_and_rotating_never_replay_old_missions() {
+        let fixture = include_bytes!("../../../app/src-tauri/tests/fixtures/relic-run-ee.log");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("EE.log");
+        fs::write(&path, fixture).unwrap();
+
+        let mut log = LogFile::open(&path).unwrap();
+        assert_eq!(log.offset, fixture.len() as u64, "attach at the end");
+        let mut buffer = [0; 4096];
+        assert_eq!(
+            log.read(&mut buffer).unwrap(),
+            0,
+            "old missions are not read"
+        );
+
+        let mut append = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        append.write_all(fixture).unwrap();
+        append.flush().unwrap();
+        assert!(!log.changed(&path), "an in-place append is the same log");
+        assert!(log.read(&mut buffer).unwrap() > 0);
+
+        // Rotation creates a new inode; the reader reopens at that file's end and skips the
+        // fixture it starts with instead of replaying its mission.
+        fs::rename(&path, dir.path().join("EE.log.1")).unwrap();
+        fs::write(&path, fixture).unwrap();
+        assert!(log.changed(&path));
+        let mut fresh = LogFile::open(&path).unwrap();
+        assert_eq!(fresh.offset, fixture.len() as u64);
+        assert_eq!(fresh.read(&mut buffer).unwrap(), 0);
+
+        // Truncation in place keeps the inode but moves the length behind the offset.
+        let truncate = LogFile::open(&path).unwrap();
+        fs::write(&path, b"short").unwrap();
+        assert!(truncate.changed(&path));
+    }
+
+    #[test]
+    fn demo_hide_only_retires_its_own_generation() {
+        let generation = AtomicU64::new(7);
+        assert!(matches!(demo_hide(&generation, 7), Some(Message::Hide(7))));
+        generation.store(8, Ordering::SeqCst);
+        assert!(demo_hide(&generation, 7).is_none());
+    }
+
+    #[test]
+    fn the_demo_runs_without_a_game_or_a_log() {
+        let generation = AtomicU64::new(0);
+        let job = demo_job(&generation);
+        assert_eq!(job.id, 1);
+        assert!(job.paths.is_empty());
+        assert_eq!(job.expected, DEMO_PIECES.len());
+        assert_eq!(demo_rect_from(None).width, 1280);
+        assert_eq!(demo_rect_from(None).height, 720);
+        let game = WindowRect {
+            x: 1920,
+            y: 0,
+            width: 2560,
+            height: 1440,
+        };
+        assert_eq!(demo_rect_from(Some(game)).x, 1920);
+    }
+
+    #[test]
+    fn the_demo_pool_is_the_four_spanish_capture_pieces() {
+        let entries = DEMO_PIECES
+            .iter()
+            .map(|name| RewardCatalogEntry {
+                name: (*name).to_owned(),
+                ducats: 45,
+            })
+            .collect::<Vec<_>>();
+        let pool = demo_catalog(&entries);
+        assert_eq!(
+            pool.iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            DEMO_PIECES
+        );
+        assert!(pool.iter().all(|entry| entry.ducats == 45));
+
+        let names = LocalizedNames::from_market_items("es", ES_NAMES.as_bytes()).unwrap();
+        let localized = reward_locale::LocalizedCandidates::new(
+            &names,
+            CardCandidates {
+                pool: &pool,
+                catalog: &entries,
+            },
+        );
+        for (english, spanish) in [
+            ("Quassus Prime Handle", "Empuñadura De Quassus Prime"),
+            ("Sarofang Prime Handle", "Empuñadura De Sarofang Prime"),
+            ("Nagantaka Prime Barrel", "Cañón De Nagantaka Prime"),
+            ("Alternox Prime Receiver", "Receptor De Alternox Prime"),
+        ] {
+            assert!(
+                localized
+                    .candidates()
+                    .pool
+                    .iter()
+                    .any(|entry| entry.name == spanish),
+                "the Spanish spelling of {english} joins the pool"
+            );
+            assert_eq!(localized.original(spanish.to_owned()), english);
+        }
+    }
+
+    /// End-to-end against the real Spanish four-card capture. Opt-in because it needs tesseract's
+    /// `spa` and `eng` models; the same read the demo performs.
+    #[test]
+    #[ignore = "needs tesseract spa+eng models"]
+    fn the_demo_reads_the_four_pieces_from_the_spanish_capture() {
+        let names = LocalizedNames::from_market_items("es", ES_NAMES.as_bytes()).unwrap();
+        let entries = DEMO_PIECES
+            .iter()
+            .map(|name| RewardCatalogEntry {
+                name: (*name).to_owned(),
+                ducats: 0,
+            })
+            .collect::<Vec<_>>();
+        let pool = demo_catalog(&entries);
+        let image = image::load_from_memory(include_bytes!(
+            "../../../app/src-tauri/tests/fixtures/reward-screen-es-4p-rescaled.png"
+        ))
+        .unwrap();
+        let read = replay_image(&image, &pool, &entries, &names).unwrap();
+        assert_eq!(
+            read.into_iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            DEMO_PIECES
+        );
+    }
+}
