@@ -200,10 +200,11 @@ impl AuthorizationScanner {
         trace_candidates(region_count, sampled, exhaustive, &candidates);
         let (url_pairs, url_max_copies, url_overflowed, login_pairs, login_overflowed) =
             candidate_counts(&candidates);
+        let (coverage_complete, coverage_skipped) = (coverage.complete, coverage.skipped_bytes);
         let selected = select_with_coverage(candidates, coverage);
         if let Err(error) = &selected {
             log::warn!(
-                "authorization scan: {error} url_pairs={url_pairs} url_max_copies={url_max_copies} url_overflowed={url_overflowed} login_pairs={login_pairs} login_overflowed={login_overflowed}"
+                "authorization scan: {error} url_pairs={url_pairs} url_max_copies={url_max_copies} url_overflowed={url_overflowed} login_pairs={login_pairs} login_overflowed={login_overflowed} sampled_bytes={sampled} coverage_complete={coverage_complete} skipped_bytes={coverage_skipped}"
             );
         }
         selected
@@ -590,10 +591,22 @@ fn collect_login_candidates(bytes: &[u8], base: u64, output: &mut CandidateAccum
             .saturating_add(LOGIN_SEARCH_DISTANCE)
             .min(bytes.len());
         let nonce_area = &bytes[after_account..search_end];
-        let Some(relative_nonce_marker) = find_all(nonce_area, LOGIN_NONCE_MARKER).next() else {
-            continue;
+        // The login response used to open with `"id"` and carry `"Nonce"` after it. Since the
+        // 2026.12.11 build `"id"` comes last, after `"HUB"`, about 750 bytes past `"Nonce"`, so
+        // the nearest `"Nonce"` before the id is accepted when none follows it.
+        let nonce_marker_start = match find_all(nonce_area, LOGIN_NONCE_MARKER).next() {
+            Some(relative) => after_account + relative,
+            None => {
+                let search_start = marker_start.saturating_sub(LOGIN_SEARCH_DISTANCE);
+                let Some(relative) =
+                    find_all(&bytes[search_start..marker_start], LOGIN_NONCE_MARKER).last()
+                else {
+                    continue;
+                };
+                search_start + relative
+            }
         };
-        let nonce_marker_end = after_account + relative_nonce_marker + LOGIN_NONCE_MARKER.len();
+        let nonce_marker_end = nonce_marker_start + LOGIN_NONCE_MARKER.len();
         let Some(nonce_start) = json_number_start(bytes, nonce_marker_end) else {
             continue;
         };
@@ -777,7 +790,11 @@ pub(crate) fn select_with_coverage(
         if candidates.url.overflowed {
             return Err(AcquisitionError::AuthorizationAmbiguous);
         }
-        return if coverage.complete && coverage.skipped_bytes == 0 {
+        // Since the 2026.12.11 build no request URL survives to corroborate the login, so a lone
+        // login pair is all there is. Under Wine some mappings always read as EIO and are skipped;
+        // nothing can read them, so a scan that visited every region is as complete as one can
+        // be. A stale nonce here costs one refused request ("Log-in expired"), not a wrong answer.
+        return if coverage.complete {
             Ok(candidate.authorization)
         } else {
             Err(AcquisitionError::AuthorizationUnconfirmed)
@@ -900,7 +917,7 @@ mod tests {
 
     use super::{
         Candidate, CandidateAccumulator, CandidateRank, ScanPolicy, append_read_and_wipe,
-        collect_candidates, collect_candidates_at, select_candidate, wipe_bytes,
+        candidate_counts, collect_candidates, collect_candidates_at, select_candidate, wipe_bytes,
     };
     use crate::{
         AcquisitionError, GameProcess, InventoryAuthorization, MemoryReader, ReadableRegion,
@@ -1286,6 +1303,22 @@ mod tests {
         );
     }
 
+    /// The 2026.12.11 login response: `"Nonce"` first, `"id"` last, about 750 bytes apart.
+    #[test]
+    fn a_login_response_with_the_id_after_the_nonce_is_found() {
+        let account = "0123456789abcdef01234567";
+        let filler =
+            r#""BuildLabel":"2026.12.11.09.19/synthetic","CrossPlatformAllowed":true,"#.repeat(10);
+        let bytes = format!(
+            r#"{{"DisplayName":"Tenno","Nonce":1234567890123456789,{filler}"HUB":"https://arbiter.warframe.com/api/","id":"{account}","TwitchAuthToken":"synthetic"}}"#
+        )
+        .into_bytes();
+        let mut candidates = CandidateAccumulator::default();
+        collect_candidates_at(&bytes, 0, &mut candidates);
+        let (_, _, _, login_pairs, _) = candidate_counts(&candidates);
+        assert_eq!(login_pairs, 1);
+    }
+
     fn login_bytes(account: &str, nonce: &str) -> Vec<u8> {
         format!(r#"{{"id":"{account}","Nonce":{nonce}}}"#).into_bytes()
     }
@@ -1606,7 +1639,52 @@ mod tests {
     }
 
     #[test]
-    fn skipped_singleton_stays_unconfirmed() {
+    fn skipped_url_singleton_stays_unconfirmed() {
+        let mut candidates = CandidateAccumulator::default();
+        record_pair(
+            &mut candidates,
+            CandidateRank::UrlEncoded,
+            CURRENT_ACCOUNT,
+            "123456789012345678",
+            0,
+        );
+        assert!(matches!(
+            super::select_with_coverage(
+                candidates,
+                super::Coverage {
+                    complete: true,
+                    skipped_bytes: 1
+                },
+            ),
+            Err(AcquisitionError::AuthorizationUnconfirmed)
+        ));
+    }
+
+    /// Wine always leaves some mappings unreadable, and since 2026.12.11 the login response is the
+    /// only copy, so a lone login pair from a scan that visited every region is accepted.
+    #[test]
+    fn a_login_singleton_survives_unreadable_mappings() {
+        let mut candidates = CandidateAccumulator::default();
+        record_pair(
+            &mut candidates,
+            CandidateRank::LoginResponse,
+            CURRENT_ACCOUNT,
+            "123456789012345678",
+            0,
+        );
+        let selected = super::select_with_coverage(
+            candidates,
+            super::Coverage {
+                complete: true,
+                skipped_bytes: 48 * 1024 * 1024,
+            },
+        )
+        .unwrap();
+        assert_eq!(selected.account_id(), CURRENT_ACCOUNT);
+    }
+
+    #[test]
+    fn a_login_singleton_from_an_unfinished_scan_stays_unconfirmed() {
         let mut candidates = CandidateAccumulator::default();
         record_pair(
             &mut candidates,
@@ -1619,8 +1697,8 @@ mod tests {
             super::select_with_coverage(
                 candidates,
                 super::Coverage {
-                    complete: true,
-                    skipped_bytes: 1
+                    complete: false,
+                    skipped_bytes: 0
                 },
             ),
             Err(AcquisitionError::AuthorizationUnconfirmed)
