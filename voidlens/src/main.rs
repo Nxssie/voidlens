@@ -6,6 +6,7 @@ use gpui::{
 mod collection;
 mod overlay_window;
 mod reward_capture;
+mod reward_set;
 mod store;
 mod watcher;
 
@@ -86,10 +87,21 @@ fn check_replay(dir: &std::path::Path) -> anyhow::Result<()> {
                     anyhow::ensure!(cards.len() == 4, "Número de tarjetas inesperado");
                     for card in &cards {
                         println!(
-                            "{} · {} pl · {} duc.",
+                            "{} · {} pl · {} duc. · {:.0} % · {} copias · set {}",
                             card.name,
                             card.price.map_or_else(|| "—".to_owned(), |p| p.to_string()),
-                            card.ducats
+                            card.ducats,
+                            card.confidence * 100.,
+                            card.owned.map_or_else(|| "?".to_owned(), |n| n.to_string()),
+                            card.set
+                                .iter()
+                                .map(|slot| format!(
+                                    "{}{}",
+                                    slot.part,
+                                    if slot.this { "*" } else { "" }
+                                ))
+                                .collect::<Vec<_>>()
+                                .join("/")
                         );
                     }
                     id = Some(g);

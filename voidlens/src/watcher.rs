@@ -4,9 +4,12 @@ use crate::{
     reward_capture, reward_locale,
     reward_log::{RewardLogEvent as Event, RewardLogMachine},
     reward_ocr,
+    reward_set::{self, SetSlot},
     reward_source::{CardCandidates, VisualRewardSource},
+    store,
 };
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     os::unix::fs::MetadataExt,
@@ -30,6 +33,11 @@ pub struct Card {
     pub ducats: u32,
     pub price: Option<u32>,
     pub live: bool,
+    /// The OCR match score, 0 to 1. Below `UNCERTAIN` the overlay crowns nothing on this card.
+    pub confidence: f32,
+    /// Copies in the local collection, or `None` when the collection could not be read.
+    pub owned: Option<u32>,
+    pub set: Vec<SetSlot>,
 }
 pub enum Message {
     Idle(&'static str),
@@ -571,9 +579,27 @@ impl Worker<'_> {
             job
         };
         let prices = CollectionPriceCache::new(dir).load_cached();
+        let collection = store::parts(dir)
+            .ok()
+            .map(|parts| parts.into_iter().collect::<BTreeMap<_, _>>());
+        let empty = BTreeMap::new();
+        let held = collection.as_ref().unwrap_or(&empty);
         let mut cards = read
             .into_iter()
-            .map(|(name, _)| Card {
+            .map(|(name, confidence)| Card {
+                confidence,
+                owned: collection
+                    .as_ref()
+                    .map(|parts| parts.get(&name).copied().unwrap_or(0)),
+                set: reward_set::slots(
+                    &name,
+                    catalog
+                        .map(|catalog| catalog.entries.as_slice())
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|entry| entry.name.as_str()),
+                    held,
+                ),
                 // All four items in the Spanish replay are 15-ducat drops. Only use
                 // this fixture value for the demo while its catalogue is cold.
                 ducats: catalog
