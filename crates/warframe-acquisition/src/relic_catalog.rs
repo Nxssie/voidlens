@@ -7,6 +7,8 @@ use crate::{CatalogError, CatalogIndex, RewardNeedle};
 #[derive(Clone, Debug, Default)]
 pub struct RelicRewardIndex {
     rewards: BTreeMap<String, BTreeSet<String>>,
+    /// Projection paths of the relics WFCD lists as vaulted.
+    vaulted: BTreeSet<String>,
 }
 
 impl RelicRewardIndex {
@@ -14,6 +16,7 @@ impl RelicRewardIndex {
         let records: Vec<RelicRecord> =
             serde_json::from_slice(bytes).map_err(|_| CatalogError::InvalidJson)?;
         let mut rewards = BTreeMap::new();
+        let mut vaulted = BTreeSet::new();
         for record in records {
             if !record
                 .unique_name
@@ -32,9 +35,12 @@ impl RelicRewardIndex {
             // from "the table has never heard of this relic", and the two need opposite
             // handling: the first may fall back to the reward catalogue, the second may not,
             // because there is nothing to constrain the catalogue against.
+            if record.vaulted {
+                vaulted.insert(record.unique_name.clone());
+            }
             rewards.insert(record.unique_name, names);
         }
-        Ok(Self { rewards })
+        Ok(Self { rewards, vaulted })
     }
 
     /// Every reward a relic in the index can drop, spelled as the relic tables and the reward
@@ -48,6 +54,26 @@ impl RelicRewardIndex {
     /// rewards is empty in this sense, and cannot be used to name a card.
     pub fn is_empty(&self) -> bool {
         self.reward_names().next().is_none()
+    }
+
+    /// Whether every relic that drops this item is vaulted: `Some(true)` when it can only be had
+    /// from vaulted relics (or a Prime Resurgence), `Some(false)` when some relic in rotation drops
+    /// it, `None` when no relic in the table drops it at all. `name` may be a collection name
+    /// ("Nidus Prime Neuroptics") or a reward name ("Nidus Prime Neuroptics Blueprint").
+    pub fn reward_vaulted(&self, name: &str) -> Option<bool> {
+        let mut dropped = false;
+        for (path, rewards) in &self.rewards {
+            if rewards
+                .iter()
+                .any(|reward| crate::reward_name_matches(name, reward))
+            {
+                if !self.vaulted.contains(path) {
+                    return Some(false);
+                }
+                dropped = true;
+            }
+        }
+        dropped.then_some(true)
     }
 
     /// How many relics the table lists, whether or not it lists rewards for them.
@@ -67,6 +93,15 @@ impl RelicRewardIndex {
             .iter()
             .filter(|path| self.rewards.contains_key(path.as_str()))
             .count()
+    }
+
+    /// Reward labels alone suffice for OCR, without loading the complete item catalogue.
+    pub fn names_for_projection(&self, path: &str) -> impl Iterator<Item = &str> {
+        self.rewards
+            .get(path)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
     }
 
     pub fn candidates_for_projection_paths(
@@ -128,6 +163,8 @@ struct RelicRecord {
     unique_name: String,
     #[serde(default)]
     rewards: Vec<RelicReward>,
+    #[serde(default)]
+    vaulted: bool,
 }
 
 #[derive(Deserialize)]

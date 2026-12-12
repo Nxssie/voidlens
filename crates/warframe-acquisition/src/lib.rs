@@ -16,6 +16,7 @@ mod localized_names;
 mod market;
 mod mastery;
 mod orchestrator;
+mod price_history;
 mod relic_catalog;
 mod reward_memory;
 mod reward_ui_memory;
@@ -44,13 +45,18 @@ pub use inventory::{
 };
 #[cfg(target_os = "linux")]
 pub use linux_proc::LinuxProc;
-pub use localized_names::{LocalizedNames, MARKET_ITEMS_URL, fetch_localized_names};
+pub use localized_names::{
+    LocalizedNames, MARKET_ITEMS_URL, fetch_localized_names, fetch_market_items,
+};
 pub use market::{
     MARKET_MIN_GAP, MarketPriceCache, MarketPriceSource, PriceLookup, RequestPacer,
     WarframeMarketHttp, WarmOutcome, lowest_sell_top, market_slug, slug_and_subtype,
 };
 pub use mastery::{Holdings, MasteryEvidence, MasteryLedger};
 pub use orchestrator::{AcquisitionFailure, InventoryAcquirer};
+pub use price_history::{
+    DailyClose, PriceHistory, PriceHistoryHttp, SellAdvice, SellReason, SellVerdict, advise,
+};
 pub use relic_catalog::RelicRewardIndex;
 pub use reward_memory::{
     RewardFingerprint, RewardHeapAddressOrder, RewardHit, RewardMemoryScanner, RewardNeedle,

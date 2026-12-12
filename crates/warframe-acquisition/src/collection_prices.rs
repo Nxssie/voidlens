@@ -638,6 +638,10 @@ impl PriceTable {
         }
     }
 
+    pub fn quoted_names(&self) -> impl Iterator<Item = &str> {
+        self.prices.keys().map(String::as_str)
+    }
+
     pub fn dump_date(&self) -> &str {
         &self.dump_date
     }

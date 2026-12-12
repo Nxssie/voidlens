@@ -90,6 +90,12 @@ impl LocalizedNames {
 
 /// Fetch the market's item names in `language` (a warframe.market language code such as `es`).
 pub fn fetch_localized_names(language: &str) -> Result<LocalizedNames, CatalogFetch> {
+    let body = fetch_market_items(language)?;
+    LocalizedNames::from_market_items(language, &body).ok_or(CatalogFetch::Unavailable)
+}
+
+/// The bounded, public market catalogue, including ducat values and translations.
+pub fn fetch_market_items(language: &str) -> Result<Vec<u8>, CatalogFetch> {
     let client = Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(5))
@@ -112,7 +118,7 @@ pub fn fetch_localized_names(language: &str) -> Result<LocalizedNames, CatalogFe
     if body.len() > MAX_ITEMS_BYTES {
         return Err(CatalogFetch::TooLarge);
     }
-    LocalizedNames::from_market_items(language, &body).ok_or(CatalogFetch::Unavailable)
+    Ok(body)
 }
 
 #[cfg(test)]
