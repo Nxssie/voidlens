@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Vigía
+GenericName=Overlay de Warframe
+Comment=Prototipo de overlay de recompensas y colección
+Exec=vigia
+Icon=vigia
+Terminal=false
+Categories=Game;
+Keywords=Warframe;Overlay;Prime;Vigia;

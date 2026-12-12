@@ -1,0 +1,167 @@
+# Vigía: overlay y colección (experimento GPUI)
+
+Prototipo Linux de la interfaz de TennoScope en GPUI. Es un *spike* para validar
+ventana X11, OCR y precios; no sustituye a TennoScope ni es una versión estable.
+El binario `vigia` es la app principal: abre la colección y ofrece la prueba del
+overlay. La demo reproduce `app/src-tauri/tests/fixtures/reward-screen-es-4p-rescaled.png`,
+una captura de prueba anonimizada incluida en el repositorio, y marca las tarjetas
+como `PRUEBA`. El overlay real aparece al detectar la pantalla de recompensas en
+`EE.log`.
+
+## Requisitos
+
+- Linux con X11 o XWayland. Wayland nativo no está soportado: si existen
+  `WAYLAND_DISPLAY` y `DISPLAY`, el programa se relanza sin `WAYLAND_DISPLAY`.
+- Rust con el toolchain del repositorio (`rust-toolchain.toml`, 1.97.1). No
+  actualices las dependencias: `Cargo.toml` fija GPUI 0.2.2 y `libc` 0.2.186.
+- Warframe en Steam/Proton (app `230410`) para el overlay real. La colección y la
+  demo no necesitan una partida en curso.
+- GPUI enlaza X11/Wayland, xkbcommon, Fontconfig/FreeType y Vulkan; además usa
+  `clang` para bindgen. En Debian/Ubuntu:
+
+  ```sh
+  sudo apt install build-essential pkg-config clang libxkbcommon-dev \
+    libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev \
+    libfreetype-dev libvulkan1 mesa-vulkan-drivers
+  ```
+
+  En Fedora/Arch cambian los nombres (`libxkbcommon-devel`, `wayland-devel`,
+  `libxcb-devel`, `fontconfig-devel`, `freetype-devel`, `vulkan-icd-loader`,
+  `mesa`, `clang`).
+- Tesseract con los modelos `eng` y `spa`. El lector usa `spa+eng` cuando ambos
+  existen y el cliente está en español; sin `spa` intenta leer en inglés.
+
+  ```sh
+  sudo apt install tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa
+  sudo dnf install tesseract tesseract-langpack-eng tesseract-langpack-spa
+  sudo pacman -S tesseract tesseract-data-eng tesseract-data-spa
+  ```
+
+## Uso
+
+```sh
+cd experiments/gpui-overlay
+cargo run --locked
+```
+
+La app abre la colección y su botón de prueba lanza la demo del overlay. El
+overlay real muestra precio en platino y ducados bajo cada tarjeta; los precios
+en vivo se consultan a warframe.market y las tarjetas no roban foco ni clics.
+
+En **Duplicados** se reserva una copia de cada pieza. **Colección** muestra lo que tienes
+y **Catálogo** permite añadir piezas con precio aunque empieces sin inventario.
+Pulsa + o − para cambiar una cantidad. Escribe el nombre en inglés para filtrar,
+usa las flechas para seleccionar y Esc para limpiar. El historial compara la
+media de los últimos siete días con la de los 23 días anteriores. Los consejos
+son estimaciones. El historial se guarda seis horas. **Actualizar** vuelve a
+leer las cantidades y las cachés. No sincroniza la cuenta del juego.
+
+### Steam y `VIGIA_EE_LOG`
+
+El watcher busca `EE.log` en las rutas habituales de Steam y en la de Flatpak:
+
+```text
+~/.local/share/Steam/steamapps/compatdata/230410/pfx/drive_c/users/steamuser/AppData/Local/Warframe/EE.log
+~/.steam/steam/steamapps/compatdata/230410/...
+~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata/230410/...
+```
+
+Para otra biblioteca de Steam o un prefijo de Wine distinto:
+
+```sh
+VIGIA_EE_LOG=/ruta/a/EE.log cargo run --locked
+```
+
+La variable solo cambia la ruta del log; no activa ni configura la captura.
+
+### Comandos
+
+```sh
+vigia --help
+vigia --capture-check
+vigia --replay-check
+vigia --prices
+vigia --catalog
+vigia --import /ruta/inventory.sqlite3
+vigia --set "Ash Prime Neuroptics" 2
+```
+
+- `--replay-check` recorre la prueba de OCR y precios sin abrir ventanas.
+- `--capture-check` captura la ventana visible de Warframe en X11, comprueba que
+  la imagen no está vacía e imprime su tamaño. No ejecuta OCR.
+- `--catalog` actualiza las reliquias y los nombres de mercado si ha caducado la caché.
+- `--prices` descarga o reutiliza el resumen diario de precios y muestra el número
+  de entradas y su fecha.
+- `--import RUTA` lee en modo solo lectura una base SQLite con tabla `inventory`
+  (`name`, `category`, `quantity`), importa piezas Prime y no modifica el origen.
+  Es idempotente: las piezas ya presentes conservan su cantidad.
+- `--set NOMBRE CANTIDAD` fija la cantidad de una pieza en la colección local.
+
+### Instalación local opcional
+
+```sh
+./install-local.sh          # release
+./install-local.sh --debug  # debug
+```
+
+El script no usa `sudo` y solo instala estos tres archivos, sin tocar TennoScope
+ni sus datos:
+
+```text
+~/.local/bin/vigia
+${XDG_DATA_HOME:-~/.local/share}/applications/vigia.desktop
+${XDG_DATA_HOME:-~/.local/share}/icons/hicolor/128x128/apps/vigia.png
+```
+
+El icono procede de `app/src-tauri/icons/128x128.png`. El lanzador se instala con
+la ruta absoluta del binario. Si KDE no lo muestra aún, cierra sesión o ejecuta
+`kbuildsycoca6`.
+
+## Datos y caché
+
+La aplicación usa `${XDG_DATA_HOME:-~/.local/share}/vigia` (si `XDG_DATA_HOME` es
+relativa, se ignora):
+
+```text
+vigia/collection.sqlite3      piezas e historiales de precio en caché
+vigia/collection-prices.json  resumen diario de precios
+vigia/catalog/                catálogo de objetos y reliquias
+```
+
+Los recortes que se pasan a Tesseract se escriben como PNG temporales en
+`$TMPDIR`; en release se borran y no se conservan como datos de la app. En debug
+se conserva el recorte de una lectura fallida para diagnosticarla.
+
+## Límites
+
+- Solo X11/XWayland. El overlay usa la extensión Shape y `override_redirect`; el
+  apilado y el foco pueden variar según el compositor (probado con KWin).
+- El lector espera la pantalla de recompensas (2 a 4 tarjetas) y una ventana de
+  validez de 9 segundos. Si el juego no está visible, el HUD tapa los títulos o
+  el OCR falla, no hay lectura.
+- El OCR cubre lenguajes latinos con nombres traducidos en warframe.market
+  (`es`, `fr`, `de`, `it`, `pt`, `pl`) y siempre intenta inglés. Cirílico, CJK y
+  otros alfabetos no están soportados.
+- La colección es un prototipo: importa y edita piezas Prime; no gestiona
+  reliquias, mods, recursos ni maestría.
+- Los precios son referencias (resumen diario más la venta más barata de
+  warframe.market), no órdenes ni garantías. Requieren red para actualizarse.
+- Sin Windows, macOS, Wayland nativo, empaquetado ni actualizador automático.
+
+## Privacidad
+
+- `EE.log` se lee en local; no se sube. El watcher solo sigue las líneas de
+  recompensa.
+- La captura de la ventana de Warframe y el OCR se procesan en la máquina. No se
+  lee memoria del proceso, no se usan credenciales ni se escribe en el juego.
+- Las peticiones de red son al catálogo de reliquias
+  (`raw.githubusercontent.com/WFCD/warframe-items`), al resumen de precios
+  (`relics.run`) y a la API pública de warframe.market (nombres traducidos,
+  órdenes e historial). Solo se envían rutas de catálogo, *slugs* de objetos y
+  fechas; no hay cuenta, telemetría ni identificadores de usuario.
+
+## Licencia y autoría
+
+GPL-3.0-only; consulta `LICENSE` en la raíz del repositorio. TennoScope es un
+proyecto original de Deftera186 y sus colaboradores; este *spike* deriva de ese
+código. Proyecto no oficial, no afiliado ni respaldado por Digital Extremes.
