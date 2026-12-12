@@ -77,10 +77,24 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Cita una ruta para Exec= según la especificación de .desktop: escapa los caracteres
+# reservados dentro de comillas, luego el escape de cadena y por último los %.
+desktop_exec() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//\`/\\\`}
+  s=${s//\$/\\\$}
+  s=${s//\\/\\\\}
+  s=${s//%/%%}
+  printf '"%s"' "$s"
+}
+
 install -m 755 "$bin_src" "$tmp_bin"
 # El lanzador usa una ruta absoluta para no depender de que ~/.local/bin esté en PATH.
-awk -v exe="${bin_dir}/vigia" \
-  '/^Exec=/{print "Exec=\"" exe "\""; next} {print}' \
+# ENVIRON evita que awk -v interprete las barras invertidas de la ruta.
+VIGIA_EXEC="$(desktop_exec "${bin_dir}/vigia")" \
+  awk '/^Exec=/{print "Exec=" ENVIRON["VIGIA_EXEC"]; next} {print}' \
   "$desktop_src" >"$tmp_desktop"
 chmod 644 "$tmp_desktop"
 
