@@ -138,6 +138,7 @@ pub fn show(
     game: WindowRect,
     cards: Vec<Card>,
     demo: bool,
+    failed: impl FnOnce(&mut App) + 'static,
 ) -> anyhow::Result<WindowHandle<Overlay>> {
     let rect = placement(game, cards.len());
     let bounds = Bounds::new(
@@ -157,7 +158,7 @@ pub fn show(
         |_, cx| cx.new(|_| Overlay { cards, demo }),
     )?;
     cx.spawn(async move |cx| {
-        for _ in 0..24 {
+        for _ in 0..50 {
             if handle.read_with(cx, |_, _| ()).is_err() {
                 return;
             }
@@ -170,15 +171,18 @@ pub fn show(
         }
         eprintln!("No se pudo configurar la ventana de recompensas");
         let _ = handle.update(cx, |_, w, _| w.remove_window());
+        let _ = cx.update(failed);
     })
     .detach();
     Ok(handle)
 }
-pub fn refresh(cx: &mut App, handle: WindowHandle<Overlay>, cards: Vec<Card>) {
-    let _ = handle.update(cx, |view, _, cx| {
-        view.cards = cards;
-        cx.notify()
-    });
+pub fn refresh(cx: &mut App, handle: WindowHandle<Overlay>, cards: Vec<Card>) -> bool {
+    handle
+        .update(cx, |view, _, cx| {
+            view.cards = cards;
+            cx.notify()
+        })
+        .is_ok()
 }
 #[cfg(test)]
 mod tests {

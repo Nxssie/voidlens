@@ -32,6 +32,7 @@ pub struct Card {
     pub live: bool,
 }
 pub enum Message {
+    Idle(&'static str),
     Status(String),
     Show(u64, WindowRect, Vec<Card>, bool),
     Hide(u64),
@@ -123,15 +124,20 @@ fn publish(
     true
 }
 
-/// The demo's own generation, distinct from every log generation. Its expiry can then name the
-/// demo without touching a real reward screen, and a later demo or `Closed` retires it first.
-fn demo_job(generation: &AtomicU64) -> Job {
-    Job {
-        id: generation.fetch_add(1, Ordering::SeqCst) + 1,
-        paths: Vec::new(),
+// Odd generations are reserved from RewardWindowOpened through Closed.
+// Claim an even generation atomically so a demo cannot invalidate a live selection.
+fn demo_job(generation: &AtomicU64) -> Option<Job> {
+    let previous = generation
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |id| {
+            (id % 2 == 0).then_some(id.wrapping_add(2))
+        })
+        .ok()?;
+    Some(Job {
+        id: previous.wrapping_add(2),
+        paths: vec![],
         expected: DEMO_PIECES.len(),
         started: Instant::now(),
-    }
+    })
 }
 
 fn demo_hide(generation: &AtomicU64, id: u64) -> Option<Message> {
@@ -310,7 +316,7 @@ fn follow(tx: Sender, generation: Arc<AtomicU64>, jobs: mpsc::Sender<Job>) {
             Ok(log) => log,
             Err(_) => {
                 if !waiting {
-                    status(&tx, "Esperando EE.log");
+                    let _ = tx.send_blocking(Message::Idle("Esperando EE.log"));
                     waiting = true;
                 }
                 thread::sleep(Duration::from_secs(2));
@@ -321,7 +327,7 @@ fn follow(tx: Sender, generation: Arc<AtomicU64>, jobs: mpsc::Sender<Job>) {
         reward_locale::prepare(&path);
         let mut tail = Tail::default();
         let mut buffer = [0; 65536];
-        status(&tx, "Escuchando EE.log");
+        let _ = tx.send_blocking(Message::Idle("Escuchando EE.log"));
         while !tx.is_closed() {
             if log.changed(&path) {
                 break;
@@ -334,7 +340,11 @@ fn follow(tx: Sender, generation: Arc<AtomicU64>, jobs: mpsc::Sender<Job>) {
         }
         // The file's identity or length moved under us. Everything read from it is over; cancel
         // pending work with the generation the UI last saw so a newer overlay is never hidden.
-        let old = generation.fetch_add(1, Ordering::SeqCst);
+        let old = generation
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |id| {
+                Some((id | 1).wrapping_add(1))
+            })
+            .unwrap();
         let _ = tx.send_blocking(Message::Hide(old));
         thread::sleep(Duration::from_millis(250));
     }
@@ -624,8 +634,11 @@ fn run(
         catalog.poll(&dir, &pacer, &tx);
 
         if requests.try_recv().is_ok() {
-            let job = demo_job(&generation);
-            worker.run_job(&job, true, catalog.get());
+            if let Some(job) = demo_job(&generation) {
+                worker.run_job(&job, true, catalog.get());
+            } else {
+                status(&tx, "Selección real en curso · prueba omitida");
+            }
             continue;
         }
 
@@ -871,6 +884,33 @@ mod tests {
     }
 
     #[test]
+    fn demo_cannot_take_over_live_screen_before_or_after_timer() {
+        let (tx, _rx, jobs, queue, generation) = harness();
+        let mut tail = Tail::default();
+        let demo = demo_job(&generation).unwrap();
+        tail.feed(b"OpenVoidProjectionRewardScreen\n", &generation, &tx, &jobs);
+        assert!(demo_job(&generation).is_none());
+        tail.feed(
+            b"ProjectionsCountdown.lua: Initialize timer\n",
+            &generation,
+            &tx,
+            &jobs,
+        );
+        let real = queue.try_recv().unwrap();
+        assert_ne!(demo.id, real.id);
+        assert!(demo_hide(&generation, demo.id).is_none());
+        assert!(demo_job(&generation).is_none());
+        assert!(current(&real, &generation, REWARD_TTL));
+        tail.feed(
+            b"ProjectionRewardChoice.lua: Relic reward screen shut down\n",
+            &generation,
+            &tx,
+            &jobs,
+        );
+        assert!(demo_job(&generation).is_some());
+    }
+
+    #[test]
     fn demo_hide_only_retires_its_own_generation() {
         let generation = AtomicU64::new(7);
         assert!(matches!(demo_hide(&generation, 7), Some(Message::Hide(7))));
@@ -881,8 +921,8 @@ mod tests {
     #[test]
     fn the_demo_runs_without_a_game_or_a_log() {
         let generation = AtomicU64::new(0);
-        let job = demo_job(&generation);
-        assert_eq!(job.id, 1);
+        let job = demo_job(&generation).unwrap();
+        assert_eq!(job.id, 2);
         assert!(job.paths.is_empty());
         assert_eq!(job.expected, DEMO_PIECES.len());
         assert_eq!(demo_rect_from(None).width, 1280);

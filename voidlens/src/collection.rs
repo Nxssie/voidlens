@@ -20,6 +20,9 @@ struct Part {
     price: Option<u32>,
     advice: Option<SellAdvice>,
     loading: bool,
+    requested: bool,
+    failed: bool,
+    vaulted: Option<bool>,
 }
 impl Part {
     fn spare(&self) -> u32 {
@@ -37,7 +40,8 @@ impl Part {
 }
 enum Update {
     Rows(Vec<Part>, String),
-    History(String, Option<SellAdvice>),
+    History(String, Option<bool>, Result<Option<SellAdvice>, String>),
+    PriceError(String),
     Error(String),
 }
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -56,8 +60,10 @@ pub struct Collection {
     query: String,
     prices: String,
     monitor: String,
+    idle: &'static str,
     pacer: RequestPacer,
     epoch: u64,
+    refreshing: bool,
     demo: mpsc::Sender<()>,
     overlay: Option<(u64, WindowHandle<Overlay>)>,
     serial: u64,
@@ -87,8 +93,10 @@ impl Collection {
             query: String::new(),
             prices: String::new(),
             monitor: "Preparando lector…".into(),
+            idle: "Lector en espera",
             pacer,
             epoch: 0,
+            refreshing: false,
             demo,
             overlay: None,
             serial: 0,
@@ -96,9 +104,6 @@ impl Collection {
         };
         window.focus(&view.focus);
         view.reload(cx);
-        if std::env::var_os("VIGIA_REPLAY").is_some() {
-            let _ = view.demo.send(());
-        }
         view
     }
     fn close_overlay(&mut self, cx: &mut App) {
@@ -108,12 +113,18 @@ impl Collection {
     }
     fn on_message(&mut self, message: Message, cx: &mut Context<Self>) {
         match message {
+            Message::Idle(state) => {
+                self.idle = state;
+                if self.overlay.is_none() {
+                    self.monitor = state.into();
+                }
+            }
             Message::Status(s) => self.monitor = s,
             Message::Hide(id) => {
                 if self.overlay.is_some_and(|(active, _)| active == id) {
                     self.close_overlay(cx);
+                    self.monitor = self.idle.into();
                 }
-                self.monitor = "Escuchando EE.log".into()
             }
             Message::Show(id, rect, cards, demo) => {
                 self.monitor = format!(
@@ -124,10 +135,22 @@ impl Collection {
                 if let Some((old, handle)) = self.overlay
                     && old == id
                 {
-                    overlay_window::refresh(cx, handle, cards)
+                    if !overlay_window::refresh(cx, handle, cards) {
+                        self.overlay = None;
+                        self.monitor = "Se cerró la ventana de recompensas".into();
+                    }
                 } else {
                     self.close_overlay(cx);
-                    match overlay_window::show(cx, rect, cards, demo) {
+                    let weak = cx.weak_entity();
+                    match overlay_window::show(cx, rect, cards, demo, move |app| {
+                        let _ = weak.update(app, |view, cx| {
+                            if view.overlay.is_some_and(|(active, _)| active == id) {
+                                view.overlay = None;
+                                view.monitor = "No se pudo activar el paso de clics en X11".into();
+                                cx.notify();
+                            }
+                        });
+                    }) {
                         Ok(handle) => {
                             self.overlay = Some((id, handle));
                             self.serial += 1;
@@ -137,7 +160,7 @@ impl Collection {
                                 let _ = this.update(cx, |v, cx| {
                                     if serial == v.serial && v.overlay.is_some() {
                                         v.close_overlay(cx);
-                                        v.monitor = "Lector en espera".into();
+                                        v.monitor = v.idle.into();
                                         cx.notify()
                                     }
                                 });
@@ -152,6 +175,10 @@ impl Collection {
         cx.notify()
     }
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing {
+            return;
+        }
+        self.refreshing = true;
         self.epoch += 1;
         let epoch = self.epoch;
         let dir = self.dir.clone();
@@ -173,21 +200,28 @@ impl Collection {
                     }
                     match update {
                         Update::Rows(parts, date) => {
+                            v.refreshing = false;
                             v.parts = parts;
                             v.prices = format!("Precios del {date}");
                             v.page = 0;
                             v.selected = 0;
                             v.inspect(cx);
                         }
-                        Update::History(name, advice) => {
+                        Update::PriceError(error) => v.prices = error,
+                        Update::History(name, vaulted, result) => {
                             if let Some(row) = v.parts.iter_mut().find(|p| p.name == name) {
-                                row.advice = advice;
+                                row.failed = result.is_err();
+                                row.requested = result.is_ok();
+                                row.vaulted = vaulted;
+                                row.advice = result.ok().flatten();
                                 row.loading = false;
                             }
                         }
                         Update::Error(error) => {
+                            v.refreshing = false;
                             v.prices = error;
                             for part in &mut v.parts {
+                                part.failed = part.advice.is_none();
                                 part.loading = false
                             }
                         }
@@ -264,11 +298,13 @@ impl Collection {
             return;
         };
         let row = &mut self.parts[i];
-        if !row.loading
+        if !row.requested
             && row.advice.is_none()
             && let Some(sender) = &self.requests
         {
-            row.loading = sender.send((row.name.clone(), row.price)).is_ok();
+            row.requested = sender.send((row.name.clone(), row.price)).is_ok();
+            row.loading = row.requested;
+            row.failed = !row.requested;
         }
     }
     fn change(&mut self, index: usize, inc: bool, cx: &mut Context<Self>) {
@@ -289,10 +325,7 @@ impl Collection {
             .iter()
             .position(|&i| i == index)
             .unwrap_or(self.page * PAGE);
-        if inc && q == 2 && self.parts[index].advice.is_none() {
-            self.inspect(cx)
-        }
-        cx.notify()
+        self.inspect(cx)
     }
 }
 
@@ -302,8 +335,9 @@ fn load(
     tx: &async_channel::Sender<Update>,
     chosen: mpsc::Receiver<(String, Option<u32>)>,
 ) -> anyhow::Result<()> {
-    let raw = store::parts(&dir)?;
     let prices = store::prices(&dir);
+    // Quantity edits made during the network request belong in this snapshot.
+    let raw = store::parts(&dir)?;
     let mut raw: std::collections::BTreeMap<_, _> = raw.into_iter().collect();
     if let Ok(table) = &prices {
         for name in table
@@ -323,6 +357,9 @@ fn load(
                 price,
                 advice: None,
                 loading: quantity > 1,
+                requested: false,
+                failed: false,
+                vaulted: None,
             }
         })
         .collect();
@@ -340,11 +377,12 @@ fn load(
     ))
     .ok();
     if let Err(e) = prices {
-        let _ = tx.send_blocking(Update::Error(e.to_string()));
+        let _ = tx.send_blocking(Update::PriceError(e.to_string()));
     }
     let http = PriceHistoryHttp::new(pacer)
         .map_err(|_| anyhow::anyhow!("No se pudo consultar el historial"))?;
-    let index = crate::catalog::relics(&dir).ok();
+    let mut index = crate::catalog::cached_relics(&dir);
+    let mut finished = std::collections::HashSet::new();
     let mut pending = requests.into_iter();
     while let Some((name, price)) = chosen
         .try_recv()
@@ -355,12 +393,23 @@ fn load(
         if tx.is_closed() {
             break;
         }
+        if finished.contains(&name) {
+            continue;
+        }
+        if index.is_none() {
+            index = crate::catalog::cached_relics(&dir);
+        }
         let vault = index.as_ref().and_then(|i| i.reward_vaulted(&name));
-        let advice = store::history(&dir, &http, &name)
-            .ok()
-            .flatten()
-            .and_then(|history| advise(&history, price, vault));
-        if tx.send_blocking(Update::History(name, advice)).is_err() {
+        let result = store::history(&dir, &http, &name)
+            .map(|history| history.and_then(|h| advise(&h, price, vault)))
+            .map_err(|e| e.to_string());
+        if result.is_ok() {
+            finished.insert(name.clone());
+        }
+        if tx
+            .send_blocking(Update::History(name, vault, result))
+            .is_err()
+        {
             break;
         }
     }
@@ -553,7 +602,14 @@ impl Render for Collection {
         );
         let detail = if let Some(&i) = visible.get(self.selected) {
             let p = &self.parts[i];
-            chart::detail(&p.name, p.price, p.advice.as_ref(), p.loading)
+            chart::detail(
+                &p.name,
+                p.price,
+                p.advice.as_ref(),
+                p.loading,
+                p.failed,
+                p.vaulted,
+            )
         } else {
             div()
                 .w(px(324.))
@@ -607,8 +663,16 @@ impl Render for Collection {
                                 )),
                             )
                             .child(
-                                button("reload", "Actualizar", false)
-                                    .on_click(cx.listener(|v, _, _, cx| v.reload(cx))),
+                                button(
+                                    "reload",
+                                    if self.refreshing {
+                                        "Actualizando…"
+                                    } else {
+                                        "Actualizar"
+                                    },
+                                    false,
+                                )
+                                .on_click(cx.listener(|v, _, _, cx| v.reload(cx))),
                             ),
                     ),
             )

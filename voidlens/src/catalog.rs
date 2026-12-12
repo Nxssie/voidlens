@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -87,26 +87,24 @@ fn fresh(path: &Path) -> bool {
         .is_some_and(|age| age.as_secs() < 86400)
 }
 
-// The overlay and collection start at the same time. Parse the typed relic records
-// only once and avoid constructing a second, generic serde_json tree.
-pub fn relics(dir: &Path) -> Result<Arc<RelicRewardIndex>> {
-    static CACHE: Mutex<Option<(std::path::PathBuf, Arc<RelicRewardIndex>)>> = Mutex::new(None);
-    let mut slot = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+// The collection can use yesterday's local snapshot immediately, even while
+// the capture worker is downloading today's public table.
+pub fn cached_relics(dir: &Path) -> Option<RelicRewardIndex> {
+    let bytes = fs::read(dir.join("catalog/relics.json")).ok()?;
+    RelicRewardIndex::from_wfcd_json(&bytes)
+        .ok()
+        .filter(|idx| !idx.is_empty())
+}
+fn relics(dir: &Path) -> Result<Arc<RelicRewardIndex>> {
     let root = dir.join("catalog");
     let path = root.join("relics.json");
-    if let Some((cached, index)) = slot.as_ref()
-        && cached == &path
-        && fresh(&path)
-    {
-        return Ok(Arc::clone(index));
-    }
     fs::create_dir_all(&root)?;
     let parse = |bytes: &[u8]| {
         RelicRewardIndex::from_wfcd_json(bytes)
             .ok()
             .filter(|idx| !idx.is_empty())
     };
-    let mut result = fs::read(&path).ok().and_then(|b| parse(&b));
+    let mut result = cached_relics(dir);
     if (!fresh(&path) || result.is_none())
         && let Ok(client) = WfcdRelicCatalogHttp::new()
         && let Ok(bytes) = client.fetch()
@@ -119,7 +117,7 @@ pub fn relics(dir: &Path) -> Result<Arc<RelicRewardIndex>> {
         result = Some(index)
     }
     let index = Arc::new(result.context("Catálogo de reliquias no disponible")?);
-    *slot = Some((path, Arc::clone(&index)));
+
     Ok(index)
 }
 pub fn load(dir: &Path, pacer: &RequestPacer) -> Result<Catalog> {

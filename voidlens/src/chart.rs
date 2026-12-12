@@ -26,6 +26,8 @@ pub fn detail(
     price: Option<u32>,
     advice: Option<&SellAdvice>,
     loading: bool,
+    failed: bool,
+    vaulted: Option<bool>,
 ) -> gpui::Div {
     let price = price.filter(|price| *price > 0);
     let current = price.or_else(|| advice.map(|advice| advice.current));
@@ -35,7 +37,7 @@ pub fn detail(
     let chart = if history.len() >= 2 {
         history_chart(history, current)
     } else {
-        placeholder_chart(loading)
+        placeholder_chart(loading, failed)
     };
 
     div()
@@ -50,11 +52,11 @@ pub fn detail(
         .border_1()
         .border_color(rgba(0x77ddc62e))
         .text_color(rgb(TEXT))
-        .child(header(name, advice.and_then(|advice| advice.vaulted)))
+        .child(header(name, vaulted))
         .child(price_block(price, advice, loading))
         .child(chart)
-        .child(recommendation(advice, loading).flex_grow())
-        .child(footer(advice, loading))
+        .child(recommendation(advice, loading, failed).flex_grow())
+        .child(footer(vaulted, loading))
 }
 
 fn header(name: &str, vaulted: Option<bool>) -> Div {
@@ -136,8 +138,13 @@ fn history_chart(history: &[u32], reference: Option<u32>) -> Div {
         .child(chart_legend(min, max, reference))
 }
 
-fn placeholder_chart(loading: bool) -> Div {
-    let (title, detail) = if loading {
+fn placeholder_chart(loading: bool, failed: bool) -> Div {
+    let (title, detail) = if failed {
+        (
+            "Historial no disponible",
+            "Selecciona la pieza para reintentar",
+        )
+    } else if loading {
         (
             "Cargando historial…",
             "Consultando 90 días de ventas cerradas",
@@ -183,7 +190,11 @@ fn chart_header(days: usize, extremes: Option<(u32, u32)>) -> Div {
             div()
                 .text_xs()
                 .text_color(rgb(MUTED))
-                .child(format!("HISTÓRICO · {days} DÍAS")),
+                .child(if extremes.is_some() {
+                    format!("{days} DÍAS CON VENTAS")
+                } else {
+                    "HISTÓRICO · 90 DÍAS".into()
+                }),
         )
         .child(
             div()
@@ -217,12 +228,17 @@ fn chart_legend(min: u32, max: u32, reference: Option<u32>) -> Div {
         )
 }
 
-fn recommendation(advice: Option<&SellAdvice>, loading: bool) -> Div {
+fn recommendation(advice: Option<&SellAdvice>, loading: bool, failed: bool) -> Div {
     let (title, color, body) = match advice {
         Some(advice) => (
             advice_title(advice.verdict),
             advice_color(advice.verdict),
             advice_reason(advice),
+        ),
+        None if failed => (
+            "Sin recomendación",
+            MUTED,
+            "No se pudo consultar o guardar el historial de mercado.".to_owned(),
         ),
         None if loading => (
             "Cargando historial",
@@ -307,8 +323,8 @@ fn stat(label: &str, value: String, color: u32) -> Div {
         )
 }
 
-fn footer(advice: Option<&SellAdvice>, loading: bool) -> Div {
-    let (label, color) = match advice.and_then(|advice| advice.vaulted) {
+fn footer(vaulted: Option<bool>, loading: bool) -> Div {
+    let (label, color) = match vaulted {
         Some(true) => ("Fuera de rotación", GOLD),
         Some(false) => ("En rotación", AQUA),
         None if loading => ("Consultando rotación…", MUTED),
@@ -349,7 +365,7 @@ fn advice_title(verdict: SellVerdict) -> &'static str {
     match verdict {
         SellVerdict::SellNow => "Vende ahora",
         SellVerdict::Hold => "Espera",
-        SellVerdict::Neutral => "Neutral",
+        SellVerdict::Neutral => "Normal",
     }
 }
 
