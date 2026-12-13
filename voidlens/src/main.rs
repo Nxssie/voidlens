@@ -78,7 +78,7 @@ mod reward_source {
     }
 }
 
-const WINDOW_TITLE: &str = "Vigía · Arsenal Prime";
+const WINDOW_TITLE: &str = "Vigía";
 
 fn main() -> anyhow::Result<()> {
     // GPUI chooses the platform at startup. Keep Wayland enabled for other processes.
