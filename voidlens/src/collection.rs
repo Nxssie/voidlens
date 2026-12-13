@@ -3,6 +3,7 @@ use crate::{
     chart,
     inventory_view::{InventoryView, OpenAccess},
     kiosk_window,
+    market_view::MarketView,
     overlay_window::{self, Overlay},
     reward_set,
     settings::{ALWAYS_OFF, Access},
@@ -65,6 +66,7 @@ enum Tab {
     Owned,
     Catalog,
     Inventory,
+    Market,
 }
 pub struct Collection {
     dir: PathBuf,
@@ -100,6 +102,8 @@ pub struct Collection {
     marks: HashMap<String, MasteryMark>,
     /// The INVENTARIO tab: the full synced inventory, its own entity.
     inventory: Entity<InventoryView>,
+    /// The MERCADO tab, its own entity so the market's state stays out of this one.
+    market: Entity<MarketView>,
 }
 
 enum BackendEvent {
@@ -175,6 +179,9 @@ impl Collection {
             cx.notify()
         })
         .detach();
+        let database = dir.join("tennoscope.sqlite3");
+        let market = cx.new(|cx| MarketView::new(backend.clone(), database, pacer.clone(), cx));
+        cx.observe(&market, |_, _, cx| cx.notify()).detach();
         let mut view = Self {
             dir,
             parts: vec![],
@@ -206,6 +213,7 @@ impl Collection {
             events,
             marks: HashMap::new(),
             inventory,
+            market,
         };
         window.focus(&view.focus);
         view.reload(cx);
@@ -455,7 +463,7 @@ impl Collection {
                     Tab::Spare => p.spare() > 0,
                     Tab::Owned => p.quantity > 0,
                     Tab::Catalog => true,
-                    Tab::Inventory => false,
+                    Tab::Inventory | Tab::Market => false,
                 }) && p.name.to_lowercase().contains(&self.query)
             })
             .map(|(i, _)| i)
@@ -463,7 +471,7 @@ impl Collection {
     }
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if self.tab == Tab::Inventory
+        if matches!(self.tab, Tab::Inventory | Tab::Market)
             || key.modifiers.control
             || key.modifiers.alt
             || key.modifiers.platform
@@ -826,12 +834,14 @@ impl Collection {
             ("owned", "COLECCIÓN", Tab::Owned),
             ("catalog", "CATÁLOGO", Tab::Catalog),
             ("inventory", "INVENTARIO", Tab::Inventory),
+            ("market", "MERCADO", Tab::Market),
         ]
         .map(|(id, label, tab)| {
             let active = self.tab == tab;
             let count = match tab {
                 Tab::Inventory => self.inventory.read(cx).total(),
-                _ => self.count(tab),
+                Tab::Market => self.market.read(cx).badge(),
+                tab => self.count(tab),
             };
             div()
                 .id(id)
@@ -857,15 +867,23 @@ impl Collection {
                         )),
                 )
                 .on_click(cx.listener(move |v, _, window, cx| {
+                    let entering = v.tab != tab;
                     v.tab = tab;
                     v.page = 0;
                     v.selected = 0;
-                    if tab == Tab::Inventory {
-                        window.focus(&v.inventory.focus_handle(cx));
-                        v.inventory
-                            .update(cx, |inventory, cx| inventory.refresh(cx));
-                    } else {
-                        window.focus(&v.focus);
+                    match tab {
+                        Tab::Inventory => {
+                            window.focus(&v.inventory.focus_handle(cx));
+                            v.inventory
+                                .update(cx, |inventory, cx| inventory.refresh(cx));
+                        }
+                        // The market's own fields take focus when it is shown.
+                        Tab::Market => {
+                            if entering {
+                                v.market.update(cx, |market, cx| market.shown(cx));
+                            }
+                        }
+                        _ => window.focus(&v.focus),
                     }
                     v.inspect(cx)
                 }))
@@ -1138,7 +1156,7 @@ impl Collection {
                 Tab::Spare => p.spare() > 0,
                 Tab::Owned => p.quantity > 0,
                 Tab::Catalog => true,
-                Tab::Inventory => false,
+                Tab::Inventory | Tab::Market => false,
             })
             .count()
     }
@@ -1383,7 +1401,7 @@ impl Render for Collection {
                 "TU COLECCIÓN",
                 "Piezas Prime registradas en esta máquina. Solo lectura del juego, guardado en local.",
             ),
-            Tab::Catalog | Tab::Inventory => (
+            Tab::Catalog | Tab::Inventory | Tab::Market => (
                 "CATÁLOGO PRIME",
                 "Todas las piezas con precio en el resumen del mercado. Usa + para añadir copias aunque empieces sin inventario.",
             ),
@@ -1531,43 +1549,53 @@ impl Render for Collection {
                                 .child(self.inventory.clone()),
                         )
                     })
-                    .when(self.tab != Tab::Inventory, |sheet| {
+                    .when(self.tab == Tab::Market, |sheet| {
                         sheet.child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(18.))
                                 .px(px(32.))
                                 .pt(px(22.))
                                 .pb(px(32.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_end()
-                                        .justify_between()
-                                        .gap(px(32.))
-                                        .child(mark(title, 44., PLATINUM))
-                                        .child(div().max_w(px(330.)).child(prose(aside))),
-                                )
-                                .child(self.band())
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(12.))
-                                        .child(search)
-                                        .child(register_line),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_start()
-                                        .gap(px(24.))
-                                        .child(list)
-                                        .child(detail),
-                                ),
+                                .child(self.market.clone()),
                         )
-                    }),
+                    })
+                    .child(
+                        div()
+                            .when(matches!(self.tab, Tab::Inventory | Tab::Market), |body| {
+                                body.hidden()
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(px(18.))
+                            .px(px(32.))
+                            .pt(px(22.))
+                            .pb(px(32.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_end()
+                                    .justify_between()
+                                    .gap(px(32.))
+                                    .child(mark(title, 44., PLATINUM))
+                                    .child(div().max_w(px(330.)).child(prose(aside))),
+                            )
+                            .child(self.band())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.))
+                                    .child(search)
+                                    .child(register_line),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap(px(24.))
+                                    .child(list)
+                                    .child(detail),
+                            ),
+                    ),
             )
             .when_some(self.proposed, |root, proposed| {
                 root.child(self.access_panel(proposed, cx))
