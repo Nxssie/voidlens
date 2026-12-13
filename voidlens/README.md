@@ -114,6 +114,15 @@ vigia --set "Ash Prime Neuroptics" 2
   Es idempotente: las piezas ya presentes conservan su cantidad.
 - `--set NOMBRE CANTIDAD` fija la cantidad de una pieza en la colección local.
 
+### Tests
+
+```sh
+cargo test             # rápido; omite los del kiosco
+cargo test --release   # incluye los seis del kiosco, que leen fixtures con tesseract en 400 ms
+```
+
+Los del kiosco necesitan una build optimizada; en debug quedan ignorados.
+
 ### Paquetes
 
 Cada release `vigia-vX.Y.Z` publica `vigia-x86_64-linux.tar.gz` (con su `.sha256`) y un `.deb`.

@@ -713,7 +713,7 @@ mod tests {
     /// The pane fits sixteen rows before the TOTAL row (row 15's baseline is 818 against
     /// TOTAL at 875).
     #[test]
-    #[ignore = "OCR de extremo a extremo con tesseract: lee una pila fantasma en la fila 14, pendiente de revisar"]
+    #[ignore = "tesseract 5.5 reads a phantom stack on row 14; fails the same way in the Tauri build"]
     fn a_sixteen_row_live_basket_reads_through_its_last_row() {
         let image = image::open(BASKET16_DEV_FIXTURE).unwrap();
         let names = [

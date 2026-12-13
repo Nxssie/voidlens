@@ -891,7 +891,10 @@ fn a_never_confident_read_publishes_with_no_cells() {
 /// fold while the top label row is dimmed out of the profile gate. Recovery must land
 /// on a readable phase and keep the chips on their cards.
 #[test]
-#[ignore = "OCR de extremo a extremo con tesseract: no publica con el lector compartido actual, pendiente de revisar"]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "needs an optimised build to read within the 400 ms lifetime: cargo test --release"
+)]
 fn the_polluted_live_frame_publishes_the_readable_phase() {
     let frame = image::open(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1046,7 +1049,10 @@ fn catalog_entries(names: &[&str]) -> Vec<RewardCatalogEntry> {
 /// The whole loop (mask, fold, read, publish) must converge on the true grid and
 /// hold it.
 #[test]
-#[ignore = "OCR de extremo a extremo con tesseract: no publica con el lector compartido actual, pendiente de revisar"]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "needs an optimised build to read within the 400 ms lifetime: cargo test --release"
+)]
 fn the_selected_field_frame_publishes_the_whole_grid_and_stays_stable() {
     let frame = image::open(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1166,7 +1172,10 @@ fn the_selected_field_frame_publishes_the_whole_grid_and_stays_stable() {
 /// Label slots read as one ordered block, so both twins must publish under their true
 /// names at conviction, and the visit must hold still.
 #[test]
-#[ignore = "OCR de extremo a extremo con tesseract: no publica con el lector compartido actual, pendiente de revisar"]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "needs an optimised build to read within the 400 ms lifetime: cargo test --release"
+)]
 fn the_bright_art_frame_reads_both_link_twins() {
     let frame = image::open(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1486,7 +1495,10 @@ fn scrolled_fixture(path: &str, dy: i64) -> image::DynamicImage {
 /// value that paints chips onto cards) must be that +74 and nothing else. At 1080p the
 /// strip and design units coincide, so this is the deterministic identity case.
 #[test]
-#[ignore = "OCR de extremo a extremo con tesseract: no publica con el lector compartido actual, pendiente de revisar"]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "needs an optimised build to read within the 400 ms lifetime: cargo test --release"
+)]
 fn a_scrolled_1080p_grid_prices_the_shifted_bands_at_the_true_phase() {
     let frame = scrolled_fixture(
         concat!(
@@ -1529,7 +1541,10 @@ fn a_scrolled_1080p_grid_prices_the_shifted_bands_at_the_true_phase() {
 /// synthesize content entering the pane, and its leftover sliver dilutes the fold's
 /// contrast.
 #[test]
-#[ignore = "OCR de extremo a extremo con tesseract: no publica con el lector compartido actual, pendiente de revisar"]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "needs an optimised build to read within the 400 ms lifetime: cargo test --release"
+)]
 fn the_scrolled_field_frame_publishes_the_phase_in_design_pixels() {
     let frame = scrolled_fixture(
         concat!(
@@ -1586,7 +1601,10 @@ fn the_scrolled_field_frame_publishes_the_phase_in_design_pixels() {
 /// kiosk whose capture never reaches the full-white calibration. The locator must
 /// fold it, and the recovery ladder must land a phase that reads the visible page.
 #[test]
-#[ignore = "OCR de extremo a extremo con tesseract: no publica con el lector compartido actual, pendiente de revisar"]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "needs an optimised build to read within the 400 ms lifetime: cargo test --release"
+)]
 fn the_dim_evening_field_frame_publishes_its_grid() {
     let frame = image::open(concat!(
         env!("CARGO_MANIFEST_DIR"),
