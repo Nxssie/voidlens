@@ -101,17 +101,21 @@ fn main() -> Result<(), String> {
         .unwrap_or_else(default_database);
     // The store decides what it can read: the keyring is the primary credible holder and the
     // database only its fallback, so a machine with no database file still has a token.
-    let store = warframe_market::open_credential_store(database.clone());
-    let token = store
-        .load()
-        .map_err(|error| format!("the credential could not be read: {error:?}"))?
-        .ok_or_else(|| format!("no linked account: no token was found at {database:?}"))?;
+    // `PROBE_TOKEN` skips the store, for a credential held somewhere the store does not look.
+    let token = match std::env::var("PROBE_TOKEN") {
+        Ok(token) => warframe_market::MarketToken::new(token),
+        Err(_) => warframe_market::open_credential_store(database.clone())
+            .load()
+            .map_err(|error| format!("the credential could not be read: {error:?}"))?
+            .ok_or_else(|| format!("no linked account: no token was found at {database:?}"))?,
+    };
     println!("token loaded ({} bytes)", token.expose().len());
 
     let request = tungstenite::handshake::client::Request::builder()
         .uri(SOCKET_URL)
         .header("Sec-WebSocket-Protocol", SUBPROTOCOL)
         .header("Host", "ws.warframe.market")
+        .header("User-Agent", warframe_status::USER_AGENT)
         .header("Connection", "Upgrade")
         .header("Upgrade", "websocket")
         .header("Sec-WebSocket-Version", "13")

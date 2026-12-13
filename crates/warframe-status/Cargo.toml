@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json = "1"
+log = "0.4"
 # Blocking, and rustls to match the TLS backend `reqwest` is already pinned to in warframe-market:
 # a second TLS stack in one binary is two certificate stores to keep straight.
 tungstenite = { version = "0.28", default-features = false, features = ["rustls-tls-webpki-roots", "handshake"] }

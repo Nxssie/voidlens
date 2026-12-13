@@ -6481,6 +6481,7 @@ dependencies = [
 name = "warframe-status"
 version = "0.15.0"
 dependencies = [
+ "log",
  "rustls",
  "serde",
  "serde_json",

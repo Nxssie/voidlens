@@ -19,6 +19,12 @@ use serde::{Deserialize, Serialize};
 pub const SOCKET_URL: &str = "wss://ws.warframe.market/socket";
 /// Connections without this subprotocol are refused by the server.
 pub const SUBPROTOCOL: &str = "wfm";
+/// Cloudflare, in front of the socket, answers a handshake with no `User-Agent` with a 403 page.
+pub const USER_AGENT: &str = concat!(
+    "TennoScope/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/Nxssie/tennoscope)"
+);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -214,6 +220,7 @@ fn session(
         .uri(url)
         .header("Sec-WebSocket-Protocol", SUBPROTOCOL)
         .header("Host", "ws.warframe.market")
+        .header("User-Agent", USER_AGENT)
         .header("Connection", "Upgrade")
         .header("Upgrade", "websocket")
         .header("Sec-WebSocket-Version", "13")
@@ -227,7 +234,13 @@ fn session(
     // nothing else in this binary installs one at a point this crate can rely on. Idempotent: a
     // second call returns Err and is ignored, so this is safe from any thread on any reconnect.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let (mut socket, _) = tungstenite::connect(request).map_err(|_| ())?;
+    let (mut socket, _) = tungstenite::connect(request).map_err(|error| {
+        let error = match error {
+            tungstenite::Error::Http(response) => format!("HTTP {}", response.status()),
+            other => other.to_string(),
+        };
+        log::warn!("presence: the socket refused the connection: {error}");
+    })?;
     // Reads would otherwise block until the server says something, which can be minutes, and a
     // close asked for in the meantime would sit unsent that whole time. A one-second read timeout
     // turns the read into a poll the command channel gets a turn between.
@@ -287,6 +300,7 @@ fn session(
         };
         if let Some(text) = text {
             if is_signin_refusal(&text) {
+                log::warn!("presence: warframe.market refused the credential");
                 let _ = socket.close(None);
                 return Ok(());
             }
@@ -372,8 +386,15 @@ mod handshake_tests {
     fn accept_socket(stream: std::net::TcpStream) -> tungstenite::WebSocket<std::net::TcpStream> {
         tungstenite::accept_hdr(
             stream,
-            |_request: &tungstenite::handshake::server::Request,
+            |request: &tungstenite::handshake::server::Request,
              mut response: tungstenite::handshake::server::Response| {
+                // Like Cloudflare in front of the real socket: no User-Agent, no socket.
+                if !request.headers().contains_key("User-Agent") {
+                    return Err(tungstenite::http::Response::builder()
+                        .status(403)
+                        .body(None)
+                        .expect("a valid response"));
+                }
                 let headers = response.headers_mut();
                 headers.insert(
                     "Sec-WebSocket-Protocol",
