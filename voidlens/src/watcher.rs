@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -69,6 +69,8 @@ const REWARD_TTL: Duration = Duration::from_secs(9);
 const CATALOG_RETRY: Duration = Duration::from_secs(30);
 const JOB_POLL: Duration = Duration::from_millis(150);
 const READ_RETRY: Duration = Duration::from_millis(220);
+/// OCR attempts per screen. The screen's deadline is the real bound; this only caps a runaway.
+const MAX_READS: usize = 20;
 const LOG_POLL: Duration = Duration::from_millis(100);
 const MAX_CARRY: usize = 64 * 1024;
 const TIMER_MARKER: &str = "ProjectionsCountdown.lua: Initialize timer";
@@ -94,8 +96,16 @@ fn log_path() -> PathBuf {
 struct Job {
     id: u64,
     paths: Vec<String>,
-    expected: usize,
+    /// Cards on screen, 0 while unknown. A read starts as the screen opens, before the lines that
+    /// count the cards, so the follower fills this in for the read already under way.
+    expected: Arc<AtomicUsize>,
     started: Instant,
+}
+
+impl Job {
+    fn expected(&self) -> usize {
+        self.expected.load(Ordering::SeqCst)
+    }
 }
 
 fn current(job: &Job, generation: &AtomicU64, ttl: Duration) -> bool {
@@ -142,7 +152,7 @@ fn demo_job(generation: &AtomicU64) -> Option<Job> {
     Some(Job {
         id: previous.wrapping_add(2),
         paths: vec![],
-        expected: DEMO_PIECES.len(),
+        expected: Arc::new(AtomicUsize::new(DEMO_PIECES.len())),
         started: Instant::now(),
     })
 }
@@ -172,6 +182,8 @@ struct Tail {
     carry: Vec<u8>,
     /// Relics loaded since the last mission load.
     squad: Vec<String>,
+    /// The card count of the read in flight, shared with its job.
+    expected: Arc<AtomicUsize>,
 }
 
 impl Tail {
@@ -209,8 +221,16 @@ impl Tail {
             if let Some(selection) = crate::mission::parse_selection(line) {
                 let _ = tx.send_blocking(Message::Selection(selection));
             }
+            let mut opened = false;
             for event in self.machine.observe_line(line) {
+                opened |= matches!(event, Event::RewardWindowOpened);
                 self.observe(event, generation, tx, jobs);
+            }
+            // The game writes EE.log in 4 KiB blocks, and the few lines after the timer can sit in
+            // its buffer until the screen closes. The open line is followed by a burst of loading
+            // chatter, so it arrives at once: read from there, after its relic baseline.
+            if opened {
+                self.submit(0, generation, jobs);
             }
             // Some clients omit the per-card log lines. The OCR matcher checks the layout itself,
             // so the timer line alone is enough to start a read.
@@ -236,9 +256,23 @@ impl Tail {
                 let old = generation.fetch_add(1, Ordering::SeqCst);
                 let _ = tx.send_blocking(Message::Hide(old));
             }
+            Event::ResponsesComplete { responders, .. } if responders.len() > 1 => {
+                let _ = self.expected.compare_exchange(
+                    0,
+                    responders.len(),
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                );
+            }
             Event::ChoicesReady {
                 expected_choices, ..
-            } => self.submit(expected_choices, generation, jobs),
+            } => {
+                if self.issued {
+                    self.expected.store(expected_choices, Ordering::SeqCst);
+                } else {
+                    self.submit(expected_choices, generation, jobs);
+                }
+            }
             Event::Closed => {
                 // The close is authoritative even when no timer line ever arrived: cancel the
                 // pending read and hide what this generation was showing.
@@ -257,10 +291,11 @@ impl Tail {
         }
         self.issued = true;
         log::info!("recompensas: pantalla detectada en el log ({expected} tarjetas esperadas)");
+        self.expected = Arc::new(AtomicUsize::new(expected));
         let _ = jobs.send(Job {
             id: generation.load(Ordering::SeqCst),
             paths: self.paths.clone(),
-            expected,
+            expected: self.expected.clone(),
             started: Instant::now(),
         });
     }
@@ -573,7 +608,8 @@ impl Worker<'_> {
             };
             status(tx, "Leyendo recompensas…");
             let mut result = Err("Sin lectura fiable");
-            for attempt in 1..=5 {
+            let mut previous = None;
+            for attempt in 1..=MAX_READS {
                 if !alive(job) {
                     log::info!("recompensas: lectura abandonada, la pantalla caducó");
                     return;
@@ -588,11 +624,18 @@ impl Worker<'_> {
                         Err(reason) => (*reason).to_owned(),
                     }
                 );
-                if let Ok(read) = &result
-                    && (job.expected == 0 || read.len() == job.expected)
-                {
+                // The read can start while the cards are still fading in. With no count from the
+                // log yet, a full squad or the same count twice in a row is the settled screen.
+                let count = result.as_ref().ok().map(Vec::len);
+                let settled = match (count, job.expected()) {
+                    (Some(count), 0) => count >= 4 || previous == Some(count),
+                    (Some(count), expected) => count == expected,
+                    (None, _) => false,
+                };
+                if settled {
                     break;
                 }
+                previous = count;
                 result = Err("No se pudieron leer todas las tarjetas");
                 thread::sleep(READ_RETRY);
             }
@@ -626,7 +669,7 @@ impl Worker<'_> {
             shown_job = Job {
                 id: job.id,
                 paths: Vec::new(),
-                expected: job.expected,
+                expected: job.expected.clone(),
                 started: Instant::now(),
             };
             &shown_job
@@ -849,6 +892,32 @@ mod tests {
     }
 
     #[test]
+    fn the_open_line_starts_the_read_and_later_lines_count_its_cards() {
+        let (tx, _, jobs, queue, generation) = harness();
+        let mut tail = Tail::default();
+        tail.feed(
+            b"1.000 Sys [Info]: VoidProjections: OpenVoidProjectionRewardScreenRMI\n",
+            &generation,
+            &tx,
+            &jobs,
+        );
+        let job = queue.try_recv().expect("the open line alone starts a read");
+        assert_eq!(job.expected(), 0);
+        assert_eq!(job.id, generation.load(Ordering::SeqCst));
+
+        let rest = concat!(
+            "1.100 Sys [Info]: VoidProjections: Client got reward info from aaaaaaaaaaaaaaaaaaaaaaaa\n",
+            "1.100 Sys [Info]: VoidProjections: Client got reward info from bbbbbbbbbbbbbbbbbbbbbbbb\n",
+            "1.100 Sys [Info]: VoidProjections: Client got reward info from cccccccccccccccccccccccc\n",
+            "1.200 Script [Info]: ProjectionRewardChoice.lua: Got rewards\n",
+            "1.201 Script [Info]: ProjectionsCountdown.lua: Initialize timer nil\t15\n",
+        );
+        tail.feed(rest.as_bytes(), &generation, &tx, &jobs);
+        assert_eq!(job.expected(), 3, "the running read learns the card count");
+        assert!(queue.try_recv().is_err(), "the screen is read once");
+    }
+
+    #[test]
     fn a_timer_split_across_reads_starts_exactly_one_read() {
         let (tx, _, jobs, queue, generation) = harness();
         let mut tail = Tail::default();
@@ -861,8 +930,9 @@ mod tests {
         }
         let job = queue.try_recv().unwrap();
         assert_eq!(
-            job.expected, 0,
-            "the timer fallback cannot know the card count"
+            job.expected(),
+            0,
+            "a read issued at the open line cannot know the card count yet"
         );
         assert_eq!(job.id, generation.load(Ordering::SeqCst));
         assert!(queue.try_recv().is_err());
@@ -882,7 +952,7 @@ mod tests {
             &tx,
             &jobs,
         );
-        assert!(queue.try_recv().is_err());
+        let first = queue.try_recv().expect("the open line starts a read");
 
         tail.feed(
             b"2.000 Script [Info]: ProjectionRewardChoice.lua: Relic reward screen shut down\n",
@@ -893,6 +963,10 @@ mod tests {
         assert!(queue.try_recv().is_err());
         assert!(matches!(rx.try_recv(), Ok(Message::Hide(0))));
         assert!(matches!(rx.try_recv(), Ok(Message::Hide(1))));
+        assert!(
+            !current(&first, &generation, REWARD_TTL),
+            "the close retires the read it started"
+        );
 
         tail.feed(
             concat!(
@@ -1033,7 +1107,7 @@ mod tests {
         let job = demo_job(&generation).unwrap();
         assert_eq!(job.id, 2);
         assert!(job.paths.is_empty());
-        assert_eq!(job.expected, DEMO_PIECES.len());
+        assert_eq!(job.expected(), DEMO_PIECES.len());
         assert_eq!(demo_rect_from(None).width, 1280);
         assert_eq!(demo_rect_from(None).height, 720);
         let game = WindowRect {
@@ -1139,7 +1213,7 @@ mod tests {
             tail.feed(chunk, &generation, &tx, &jobs);
         }
         let job = queue.try_recv().unwrap();
-        assert_eq!(job.expected, 4);
+        assert_eq!(job.expected(), 4);
         assert_eq!(job.paths.len(), 4);
         let pool = data.pool(&job.paths);
         assert!(pool.len() >= 20, "only {} candidate rewards", pool.len());
