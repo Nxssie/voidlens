@@ -97,6 +97,13 @@ vigia --set "Ash Prime Neuroptics" 2
   Es idempotente: las piezas ya presentes conservan su cantidad.
 - `--set NOMBRE CANTIDAD` fija la cantidad de una pieza en la colección local.
 
+### Paquetes
+
+Cada release `vigia-vX.Y.Z` publica `vigia-x86_64-linux.tar.gz` (con su `.sha256`) y un `.deb`.
+Hay PKGBUILD para Arch y CachyOS (`vigia` y `vigia-bin`). Instrucciones y dependencias en
+[`packaging/vigia/README.md`](../../packaging/vigia/README.md); cómo publicar una versión en
+[`RELEASING-VIGIA.md`](../../RELEASING-VIGIA.md).
+
 ### Instalación local opcional
 
 ```sh
@@ -147,7 +154,8 @@ se conserva el recorte de una lectura fallida para diagnosticarla.
   reliquias, mods, recursos ni maestría.
 - Los precios son referencias (resumen diario más la venta más barata de
   warframe.market), no órdenes ni garantías. Requieren red para actualizarse.
-- Sin Windows, macOS, Wayland nativo, empaquetado ni actualizador automático.
+- Sin Windows, macOS, Wayland nativo ni actualizador automático. Plataformas, Steam Deck y
+  Wine con escritorio virtual: [`packaging/vigia/README.md`](../../packaging/vigia/README.md#plataformas).
 
 ## Privacidad
 
