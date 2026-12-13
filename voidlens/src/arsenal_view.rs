@@ -7,7 +7,8 @@ use crate::{
     backend::Shared,
     collection::prose,
     loadouts::Preset,
-    mission::{self, Reason},
+    mission::{self, Reason, Scope},
+    nodes::Faction,
     theme::*,
 };
 use gpui::{prelude::*, *};
@@ -32,19 +33,14 @@ impl ArsenalView {
         self.backend.lock().loadouts.presets.len()
     }
 
-    /// Pin the slot `step` places from the current suggestion, wrapping through the presets.
-    fn step(&mut self, kind: &str, step: isize, cx: &mut Context<Self>) {
+    /// Change the rules and save them, then redraw.
+    fn change(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut crate::backend::Backend),
+    ) {
         let mut backend = self.backend.lock();
-        let total = backend.loadouts.presets.len();
-        if total == 0 {
-            return;
-        }
-        let from = backend
-            .rules
-            .suggest(kind)
-            .map_or(if step > 0 { 0 } else { 1 }, |s| s.slot);
-        let next = (from as isize - 1 + step).rem_euclid(total as isize) as usize + 1;
-        backend.rules.pin(kind, Some(next));
+        change(&mut backend);
         self.status = backend
             .rules
             .save(&self.dir)
@@ -54,16 +50,52 @@ impl ArsenalView {
         cx.notify()
     }
 
-    fn unpin(&mut self, kind: &str, cx: &mut Context<Self>) {
-        let mut backend = self.backend.lock();
-        backend.rules.pin(kind, None);
-        self.status = backend
-            .rules
-            .save(&self.dir)
-            .err()
-            .map(|error| format!("No se pudo guardar · {error}"));
-        drop(backend);
-        cx.notify()
+    /// Pin the slot `step` places from the row's current suggestion, wrapping through the presets.
+    fn step(&mut self, key: &str, step: isize, cx: &mut Context<Self>) {
+        let Some(scope) = Scope::from_key(key) else {
+            return;
+        };
+        self.change(cx, |backend| {
+            let total = backend.loadouts.presets.len();
+            if total == 0 {
+                return;
+            }
+            let from = backend
+                .rules
+                .suggest(scope)
+                .map_or(if step > 0 { 0 } else { 1 }, |s| s.slot);
+            let next = (from as isize - 1 + step).rem_euclid(total as isize) as usize + 1;
+            backend.rules.pin(scope, Some(next));
+        });
+    }
+
+    fn unpin(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(scope) = Scope::from_key(key) else {
+            return;
+        };
+        self.change(cx, |backend| backend.rules.pin(scope, None));
+    }
+
+    /// Give a type a rule against the next faction it has none for, starting from the type's own
+    /// suggestion.
+    fn add_faction(&mut self, kind: &str, cx: &mut Context<Self>) {
+        self.change(cx, |backend| {
+            let Some(faction) = Faction::ALL.into_iter().find(|faction| {
+                backend
+                    .rules
+                    .rule(Scope::new(kind, Some(*faction)))
+                    .is_none()
+            }) else {
+                return;
+            };
+            let slot = backend
+                .rules
+                .suggest(Scope::new(kind, None))
+                .map_or(1, |s| s.slot);
+            backend
+                .rules
+                .pin(Scope::new(kind, Some(faction)), Some(slot));
+        });
     }
 }
 
@@ -144,12 +176,15 @@ impl Render for ArsenalView {
                 .justify_between()
                 .child(mark("POR TIPO DE MISIÓN", 24., PLATINUM))
                 .child(div().max_w(px(380.)).child(prose(
-                    "Aprendida: la que llevabas en las misiones de ese tipo. Fíjala con las flechas; AUTO vuelve a lo aprendido.",
+                    "Aprendida: la que llevabas en las misiones de ese tipo, y contra cada facción. La regla de la facción va antes que la del tipo. Fíjala con las flechas; AUTO vuelve a lo aprendido.",
                 ))),
         );
         let mut table = div().flex().flex_col().gap(px(1.)).p(px(1.)).bg(rgb(RULE));
-        for kind in rules.kinds() {
-            let suggestion = rules.suggest(&kind);
+        for key in rules.scopes() {
+            let Some(scope) = Scope::from_key(&key) else {
+                continue;
+            };
+            let suggestion = rules.rule(scope);
             let (label, reason, color) = match suggestion {
                 Some(s) => (
                     loadouts
@@ -164,41 +199,61 @@ impl Render for ArsenalView {
                 None => ("Sin datos todavía".into(), String::new(), PLATINUM_DEEP),
             };
             let pinned = matches!(suggestion.map(|s| s.reason), Some(Reason::Pinned));
-            let (back, forward, auto) = (kind.clone(), kind.clone(), kind.clone());
-            table = table.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .px(px(14.))
-                    .py(px(8.))
-                    .bg(rgb(TOUCHSTONE))
-                    .child(div().w(px(170.)).flex_none().child(register(
-                        mission::kind_name(&kind).to_uppercase(),
-                        10.,
-                        PLATINUM_DIM,
-                    )))
-                    .child(div().flex_1().min_w(px(0.)).child(mark(label, 14., color)))
-                    .child(div().w(px(110.)).flex_none().child(register(
-                        reason,
-                        9.,
-                        if pinned { GOLD } else { PLATINUM_DEEP },
-                    )))
-                    .child(
-                        stamp(SharedString::from(format!("back-{kind}")), "‹")
-                            .on_click(cx.listener(move |v, _, _, cx| v.step(&back, -1, cx))),
-                    )
-                    .child(
-                        stamp(SharedString::from(format!("next-{kind}")), "›")
-                            .on_click(cx.listener(move |v, _, _, cx| v.step(&forward, 1, cx))),
-                    )
-                    .child(div().w(px(62.)).flex_none().when(pinned, |cell| {
-                        cell.child(
-                            stamp(SharedString::from(format!("auto-{kind}")), "AUTO")
-                                .on_click(cx.listener(move |v, _, _, cx| v.unpin(&auto, cx))),
+            let (back, forward, auto, add) = (key.clone(), key.clone(), key.clone(), key.clone());
+            let heading = match scope.faction {
+                Some(faction) => div().pl(px(16.)).child(register(
+                    format!("CONTRA {}", faction.name().to_uppercase()),
+                    9.,
+                    PLATINUM_DEEP,
+                )),
+                None => div().child(register(
+                    mission::kind_name(scope.kind).to_uppercase(),
+                    10.,
+                    PLATINUM_DIM,
+                )),
+            };
+            table =
+                table.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(14.))
+                        .px(px(14.))
+                        .py(px(8.))
+                        .bg(rgb(TOUCHSTONE))
+                        .child(div().w(px(170.)).flex_none().child(heading))
+                        .child(div().flex_1().min_w(px(0.)).child(mark(label, 14., color)))
+                        .child(div().w(px(110.)).flex_none().child(register(
+                            reason,
+                            9.,
+                            if pinned { GOLD } else { PLATINUM_DEEP },
+                        )))
+                        .child(
+                            stamp(SharedString::from(format!("back-{key}")), "‹")
+                                .on_click(cx.listener(move |v, _, _, cx| v.step(&back, -1, cx))),
                         )
-                    })),
-            );
+                        .child(
+                            stamp(SharedString::from(format!("next-{key}")), "›")
+                                .on_click(cx.listener(move |v, _, _, cx| v.step(&forward, 1, cx))),
+                        )
+                        .child(div().w(px(62.)).flex_none().when(pinned, |cell| {
+                            cell.child(
+                                stamp(SharedString::from(format!("auto-{key}")), "AUTO")
+                                    .on_click(cx.listener(move |v, _, _, cx| v.unpin(&auto, cx))),
+                            )
+                        }))
+                        .child(div().w(px(104.)).flex_none().when(
+                            scope.faction.is_none(),
+                            |cell| {
+                                cell.child(
+                                    stamp(SharedString::from(format!("add-{key}")), "+ FACCIÓN")
+                                        .on_click(
+                                            cx.listener(move |v, _, _, cx| v.add_faction(&add, cx)),
+                                        ),
+                                )
+                            },
+                        )),
+                );
         }
         sheet = sheet.child(table);
         if let Some(status) = &self.status {

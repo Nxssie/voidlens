@@ -4,7 +4,8 @@
 
 use crate::{
     loadouts::{Loadouts, Preset},
-    mission::{Mission, Reason, Suggestion},
+    mission::{Mission, Reason, Scope, Suggestion},
+    nodes::Node,
     overlay_window::{WindowRect, click_through},
     theme::*,
 };
@@ -69,6 +70,7 @@ impl Render for HintSlip {
 /// one equipped (silence means the pick was right).
 pub fn hint_for(
     mission: &Mission,
+    node: Option<&Node>,
     suggestion: Option<Suggestion>,
     loadouts: &Loadouts,
     current: Option<usize>,
@@ -78,20 +80,26 @@ pub fn hint_for(
     if matches == Some(true) {
         return None;
     }
-    let kind = crate::mission::kind_name(&mission.kind).to_uppercase();
+    let faction = node.and_then(|node| node.faction);
+    let scope = Scope::new(&mission.kind, faction.filter(|_| suggestion.by_faction)).describe();
     let preset = loadouts.get(suggestion.slot);
     let reason = match suggestion.reason {
-        Reason::Pinned => "fijada para este tipo".to_owned(),
-        Reason::Learned(1) => "la usaste en 1 misión de este tipo".to_owned(),
-        Reason::Learned(n) => format!("la usaste en {n} misiones de este tipo"),
+        Reason::Pinned => format!("fijada para {scope}"),
+        Reason::Learned(1) => format!("la usaste en 1 misión de {scope}"),
+        Reason::Learned(n) => format!("la usaste en {n} misiones de {scope}"),
     };
+    let mut line = vec![crate::mission::kind_name(&mission.kind).to_uppercase()];
+    match node {
+        Some(node) => line.push(node.name.clone()),
+        None if !mission.location.is_empty() => line.push(mission.location.clone()),
+        None => {}
+    }
+    if let Some(faction) = faction {
+        line.push(faction.name().to_uppercase());
+    }
     let weapons = preset.map(Preset::weapons).unwrap_or_default();
     Some(Hint {
-        mission: if mission.location.is_empty() {
-            kind
-        } else {
-            format!("{kind} · {}", mission.location)
-        },
+        mission: line.join(" · "),
         suggested: preset.map_or_else(|| format!("Config {}", suggestion.slot), Preset::label),
         weapons: if weapons.is_empty() {
             reason
@@ -181,32 +189,46 @@ mod tests {
             kind: "MT_SURVIVAL".into(),
             location: "SolNode72".into(),
         };
+        let pluto = Node {
+            name: "Outer Terminus (Pluto)".into(),
+            faction: Some(crate::nodes::Faction::Corpus),
+        };
         let learned = Some(Suggestion {
             slot: 3,
             reason: Reason::Learned(4),
+            by_faction: true,
         });
-        let hint = hint_for(&survival, learned, &loadouts(), Some(1)).unwrap();
-        assert_eq!(hint.mission, "SUPERVIVENCIA · SolNode72");
+        let hint = hint_for(&survival, Some(&pluto), learned, &loadouts(), Some(1)).unwrap();
+        assert_eq!(
+            hint.mission,
+            "SUPERVIVENCIA · Outer Terminus (Pluto) · CORPUS"
+        );
         assert_eq!(hint.suggested, "Config 3 «Focus» · Mirage Prime");
         assert_eq!(
             hint.weapons,
-            "Amprex · la usaste en 4 misiones de este tipo"
+            "Amprex · la usaste en 4 misiones de Supervivencia contra Corpus"
         );
         assert_eq!(hint.matches, Some(false));
-        assert_eq!(hint_for(&survival, learned, &loadouts(), Some(3)), None);
-        assert_eq!(hint_for(&survival, None, &loadouts(), Some(1)), None);
+        assert_eq!(
+            hint_for(&survival, Some(&pluto), learned, &loadouts(), Some(3)),
+            None
+        );
+        assert_eq!(hint_for(&survival, None, None, &loadouts(), Some(1)), None);
         let unknown = hint_for(
             &survival,
+            None,
             Some(Suggestion {
                 slot: 1,
                 reason: Reason::Pinned,
+                by_faction: false,
             }),
             &loadouts(),
             None,
         )
         .unwrap();
+        assert_eq!(unknown.mission, "SUPERVIVENCIA · SolNode72");
         assert_eq!(unknown.matches, None);
-        assert_eq!(unknown.weapons, "fijada para este tipo");
+        assert_eq!(unknown.weapons, "fijada para Supervivencia");
     }
 
     #[::core::prelude::v1::test]

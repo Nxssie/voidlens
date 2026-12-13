@@ -38,6 +38,8 @@ pub struct Backend {
     pub loadouts: crate::loadouts::Loadouts,
     /// Which loadout each mission type is played with, learned and pinned.
     pub rules: crate::mission::Rules,
+    /// The star chart's node names and factions, once loaded.
+    pub nodes: Option<Arc<crate::nodes::Nodes>>,
 }
 
 #[derive(Clone)]
@@ -60,6 +62,7 @@ impl Shared {
             live,
             loadouts: crate::loadouts::load(dir),
             rules: crate::mission::Rules::load(dir),
+            nodes: None,
         }))))
     }
 

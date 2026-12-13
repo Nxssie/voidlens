@@ -20,6 +20,7 @@ mod logging;
 mod market;
 mod market_view;
 mod mission;
+mod nodes;
 mod overlay_window;
 mod pages;
 mod report;

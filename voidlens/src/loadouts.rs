@@ -24,6 +24,43 @@ pub struct Preset {
     pub primary: Option<String>,
     pub secondary: Option<String>,
     pub melee: Option<String>,
+    /// What each slot holds and which of its mod configurations the preset uses. Element advice
+    /// starts from here: the item's mods in that configuration say what damage it deals.
+    #[serde(default)]
+    pub gear: Vec<Gear>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Gear {
+    pub slot: Slot,
+    /// The item's unique name, `/Lotus/Powersuits/Saryn/SarynPrime`.
+    pub path: String,
+    /// The mod configuration in use, from 0 (the arsenal's A).
+    pub config: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Slot {
+    #[default]
+    Warframe,
+    Primary,
+    Secondary,
+    Melee,
+}
+
+impl Slot {
+    /// The key a preset holds the slot under.
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Warframe => "s",
+            Self::Primary => "l",
+            Self::Secondary => "p",
+            Self::Melee => "m",
+        }
+    }
+
+    const ALL: [Slot; 4] = [Self::Warframe, Self::Primary, Self::Secondary, Self::Melee];
 }
 
 impl Preset {
@@ -129,6 +166,22 @@ pub fn parse(body: &[u8], name: impl Fn(&str) -> Option<String>) -> Option<Loado
             primary: resolve(preset, "l"),
             secondary: resolve(preset, "p"),
             melee: resolve(preset, "m"),
+            gear: Slot::ALL
+                .into_iter()
+                .filter_map(|slot| {
+                    let held = preset.get(slot.key())?;
+                    let path = items.get(held.get("ItemId").and_then(oid)?)?;
+                    Some(Gear {
+                        slot,
+                        path: (*path).to_owned(),
+                        config: held
+                            .get("mod")
+                            .and_then(Value::as_u64)
+                            .and_then(|config| u32::try_from(config).ok())
+                            .unwrap_or(0),
+                    })
+                })
+                .collect(),
         });
     }
     Some(loadouts)
@@ -205,7 +258,7 @@ mod tests {
         "Pistols": [],
         "Melee": [{"ItemType": "/Lotus/Weapons/Tenno/Melee/Glaive/PrimeGlaive", "ItemId": {"$oid": "c1"}}],
         "LoadOutPresets": {"NORMAL": [
-            {"ItemId": {"$oid": "p1"}, "n": "Supervivencia", "s": {"ItemId": {"$oid": "a1"}}, "l": {"ItemId": {"$oid": "b1"}}, "m": {"ItemId": {"$oid": "c1"}}},
+            {"ItemId": {"$oid": "p1"}, "n": "Supervivencia", "s": {"ItemId": {"$oid": "a1"}}, "l": {"ItemId": {"$oid": "b1"}, "mod": 2}, "m": {"ItemId": {"$oid": "c1"}}},
             {"ItemId": {"$oid": "p2"}, "s": {"ItemId": {"$oid": "gone"}}}
         ]},
         "CurrentLoadOutIds": [{"$oid": "p2"}]
@@ -226,6 +279,15 @@ mod tests {
         let first = loadouts.get(1).unwrap();
         assert_eq!(first.label(), "Config 1 «Supervivencia» · Saryn Prime");
         assert_eq!(first.weapons(), "Unknown · Glaive Prime");
+        assert_eq!(
+            first.gear[1],
+            Gear {
+                slot: Slot::Primary,
+                path: "/Lotus/Weapons/Tenno/Rifle/Unknown".into(),
+                config: 2,
+            }
+        );
+        assert_eq!(first.gear.len(), 3);
         let second = loadouts.get(2).unwrap();
         assert_eq!(second.label(), "Config 2");
         assert_eq!(second.weapons(), "");

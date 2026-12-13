@@ -70,6 +70,12 @@ de warframe.market para ver, crear, editar y retirar órdenes y fijar la presenc
 **Diagnóstico** resume cada subsistema y genera un informe sin datos personales; **Ajustes** y
 **Acerca de** completan la app, con aviso de versiones nuevas.
 
+**Arsenal** lista tus configuraciones guardadas (se leen del inventario al sincronizar) y cuál
+usas en cada tipo de misión, solo y contra cada facción. Vigía lo aprende de la configuración que
+llevas al cargar cada misión, y puedes fijar una a mano. Al cargar una misión, una franja sobre
+el juego que deja pasar los clics te dice cuál toca si no la llevas. Vigía nunca cambia tu
+configuración. Los nombres y facciones de los nodos salen de la tabla `solNodes.json` de WFCD.
+
 Solo corre una copia por carpeta de datos: abrir Vigía otra vez trae al frente la ventana que
 ya estaba abierta.
 
@@ -164,6 +170,9 @@ vigia/settings.json           acceso y ajustes
 vigia/tennoscope.sqlite3      inventario sincronizado y estado del mercado
 vigia/logs/vigia.log          registro de la app; rota a vigia.log.1 al pasar de 1 MiB
 vigia/reports/                informes de Diagnóstico guardados (los cinco últimos)
+vigia/loadouts.json           configuraciones del arsenal de la última sincronización
+vigia/loadout-rules.json      configuración aprendida y fijada por tipo de misión y facción
+vigia/catalog/sol-nodes.json  nodos del mapa estelar con su facción (se renueva cada semana)
 ```
 
 `VIGIA_LOG=debug` (o `trace`, `warn`, `error`) cambia el detalle del registro; por defecto es

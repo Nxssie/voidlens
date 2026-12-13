@@ -8,7 +8,7 @@ use crate::{
     inventory_view::{InventoryView, OpenAccess},
     kiosk_window,
     market_view::MarketView,
-    mission::Mission,
+    mission::{Mission, Scope},
     overlay_window::{self, Overlay},
     reward_set,
     settings::{ALWAYS_OFF, Access},
@@ -329,19 +329,31 @@ impl Collection {
                 let _ = events.send_blocking(BackendEvent::Synced(outcome));
             }
             let mut backend = backend.lock();
-            let suggestion = backend.rules.suggest(&mission.kind);
+            let node = backend
+                .nodes
+                .as_ref()
+                .and_then(|nodes| nodes.get(&mission.location))
+                .cloned();
+            let scope = Scope::new(&mission.kind, node.as_ref().and_then(|node| node.faction));
+            let suggestion = backend.rules.suggest(scope);
             let current = if fresh {
                 backend.loadouts.current
             } else {
                 None
             };
             if let Some(slot) = current {
-                backend.rules.record(&mission.kind, slot);
+                backend.rules.record(scope, slot);
                 if let Err(error) = backend.rules.save(&dir) {
                     log::warn!("No se pudieron guardar las reglas de configuración: {error}");
                 }
             }
-            hint_window::hint_for(&mission, suggestion, &backend.loadouts, current)
+            hint_window::hint_for(
+                &mission,
+                node.as_ref(),
+                suggestion,
+                &backend.loadouts,
+                current,
+            )
         });
         cx.spawn(async move |this, cx| {
             let hint = task.await;
@@ -793,6 +805,15 @@ fn start_items(dir: PathBuf, backend: Shared, events: async_channel::Sender<Back
             .map(|items| backend::install_items(&backend, items))
             .map_err(|error| error.to_string());
         let _ = events.send_blocking(BackendEvent::Items(result));
+        // The star chart only names nodes and factions for the loadout hint; without it the hint
+        // falls back to the mission type.
+        match crate::nodes::load(&dir) {
+            Some(nodes) => {
+                log::info!("nodos: {} del mapa estelar", nodes.len());
+                backend.lock().nodes = Some(Arc::new(nodes));
+            }
+            None => log::warn!("No se pudo cargar la tabla de nodos del mapa estelar"),
+        }
     });
 }
 
