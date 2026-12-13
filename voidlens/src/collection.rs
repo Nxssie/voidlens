@@ -1,23 +1,27 @@
 use crate::{
     chart,
     overlay_window::{self, Overlay},
-    store,
+    reward_set, store,
+    theme::{self, *},
+    thumbs,
     watcher::{self, Message},
 };
 use gpui::{prelude::*, *};
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 use warframe_acquisition::{PriceHistoryHttp, RequestPacer, SellAdvice, SellVerdict, advise};
 const PAGE: usize = 8;
-const MINT: u32 = 0x77ddc6;
-const GOLD: u32 = 0xffcf72;
-const DIM: u32 = 0x9caebe;
-const WHITE: u32 = 0xecf3f5;
 
 #[derive(Debug)]
 struct Part {
     name: String,
     quantity: u32,
     price: Option<u32>,
+    ducats: Option<u32>,
     advice: Option<SellAdvice>,
     loading: bool,
     requested: bool,
@@ -28,13 +32,14 @@ impl Part {
     fn spare(&self) -> u32 {
         self.quantity.saturating_sub(1)
     }
-    fn verdict(&self) -> (&'static str, u32) {
+    /// The verdict as a struck mark: label, ink and ground.
+    fn verdict(&self) -> Option<(&'static str, u32, u32)> {
         match self.advice.as_ref().map(|a| a.verdict) {
-            Some(SellVerdict::SellNow) => ("Vender", GOLD),
-            Some(SellVerdict::Hold) => ("Esperar", MINT),
-            Some(SellVerdict::Neutral) => ("Normal", DIM),
-            None if self.loading => ("…", DIM),
-            None => ("—", DIM),
+            Some(SellVerdict::SellNow) => Some(("VENDER", TOUCHSTONE, GOLD)),
+            Some(SellVerdict::Hold) => Some(("ESPERAR", TOUCHSTONE, PLATINUM)),
+            Some(SellVerdict::Neutral) => Some(("NORMAL", PLATINUM_DIM, RAISED)),
+            None if self.loading => Some(("TASANDO…", PLATINUM_DEEP, PLATE)),
+            None => None,
         }
     }
 }
@@ -68,6 +73,9 @@ pub struct Collection {
     overlay: Option<(u64, WindowHandle<Overlay>)>,
     serial: u64,
     requests: Option<mpsc::Sender<(String, Option<u32>)>>,
+    thumbs: HashMap<String, Arc<Image>>,
+    asked: HashSet<String>,
+    thumb_requests: mpsc::Sender<String>,
 }
 impl Collection {
     pub fn start(dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -77,6 +85,22 @@ impl Collection {
         cx.spawn(async move |this, cx| {
             while let Ok(message) = rx.recv().await {
                 if this.update(cx, |v, cx| v.on_message(message, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let (thumb_requests, thumb_answers) = thumbs::start(dir.clone());
+        cx.spawn(async move |this, cx| {
+            while let Ok((name, bytes)) = thumb_answers.recv().await {
+                let stored = this.update(cx, |v, cx| {
+                    if let Some(bytes) = bytes {
+                        v.thumbs
+                            .insert(name, Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+                        cx.notify();
+                    }
+                });
+                if stored.is_err() {
                     break;
                 }
             }
@@ -101,6 +125,9 @@ impl Collection {
             overlay: None,
             serial: 0,
             requests: None,
+            thumbs: HashMap::new(),
+            asked: HashSet::new(),
+            thumb_requests,
         };
         window.focus(&view.focus);
         view.reload(cx);
@@ -202,7 +229,7 @@ impl Collection {
                         Update::Rows(parts, date) => {
                             v.refreshing = false;
                             v.parts = parts;
-                            v.prices = format!("Precios del {date}");
+                            v.prices = format!("PRECIOS DEL {}", dump_date(&date));
                             v.page = 0;
                             v.selected = 0;
                             v.inspect(cx);
@@ -336,6 +363,7 @@ fn load(
     chosen: mpsc::Receiver<(String, Option<u32>)>,
 ) -> anyhow::Result<()> {
     let prices = store::prices(&dir);
+    let ducats = crate::catalog::cached_ducats(&dir);
     // Quantity edits made during the network request belong in this snapshot.
     let raw = store::parts(&dir)?;
     let mut raw: std::collections::BTreeMap<_, _> = raw.into_iter().collect();
@@ -352,6 +380,7 @@ fn load(
         .map(|(name, quantity)| {
             let price = prices.as_ref().ok().and_then(|p| p.price_for(&name));
             Part {
+                ducats: ducats.get(&name).copied().filter(|d| *d > 0),
                 name,
                 quantity,
                 price,
@@ -416,190 +445,611 @@ fn load(
     Ok(())
 }
 
-fn text(label: impl Into<SharedString>, color: u32) -> Div {
-    div().text_color(rgb(color)).child(label.into())
+const MONTHS: [&str; 12] = [
+    "ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC",
+];
+
+/// "2026-12-11" -> "11 DIC". Anything else is shown as it came.
+fn dump_date(date: &str) -> String {
+    let mut fields = date.split('-');
+    match (fields.next(), fields.next(), fields.next()) {
+        (Some(_), Some(month), Some(day)) => match (month.parse::<usize>(), day.parse::<u32>()) {
+            (Ok(month @ 1..=12), Ok(day)) => format!("{day} {}", MONTHS[month - 1]),
+            _ => date.to_owned(),
+        },
+        _ => date.to_owned(),
+    }
 }
-fn button(id: &'static str, title: &'static str, selected: bool) -> Stateful<Div> {
+
+/// 32421 -> "32.421", as the band's figures are read in Spanish.
+fn thousands(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+fn prose(text: &'static str) -> Div {
     div()
-        .id(id)
-        .cursor_pointer()
-        .rounded_sm()
-        .px_3()
-        .py_2()
-        .bg(rgb(if selected { MINT } else { 0x192b39 }))
-        .text_color(rgb(if selected { 0x09201f } else { WHITE }))
-        .hover(|x| x.bg(rgb(0x355266)).text_color(rgb(WHITE)))
-        .child(title)
+        .text_size(px(12.))
+        .line_height(px(19.))
+        .text_color(rgb(PLATINUM_DIM))
+        .child(text)
 }
-impl Render for Collection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible = self.visible();
-        let count = visible.len();
-        let pages = count.div_ceil(PAGE).max(1);
-        let total: u64 = self
+
+/// One cell of the certificate band: a figure at display scale, its metal, its label and a note.
+fn band_cell(
+    figure: String,
+    color: u32,
+    metal: Option<(Arc<Image>, f32)>,
+    label: &'static str,
+    note: String,
+    first: bool,
+) -> Div {
+    let mut figure_row = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(mark(figure, 32., color));
+    if let Some((image, width)) = metal {
+        figure_row = figure_row.child(
+            img(image)
+                .flex_none()
+                .w(px(width))
+                .h(px(22.))
+                .object_fit(ObjectFit::Contain),
+        );
+    }
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .py(px(13.))
+        .pr(px(14.))
+        .when(!first, |cell| {
+            cell.pl(px(20.)).border_l_1().border_color(rgb(RULE))
+        })
+        .child(figure_row)
+        .child(register(label, 9., PLATINUM_DIM).mt(px(4.)))
+        .child(
+            div()
+                .text_size(px(11.))
+                .line_height(px(15.))
+                .text_color(rgb(PLATINUM_DEEP))
+                .child(note),
+        )
+}
+
+/// A small magnifier, drawn so the search slot needs no icon font.
+fn magnifier() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |bounds, _, window, _| {
+            let o = bounds.origin;
+            let mut lens = PathBuilder::stroke(px(1.4));
+            for step in 0..=24 {
+                let angle = step as f32 * std::f32::consts::TAU / 24.;
+                let at = point(px(6. + 4.5 * angle.cos()), px(6. + 4.5 * angle.sin()));
+                if step == 0 {
+                    lens.move_to(at);
+                } else {
+                    lens.line_to(at);
+                }
+            }
+            lens.move_to(point(px(9.4), px(9.4)));
+            lens.line_to(point(px(13.), px(13.)));
+            lens.translate(o);
+            if let Ok(path) = lens.build() {
+                window.paint_path(path, rgb(PLATINUM_DEEP));
+            }
+        },
+    )
+    .flex_none()
+    .size(px(14.))
+}
+
+impl Collection {
+    /// Ask for the thumbnails of the rows on screen, each once.
+    fn request_thumbs(&mut self, rows: &[usize]) {
+        for &index in rows {
+            let name = &self.parts[index].name;
+            if self.asked.insert(name.clone()) {
+                let _ = self.thumb_requests.send(name.clone());
+            }
+        }
+    }
+
+    fn assay_state(&self) -> (u32, &'static str) {
+        let text = self.monitor.as_str();
+        if self.overlay.is_some() {
+            (GOLD, "LECTURA EN PANTALLA")
+        } else if text.contains("no disponible")
+            || text.contains("sin conexión")
+            || text.starts_with("No ")
+            || text.contains("Se cerró")
+        {
+            (OXBLOOD, "INCIDENCIA")
+        } else if text.starts_with("Escuchando") {
+            (PLATINUM, "LECTOR LISTO")
+        } else if text.starts_with("Esperando") || text.contains("espera") {
+            (PLATINUM_DEEP, "EN ESPERA")
+        } else {
+            (GOLD, "TRABAJANDO")
+        }
+    }
+
+    fn office(&self, cx: &mut Context<Self>) -> Div {
+        let (state_color, state) = self.assay_state();
+        let tabs = [
+            ("spare", "DUPLICADOS", Tab::Spare),
+            ("owned", "COLECCIÓN", Tab::Owned),
+            ("catalog", "CATÁLOGO", Tab::Catalog),
+        ]
+        .map(|(id, label, tab)| {
+            let active = self.tab == tab;
+            let count = self.count(tab);
+            div()
+                .id(id)
+                .relative()
+                .cursor_pointer()
+                .px(px(18.))
+                .pt(px(11.))
+                .pb(px(17.))
+                .when(active, |tab| tab.child(cartouche(rgb(RAISED))))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(register(
+                            label,
+                            9.,
+                            if active { PLATINUM } else { PLATINUM_DEEP },
+                        ))
+                        .child(register(
+                            count.to_string(),
+                            9.,
+                            if active { GOLD } else { PLATINUM_DEEP },
+                        )),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.tab = tab;
+                    v.page = 0;
+                    v.selected = 0;
+                    v.inspect(cx)
+                }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .bg(rgb(TOUCHSTONE))
+            .border_b_1()
+            .border_color(rgb(RULE))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .px(px(32.))
+                    .pt(px(14.))
+                    .pb(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap(px(12.))
+                            .child(mark("VIGÍA", 20., PLATINUM))
+                            .child(register("REGISTRO LOCAL DE TASACIÓN", 9., PLATINUM_DEEP)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(14.))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(9.))
+                                    .min_w_0()
+                                    .child(div().flex_none().size(px(10.)).bg(rgb(state_color)))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .child(register(state, 9., PLATINUM))
+                                            .child(
+                                                div()
+                                                    .max_w(px(240.))
+                                                    .truncate()
+                                                    .text_size(px(11.))
+                                                    .text_color(rgb(PLATINUM_DEEP))
+                                                    .child(self.monitor.clone()),
+                                            ),
+                                    ),
+                            )
+                            .child(div().w(px(1.)).h(px(26.)).bg(rgb(RULE)))
+                            .child(stamp("demo", "PROBAR OVERLAY").on_click(cx.listener(
+                                |v, _, _, cx| {
+                                    v.monitor = if v.demo.send(()).is_ok() {
+                                        "Preparando prueba…"
+                                    } else {
+                                        "Lector no disponible"
+                                    }
+                                    .into();
+                                    cx.notify()
+                                },
+                            )))
+                            .child(
+                                stamp(
+                                    "reload",
+                                    if self.refreshing {
+                                        "ACTUALIZANDO…"
+                                    } else {
+                                        "↻ ACTUALIZAR"
+                                    },
+                                )
+                                .on_click(cx.listener(|v, _, _, cx| v.reload(cx))),
+                            ),
+                    ),
+            )
+            .child(div().flex().px(px(32.)).gap(px(4.)).children(tabs))
+    }
+
+    fn count(&self, tab: Tab) -> usize {
+        self.parts
+            .iter()
+            .filter(|p| match tab {
+                Tab::Spare => p.spare() > 0,
+                Tab::Owned => p.quantity > 0,
+                Tab::Catalog => true,
+            })
+            .count()
+    }
+
+    fn band(&self) -> Div {
+        let owned = self.parts.iter().filter(|p| p.quantity > 0).count();
+        let copies: u64 = self.parts.iter().map(|p| u64::from(p.quantity)).sum();
+        let spare_parts = self.parts.iter().filter(|p| p.spare() > 0).count();
+        let spare: u64 = self.parts.iter().map(|p| u64::from(p.spare())).sum();
+        let worth: u64 = self
             .parts
             .iter()
             .map(|p| u64::from(p.spare()) * u64::from(p.price.unwrap_or_default()))
+            .sum();
+        let ducats: u64 = self
+            .parts
+            .iter()
+            .map(|p| u64::from(p.spare()) * u64::from(p.ducats.unwrap_or_default()))
             .sum();
         let missing = self
             .parts
             .iter()
             .filter(|p| p.spare() > 0 && p.price.is_none())
             .count();
-        let mut list = div()
-            .flex_1()
-            .min_w_0()
-            .mr_6()
+        div()
+            .flex()
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgb(RULE))
+            .child(band_cell(
+                thousands(owned as u64),
+                PLATINUM,
+                None,
+                "PIEZAS EN COLECCIÓN",
+                format!("{} copias en total", thousands(copies)),
+                true,
+            ))
+            .child(band_cell(
+                thousands(spare),
+                PLATINUM,
+                None,
+                "COPIAS DE SOBRA",
+                format!("{spare_parts} piezas con duplicados"),
+                false,
+            ))
+            .child(band_cell(
+                thousands(worth),
+                PLATINUM,
+                Some((PLATINUM_MARK.clone(), 23.)),
+                "VALOR DE LOS DUPLICADOS",
+                if missing == 0 {
+                    "A precio de referencia del mercado".to_owned()
+                } else {
+                    format!("{missing} duplicados sin precio")
+                },
+                false,
+            ))
+            .child(band_cell(
+                thousands(ducats),
+                GOLD,
+                Some((DUCAT_MARK.clone(), 18.)),
+                "DUCADOS EN JUEGO",
+                "Los duplicados al precio de Baro Ki'Teer".to_owned(),
+                false,
+            ))
+    }
+
+    fn entry(&self, index: usize, pos: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let part = &self.parts[index];
+        let selected = self.selected == pos;
+        let held = part.quantity > 0;
+        let well = match self.thumbs.get(&part.name) {
+            Some(thumb) => img(thumb.clone())
+                .size(px(44.))
+                .object_fit(ObjectFit::Contain)
+                .when(!held, |img| img.grayscale(true).opacity(0.55))
+                .into_any_element(),
+            None => theme::glyph(reward_set::glyph_for(&part.name), 28., 0.35),
+        };
+        let mut marks = div().flex().items_center().gap(px(4.)).child(if held {
+            hallmark(format!("TIENES ×{}", part.quantity), PLATINUM, rgb(RAISED))
+        } else {
+            hallmark("NO LA TIENES", PLATINUM_DEEP, rgb(PLATE))
+        });
+        if part.spare() > 0
+            && let Some((label, ink, ground)) = part.verdict()
+        {
+            marks = marks.child(hallmark(label, ink, rgb(ground)));
+        }
+        let category = if part.name.ends_with(" Blueprint") {
+            "PLANO PRIME"
+        } else {
+            "PIEZA PRIME"
+        };
+        let mut stepper = div().flex().items_center().flex_none();
+        for inc in [false, true] {
+            if inc {
+                stepper = stepper.child(
+                    mark(part.quantity.to_string(), 14., PLATINUM)
+                        .w(px(26.))
+                        .text_center(),
+                );
+            }
+            stepper = stepper.child(
+                div()
+                    .id((if inc { "inc" } else { "dec" }, index))
+                    .cursor_pointer()
+                    .px(px(7.))
+                    .py(px(3.))
+                    .border_1()
+                    .border_color(rgb(RULE))
+                    .hover(|s| s.bg(rgb(RAISED)).border_color(rgb(RULE_CONTROL)))
+                    .child(register(if inc { "+" } else { "−" }, 11., PLATINUM_DIM))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        cx.stop_propagation();
+                        v.change(index, inc, cx)
+                    })),
+            );
+        }
+        div()
+            .id(("part", index))
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .h(px(66.))
+            .px(px(10.))
+            .bg(rgb(if selected { RAISED } else { TOUCHSTONE }))
+            .border_l_2()
+            .border_color(rgb(if selected { PLATINUM } else { TOUCHSTONE }))
+            .cursor_pointer()
+            .hover(|x| x.bg(rgb(PLATE)))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.selected = pos;
+                v.inspect(cx)
+            }))
             .child(
                 div()
+                    .flex_none()
+                    .size(px(50.))
                     .flex()
-                    .gap_2()
-                    .mb_4()
                     .items_center()
-                    .children(
-                        [
-                            ("spare", "Duplicados", Tab::Spare),
-                            ("owned", "Colección", Tab::Owned),
-                            ("catalog", "Catálogo", Tab::Catalog),
-                        ]
-                        .map(|(id, label, tab)| {
-                            button(id, label, self.tab == tab).on_click(cx.listener(
-                                move |v, _, _, cx| {
-                                    v.tab = tab;
-                                    v.page = 0;
-                                    v.selected = 0;
-                                    v.inspect(cx)
-                                },
-                            ))
-                        }),
-                    )
-                    .child(
-                        text(
-                            if self.query.is_empty() {
-                                format!("{count} · Escribe para filtrar")
-                            } else {
-                                format!("{count} · {}  ×", self.query)
-                            },
-                            DIM,
-                        )
-                        .id("filter")
-                        .cursor_pointer()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            w.focus(&v.focus);
-                            v.query.clear();
-                            v.selected = 0;
-                            v.page = 0;
-                            v.inspect(cx)
-                        })),
-                    ),
+                    .justify_center()
+                    .bg(rgb(WELL))
+                    .border_1()
+                    .border_color(rgb(RULE))
+                    .child(well),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .px_3()
-                    .pb_2()
-                    .text_xs()
-                    .child(text("PIEZA PRIME", DIM).flex_1())
-                    .child(text("COPIAS", DIM).w(px(102.)))
-                    .child(text("UNIDAD", DIM).w(px(80.)))
-                    .child(text("VENTA", DIM).w(px(80.))),
-            );
-        if count == 0 {
-            list = list.child(
-                text(
-                    if !self.query.is_empty() {
-                        "Sin coincidencias. Pulsa Esc para limpiar el filtro."
-                    } else if self.parts.is_empty() {
-                        "Importa una colección o añade piezas con vigia --set."
-                    } else {
-                        "Sin piezas en esta vista. Abre Catálogo y usa + para añadir copias."
-                    },
-                    DIM,
-                )
-                .p_4(),
-            );
-        }
-        for (pos, &i) in visible.iter().enumerate().skip(self.page * PAGE).take(PAGE) {
-            let part = &self.parts[i];
-            let (label, color) = part.verdict();
-            let selected = self.selected == pos;
-            let mut row = div()
-                .id(("part", i))
-                .flex()
-                .items_center()
-                .h(px(49.))
-                .px_3()
-                .border_l_2()
-                .border_color(rgb(if selected { MINT } else { 0x192a38 }))
-                .bg(rgb(if selected { 0x1c3542 } else { 0x101f2a }))
-                .mb(px(2.))
-                .cursor_pointer()
-                .hover(|x| x.bg(rgb(0x233d4b)))
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.selected = pos;
-                    v.inspect(cx)
-                }))
-                .child(text(part.name.clone(), WHITE).flex_1().min_w_0().truncate());
-            let mut stepper = div().flex().items_center().w(px(102.));
-            for inc in [false, true] {
-                if inc {
-                    stepper = stepper.child(
-                        text(part.quantity.to_string(), WHITE)
-                            .w(px(32.))
-                            .text_center(),
-                    );
-                }
-                stepper = stepper.child(
-                    div()
-                        .id((if inc { "inc" } else { "dec" }, i))
-                        .text_color(rgb(MINT))
-                        .px_2()
-                        .py_1()
-                        .hover(|s| s.bg(rgb(0x365466)))
-                        .child(if inc { "+" } else { "−" })
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            cx.stop_propagation();
-                            v.change(i, inc, cx)
-                        })),
-                );
-            }
-            row = row
-                .child(stepper)
-                .child(
-                    text(
-                        part.price.map_or_else(|| "—".into(), |p| format!("{p} pl")),
-                        WHITE,
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(register(category, 8., PLATINUM_DEEP))
+                    .child(
+                        mark(
+                            part.name.to_uppercase(),
+                            14.,
+                            if held { PLATINUM } else { PLATINUM_DIM },
+                        )
+                        .truncate(),
                     )
-                    .w(px(80.)),
-                )
-                .child(text(if part.spare() == 0 { "—" } else { label }, color).w(px(80.)));
-            list = list.child(row);
+                    .child(marks),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(78.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(5.))
+                    .child(
+                        img(PLATINUM_MARK.clone())
+                            .flex_none()
+                            .w(px(19.))
+                            .h(px(18.))
+                            .object_fit(ObjectFit::Contain)
+                            .opacity(if part.price.is_some() { 1. } else { 0.5 }),
+                    )
+                    .child(match part.price {
+                        Some(price) => mark(price.to_string(), 16., PLATINUM),
+                        None => mark("—", 16., PLATINUM_DEEP),
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(62.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(5.))
+                    .child(
+                        img(DUCAT_MARK.clone())
+                            .flex_none()
+                            .w(px(14.))
+                            .h(px(18.))
+                            .object_fit(ObjectFit::Contain)
+                            .opacity(if part.ducats.is_some() { 1. } else { 0.5 }),
+                    )
+                    .child(match part.ducats {
+                        Some(ducats) => mark(ducats.to_string(), 14., GOLD),
+                        None => mark("—", 14., PLATINUM_DEEP),
+                    }),
+            )
+            .child(stepper)
+    }
+}
+
+impl Render for Collection {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible = self.visible();
+        let count = visible.len();
+        let pages = count.div_ceil(PAGE).max(1);
+        let shown = visible
+            .iter()
+            .copied()
+            .skip(self.page * PAGE)
+            .take(PAGE)
+            .collect::<Vec<_>>();
+        self.request_thumbs(&shown);
+
+        let (title, aside) = match self.tab {
+            Tab::Spare => (
+                "DUPLICADOS",
+                "Las copias que te sobran de cada pieza Prime. Se reserva una de cada; el resto se tasa en platino y ducados.",
+            ),
+            Tab::Owned => (
+                "TU COLECCIÓN",
+                "Piezas Prime registradas en esta máquina. Solo lectura del juego, guardado en local.",
+            ),
+            Tab::Catalog => (
+                "CATÁLOGO PRIME",
+                "Todas las piezas con precio en el resumen del mercado. Usa + para añadir copias aunque empieces sin inventario.",
+            ),
+        };
+
+        let search = div()
+            .id("filter")
+            .flex_1()
+            .min_w_0()
+            .h(px(42.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(14.))
+            .bg(rgb(WELL))
+            .border_1()
+            .border_color(rgb(RULE_CONTROL))
+            .cursor_pointer()
+            .child(magnifier())
+            .child(if self.query.is_empty() {
+                register("ESCRIBE PARA FILTRAR POR NOMBRE…", 9., PLATINUM_DEEP)
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(rgb(PLATINUM))
+                            .child(self.query.clone()),
+                    )
+                    .child(register("ESC PARA LIMPIAR ×", 8., PLATINUM_DEEP))
+            })
+            .on_click(cx.listener(|v, _, w, cx| {
+                w.focus(&v.focus);
+                v.query.clear();
+                v.selected = 0;
+                v.page = 0;
+                v.inspect(cx)
+            }));
+
+        let first = if count == 0 { 0 } else { self.page * PAGE + 1 };
+        let last = (self.page * PAGE + PAGE).min(count);
+        let register_line = div()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .pb(px(12.))
+            .border_b_1()
+            .border_color(rgb(RULE))
+            .child(register(self.prices.clone(), 9., PLATINUM_DEEP))
+            .child(div().w(px(1.)).h(px(12.)).bg(rgb(RULE)))
+            .child(register(
+                format!("{first}–{last} DE {count}"),
+                9.,
+                PLATINUM_DEEP,
+            ));
+
+        let mut list = div().flex_1().min_w_0().flex().flex_col();
+        if count == 0 {
+            list = list.child(div().py(px(28.)).px(px(4.)).child(prose(
+                if !self.query.is_empty() {
+                    "Sin coincidencias. Pulsa Esc para limpiar el filtro."
+                } else if self.parts.is_empty() {
+                    "Importa una colección o añade piezas con vigia --set."
+                } else {
+                    "Sin piezas en esta vista. Abre Catálogo y usa + para añadir copias."
+                },
+            )));
+        } else {
+            let mut rows = div().flex().flex_col().gap(px(1.)).p(px(1.)).bg(rgb(RULE));
+            for (offset, &index) in shown.iter().enumerate() {
+                rows = rows.child(self.entry(index, self.page * PAGE + offset, cx));
+            }
+            list = list.child(rows);
         }
         list = list.child(
             div()
                 .flex()
                 .justify_between()
-                .mt_3()
                 .items_center()
+                .mt(px(14.))
                 .child(
-                    button("prev", "← Anterior", false).on_click(cx.listener(|v, _, _, cx| {
+                    stamp("prev", "← ANTERIOR").on_click(cx.listener(|v, _, _, cx| {
                         v.page = v.page.saturating_sub(1);
                         v.selected = v.page * PAGE;
                         v.inspect(cx)
                     })),
                 )
-                .child(text(format!("{} / {}", self.page + 1, pages), DIM))
-                .child(button("next", "Siguiente →", false).on_click(cx.listener(
-                    move |v, _, _, cx| {
+                .child(register(
+                    format!("PÁGINA {} / {pages}", self.page + 1),
+                    9.,
+                    PLATINUM_DEEP,
+                ))
+                .child(
+                    stamp("next", "SIGUIENTE →").on_click(cx.listener(move |v, _, _, cx| {
                         v.page = (v.page + 1).min(pages - 1);
                         v.selected = v.page * PAGE;
                         v.inspect(cx)
-                    },
-                ))),
+                    })),
+                ),
         );
+
         let detail = if let Some(&i) = visible.get(self.selected) {
             let p = &self.parts[i];
             chart::detail(
@@ -613,91 +1063,76 @@ impl Render for Collection {
         } else {
             div()
                 .w(px(324.))
-                .child(text("Selecciona una pieza para ver su historial.", DIM))
+                .child(prose("Selecciona una pieza para ver su historial."))
         };
+
         div()
             .id("main")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .size_full()
-            .overflow_y_scroll()
-            .bg(rgb(0x09131c))
-            .text_color(rgb(WHITE))
-            .text_sm()
-            .p_6()
+            .relative()
+            .bg(rgb(TOUCHSTONE))
+            .text_color(rgb(PLATINUM))
+            .child(guilloche())
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pb_4()
-                    .border_b_1()
-                    .border_color(rgb(0x283944))
+                    .id("sheet")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(self.office(cx))
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap_4()
+                            .flex_col()
+                            .gap(px(18.))
+                            .px(px(32.))
+                            .pt(px(22.))
+                            .pb(px(32.))
                             .child(
-                                text("V I G Í A", MINT)
-                                    .text_lg()
-                                    .font_weight(FontWeight::BOLD),
+                                div()
+                                    .flex()
+                                    .items_end()
+                                    .justify_between()
+                                    .gap(px(32.))
+                                    .child(mark(title, 44., PLATINUM))
+                                    .child(div().max_w(px(330.)).child(prose(aside))),
                             )
-                            .child(text(self.monitor.clone(), DIM)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
+                            .child(self.band())
                             .child(
-                                button("demo", "Probar overlay", false).on_click(cx.listener(
-                                    |v, _, _, cx| {
-                                        v.monitor = if v.demo.send(()).is_ok() {
-                                            "Preparando prueba…"
-                                        } else {
-                                            "Lector no disponible"
-                                        }
-                                        .into();
-                                        cx.notify()
-                                    },
-                                )),
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.))
+                                    .child(search)
+                                    .child(register_line),
                             )
                             .child(
-                                button(
-                                    "reload",
-                                    if self.refreshing {
-                                        "Actualizando…"
-                                    } else {
-                                        "Actualizar"
-                                    },
-                                    false,
-                                )
-                                .on_click(cx.listener(|v, _, _, cx| v.reload(cx))),
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap(px(24.))
+                                    .child(list)
+                                    .child(detail),
                             ),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .py_5()
-                    .child(
-                        div()
-                            .child(
-                                text("Arsenal Prime", WHITE)
-                                    .text_2xl()
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(text("Se reserva una copia de cada pieza.", DIM)),
-                    )
-                    .child(
-                        div()
-                            .text_right()
-                            .child(text(format!("{total} pl en duplicados"), GOLD).text_xl())
-                            .child(text(format!("{} · {missing} sin precio", self.prices), DIM)),
-                    ),
-            )
-            .child(div().flex().child(list).child(detail))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn band_figures_read_in_spanish() {
+        assert_eq!(thousands(32421), "32.421");
+        assert_eq!(thousands(7), "7");
+        assert_eq!(thousands(1_000_000), "1.000.000");
+        assert_eq!(dump_date("2026-12-11"), "11 DIC");
+        assert_eq!(dump_date("—"), "—");
     }
 }

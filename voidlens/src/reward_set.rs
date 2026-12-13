@@ -70,6 +70,13 @@ pub fn slots<'a>(
         .collect()
 }
 
+/// The art for a single part name, outside any set.
+pub fn glyph_for(name: &str) -> Glyph {
+    stem(name)
+        .and_then(|stem| name.get(stem.len() + 1..))
+        .map_or(Glyph::Unknown, |part| glyph(part, false))
+}
+
 fn glyph(part: &str, archwing: bool) -> Glyph {
     let base = part.strip_suffix(" Blueprint").unwrap_or(part);
     Glyph::Art(match base {

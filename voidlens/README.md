@@ -126,6 +126,7 @@ relativa, se ignora):
 vigia/collection.sqlite3      piezas e historiales de precio en caché
 vigia/collection-prices.json  resumen diario de precios
 vigia/catalog/                catálogo de objetos y reliquias
+vigia/thumbs/                 miniaturas de warframe.market, descargadas una vez
 ```
 
 Los recortes que se pasan a Tesseract se escriben como PNG temporales en
@@ -157,7 +158,7 @@ se conserva el recorte de una lectura fallida para diagnosticarla.
 - Las peticiones de red son al catálogo de reliquias
   (`raw.githubusercontent.com/WFCD/warframe-items`), al resumen de precios
   (`relics.run`) y a la API pública de warframe.market (nombres traducidos,
-  órdenes e historial). Solo se envían rutas de catálogo, *slugs* de objetos y
+  órdenes, historial y miniaturas de objetos). Solo se envían rutas de catálogo, *slugs* de objetos y
   fechas; no hay cuenta, telemetría ni identificadores de usuario.
 
 ## Licencia y autoría

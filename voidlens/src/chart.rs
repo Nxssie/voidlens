@@ -3,9 +3,10 @@
 //! `detail` compone un panel de 324 × 480 px. La gráfica se pinta con `gpui::canvas` y
 //! `PathBuilder`; la geometría vive en funciones puras para poder probarla sin abrir ventana.
 
+use crate::theme::{self, REGISTER};
 use gpui::{
-    Bounds, Div, FontWeight, ParentElement, PathBuilder, Pixels, Point, Styled, Window, canvas,
-    div, point, px, relative, rgb, rgba,
+    Bounds, Div, FontWeight, ParentElement, PathBuilder, Pixels, Point, Styled, StyledImage,
+    Window, canvas, div, point, px, relative, rgb, rgba,
 };
 use warframe_acquisition::{SellAdvice, SellReason, SellVerdict};
 
@@ -13,12 +14,13 @@ const PANEL_WIDTH: f32 = 324.;
 const PANEL_HEIGHT: f32 = 480.;
 const CHART_HEIGHT: f32 = 124.;
 
-const PANEL_BG: u32 = 0x111f2a;
-const AQUA: u32 = 0x77ddc6;
-const GOLD: u32 = 0xffcf72;
-const TEXT: u32 = 0xf2f5f8;
-const SUBTEXT: u32 = 0xc3d3dc;
-const MUTED: u32 = 0x8ba3b3;
+// The assay register's metals: platinum carries prices, gold the target and the vault.
+const PANEL_BG: u32 = theme::TOUCHSTONE;
+const AQUA: u32 = theme::PLATINUM;
+const GOLD: u32 = theme::GOLD;
+const TEXT: u32 = theme::PLATINUM;
+const SUBTEXT: u32 = theme::PLATINUM_DIM;
+const MUTED: u32 = theme::PLATINUM_DEEP;
 
 /// Panel de detalle de una pieza. `price` manda sobre `advice.current` cuando existe.
 pub fn detail(
@@ -48,9 +50,8 @@ pub fn detail(
         .p(px(18.))
         .gap(px(10.))
         .bg(rgb(PANEL_BG))
-        .rounded_lg()
         .border_1()
-        .border_color(rgba(0x77ddc62e))
+        .border_color(rgb(theme::RULE))
         .text_color(rgb(TEXT))
         .child(header(name, vaulted))
         .child(price_block(price, advice, loading))
@@ -70,31 +71,37 @@ fn header(name: &str, vaulted: Option<bool>) -> Div {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().text_xs().text_color(rgb(GOLD)).child("MERCADO"))
+                .child(
+                    div()
+                        .font_family(REGISTER)
+                        .text_size(px(9.))
+                        .text_color(rgb(GOLD))
+                        .child("MERCADO"),
+                )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(6.))
                         .child(div().w(px(5.)).h(px(5.)).rounded_full().bg(rgb(color)))
-                        .child(div().text_xs().text_color(rgb(color)).child(label)),
+                        .child(
+                            div()
+                                .font_family(REGISTER)
+                                .text_size(px(9.))
+                                .text_color(rgb(color))
+                                .child(label),
+                        ),
                 ),
         )
-        .child(
-            div()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .truncate()
-                .child(name.to_owned()),
-        )
+        .child(theme::mark(name.to_uppercase(), 18., TEXT).truncate())
 }
 
 fn price_block(price: Option<u32>, advice: Option<&SellAdvice>, loading: bool) -> Div {
     let (value, label, color) = match price {
-        Some(price) => (format!("{price} pl"), "PRECIO DE REFERENCIA", AQUA),
+        Some(price) => (price.to_string(), "PRECIO DE REFERENCIA", AQUA),
         None if loading => ("—".to_owned(), "CARGANDO PRECIO", MUTED),
         None => match advice {
-            Some(advice) => (format!("{} pl", advice.current), "ÚLTIMO CIERRE", AQUA),
+            Some(advice) => (advice.current.to_string(), "ÚLTIMO CIERRE", AQUA),
             None => ("—".to_owned(), "PRECIO DE REFERENCIA", MUTED),
         },
     };
@@ -102,14 +109,26 @@ fn price_block(price: Option<u32>, advice: Option<&SellAdvice>, loading: bool) -
         .flex()
         .flex_col()
         .gap(px(2.))
-        .child(div().text_xs().text_color(rgb(MUTED)).child(label))
         .child(
             div()
-                .text_3xl()
-                .line_height(relative(1.1))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(color))
-                .child(value),
+                .font_family(REGISTER)
+                .text_size(px(9.))
+                .text_color(rgb(MUTED))
+                .child(label),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(theme::mark(value, 34., color))
+                .child(
+                    gpui::img(theme::PLATINUM_MARK.clone())
+                        .flex_none()
+                        .w(px(25.))
+                        .h(px(24.))
+                        .object_fit(gpui::ObjectFit::Contain),
+                ),
         )
 }
 
@@ -167,17 +186,36 @@ fn placeholder_chart(loading: bool, failed: bool) -> Div {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_md()
-                .bg(rgba(0x77ddc60d))
-                .child(div().text_xs().text_color(rgb(MUTED)).child(title)),
+                .bg(rgb(theme::WELL))
+                .border_1()
+                .border_color(rgb(theme::RULE))
+                .child(
+                    div()
+                        .font_family(REGISTER)
+                        .text_size(px(9.))
+                        .text_color(rgb(MUTED))
+                        .child(title),
+                ),
         )
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().text_xs().text_color(rgb(MUTED)).child(detail))
-                .child(div().text_xs().text_color(rgb(MUTED)).child("90 días")),
+                .child(
+                    div()
+                        .font_family(REGISTER)
+                        .text_size(px(9.))
+                        .text_color(rgb(MUTED))
+                        .child(detail),
+                )
+                .child(
+                    div()
+                        .font_family(REGISTER)
+                        .text_size(px(9.))
+                        .text_color(rgb(MUTED))
+                        .child("90 días"),
+                ),
         )
 }
 
@@ -188,7 +226,8 @@ fn chart_header(days: usize, extremes: Option<(u32, u32)>) -> Div {
         .justify_between()
         .child(
             div()
-                .text_xs()
+                .font_family(REGISTER)
+                .text_size(px(9.))
                 .text_color(rgb(MUTED))
                 .child(if extremes.is_some() {
                     format!("{days} DÍAS CON VENTAS")
@@ -198,7 +237,8 @@ fn chart_header(days: usize, extremes: Option<(u32, u32)>) -> Div {
         )
         .child(
             div()
-                .text_xs()
+                .font_family(REGISTER)
+                .text_size(px(9.))
                 .text_color(rgb(MUTED))
                 .child(extremes.map_or_else(String::new, |(min, max)| format!("{min}–{max} pl"))),
         )
@@ -215,14 +255,22 @@ fn chart_legend(min: u32, max: u32, reference: Option<u32>) -> Div {
         .justify_between()
         .child(
             div()
-                .text_xs()
+                .font_family(REGISTER)
+                .text_size(px(9.))
                 .text_color(rgb(MUTED))
                 .child(format!("mín {min} pl")),
         )
-        .child(div().text_xs().text_color(rgb(GOLD)).child(reference))
         .child(
             div()
-                .text_xs()
+                .font_family(REGISTER)
+                .text_size(px(9.))
+                .text_color(rgb(GOLD))
+                .child(reference),
+        )
+        .child(
+            div()
+                .font_family(REGISTER)
+                .text_size(px(9.))
                 .text_color(rgb(MUTED))
                 .child(format!("máx {max} pl")),
         )
@@ -269,7 +317,8 @@ fn recommendation(advice: Option<&SellAdvice>, loading: bool, failed: bool) -> D
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .font_family(REGISTER)
+                        .text_size(px(9.))
                         .text_color(rgb(MUTED))
                         .child(advice.map(trend_text).unwrap_or_default()),
                 ),
@@ -292,7 +341,7 @@ fn stats(advice: &SellAdvice) -> Div {
         .flex()
         .gap(px(16.))
         .border_t_1()
-        .border_color(rgba(0x77ddc61a))
+        .border_color(rgb(theme::RULE))
         .pt(px(7.))
         .child(stat("VENTAS / DÍA", volume_text(advice.daily_volume), TEXT))
         .child(stat(
@@ -310,7 +359,8 @@ fn stat(label: &str, value: String, color: u32) -> Div {
         .gap(px(1.))
         .child(
             div()
-                .text_xs()
+                .font_family(REGISTER)
+                .text_size(px(9.))
                 .text_color(rgb(MUTED))
                 .child(label.to_owned()),
         )
@@ -335,7 +385,7 @@ fn footer(vaulted: Option<bool>, loading: bool) -> Div {
         .items_center()
         .justify_between()
         .border_t_1()
-        .border_color(rgba(0x77ddc61a))
+        .border_color(rgb(theme::RULE))
         .pt(px(7.))
         .child(
             div()
@@ -343,11 +393,18 @@ fn footer(vaulted: Option<bool>, loading: bool) -> Div {
                 .items_center()
                 .gap(px(6.))
                 .child(div().w(px(5.)).h(px(5.)).rounded_full().bg(rgb(color)))
-                .child(div().text_xs().text_color(rgb(color)).child(label)),
+                .child(
+                    div()
+                        .font_family(REGISTER)
+                        .text_size(px(9.))
+                        .text_color(rgb(color))
+                        .child(label),
+                ),
         )
         .child(
             div()
-                .text_xs()
+                .font_family(REGISTER)
+                .text_size(px(9.))
                 .text_color(rgb(MUTED))
                 .child("warframe.market"),
         )
@@ -373,7 +430,7 @@ fn advice_color(verdict: SellVerdict) -> u32 {
     match verdict {
         SellVerdict::SellNow => GOLD,
         SellVerdict::Hold => AQUA,
-        SellVerdict::Neutral => TEXT,
+        SellVerdict::Neutral => SUBTEXT,
     }
 }
 
@@ -508,7 +565,7 @@ fn paint_chart(
         grid.line_to(point(px(width - 1.0), px(y)));
         grid.translate(bounds.origin);
         if let Ok(path) = grid.build() {
-            window.paint_path(path, rgba(0x77ddc61a));
+            window.paint_path(path, rgb(theme::RULE));
         }
     }
 
@@ -523,7 +580,7 @@ fn paint_chart(
         area.close();
         area.translate(bounds.origin);
         if let Ok(path) = area.build() {
-            window.paint_path(path, rgba(0x77ddc624));
+            window.paint_path(path, rgba(0xe8ebef1a));
         }
 
         let mut line = PathBuilder::stroke(px(1.5));
@@ -551,7 +608,7 @@ fn paint_chart(
         line.line_to(point(px(width - 1.0), px(y)));
         line.translate(bounds.origin);
         if let Ok(path) = line.build() {
-            window.paint_path(path, rgba(0xffcf72cc));
+            window.paint_path(path, rgba(0xd8b04acc));
         }
     }
 }

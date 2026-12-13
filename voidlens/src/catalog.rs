@@ -41,6 +41,13 @@ fn market(bytes: &[u8]) -> Option<BTreeMap<String, u32>> {
         .collect();
     (!map.is_empty()).then_some(map)
 }
+/// Ducats by market name from the cached item list, without touching the network.
+pub fn cached_ducats(dir: &Path) -> BTreeMap<String, u32> {
+    fs::read(dir.join("catalog/market.json"))
+        .ok()
+        .and_then(|bytes| market(&bytes))
+        .unwrap_or_default()
+}
 fn canonical<'a>(name: &'a str, values: &BTreeMap<String, u32>) -> &'a str {
     if values.contains_key(name) {
         return name;

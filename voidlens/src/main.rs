@@ -8,6 +8,8 @@ mod overlay_window;
 mod reward_capture;
 mod reward_set;
 mod store;
+mod theme;
+mod thumbs;
 mod watcher;
 
 // Share the same matcher, translations and log grammar as the legacy UI.

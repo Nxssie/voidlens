@@ -75,24 +75,12 @@ fn click_through(rect: WindowRect) -> Result<(), Box<dyn std::error::Error>> {
 
 use crate::{
     reward_ocr,
-    reward_set::{Glyph, SetSlot},
+    reward_set::SetSlot,
+    theme::{self, *},
     watcher::Card,
 };
 use gpui::{prelude::*, *};
-use std::sync::{Arc, LazyLock};
-
-// The assay-slip palette of the Tauri overlay (app/src/index.css).
-const TOUCHSTONE: u32 = 0x0b0c0e;
-const PLATE: u32 = 0x131417;
-const RAISED: u32 = 0x1a1c20;
-const RULE: u32 = 0x2a2d33;
-const PLATINUM: u32 = 0xe8ebef;
-const PLATINUM_DIM: u32 = 0x9aa1ab;
-const PLATINUM_DEEP: u32 = 0x868d97;
-const GOLD: u32 = 0xd8b04a;
-const GOLD_DIM: u32 = 0xa8863a;
-const OXBLOOD: u32 = 0xdd6f60;
-const REGISTER: &str = "DejaVu Sans Mono";
+use std::sync::Arc;
 
 /// A reading below this may name the wrong item: it is never crowned and says so.
 pub const UNCERTAIN: f32 = 0.8;
@@ -100,48 +88,6 @@ pub const UNCERTAIN: f32 = 0.8;
 const OVERLAY_HEIGHT: f32 = 180.0 / 1080.0;
 /// The slip's rows need this much even on a 720p game.
 const MIN_HEIGHT: u32 = 168;
-
-fn png(bytes: &'static [u8]) -> Arc<Image> {
-    Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
-}
-
-// The game's own currency icons, bundled so the overlay never waits on the network for them.
-static PLATINUM_MARK: LazyLock<Arc<Image>> =
-    LazyLock::new(|| png(include_bytes!("../../../app/src/assets/platinum.png")));
-static DUCAT_MARK: LazyLock<Arc<Image>> =
-    LazyLock::new(|| png(include_bytes!("../../../app/src/assets/ducats.png")));
-
-macro_rules! parts {
-    ($($file:literal),* $(,)?) => {
-        [$(($file, include_bytes!(concat!("../../../app/src/assets/parts/", $file)) as &'static [u8])),*]
-    };
-}
-static PART_ART: LazyLock<Vec<(&'static str, Arc<Image>)>> = LazyLock::new(|| {
-    parts![
-        "GenericArchwingHarnessPrime.png",
-        "GenericArchwingSystemsPrime.png",
-        "GenericArchwingWingsPrime.png",
-        "GenericGunPrimeBarrel.png",
-        "GenericGunPrimeReceiver.png",
-        "GenericGunPrimeStock.png",
-        "GenericWarframePrimeChassis.png",
-        "GenericWarframePrimeHelmet.png",
-        "GenericWarframePrimeSystem.png",
-        "GenericWeaponPrimeBlade.png",
-        "GenericWeaponPrimeGuard.png",
-        "GenericWeaponPrimeHilt.png",
-    ]
-    .into_iter()
-    .map(|(file, bytes)| (file, png(bytes)))
-    .collect()
-});
-
-fn part_art(file: &str) -> Option<Arc<Image>> {
-    PART_ART
-        .iter()
-        .find(|(name, _)| *name == file)
-        .map(|(_, image)| image.clone())
-}
 
 /// The card that wins a metal outright. A tie crowns nobody: four 15-ducat drops have no leader.
 fn leader(values: impl IntoIterator<Item = Option<u32>>) -> Option<usize> {
@@ -187,30 +133,6 @@ impl Render for Overlay {
     }
 }
 
-fn register(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
-    div()
-        .font_family(REGISTER)
-        .text_size(px(size))
-        .line_height(px(size + 2.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(color))
-        .whitespace_nowrap()
-        .child(text.into())
-}
-
-/// A struck mark: a chip with a dark lip along its top edge, as the Tauri hallmarks.
-fn hallmark(text: impl Into<SharedString>, color: u32, ground: Hsla) -> Div {
-    div()
-        .flex_none()
-        .px(px(5.))
-        .pt(px(2.))
-        .pb(px(3.))
-        .bg(ground)
-        .border_t_1()
-        .border_color(rgba(0x0000006b))
-        .child(register(text, 8., color))
-}
-
 fn slip(card: &Card, demo: bool, top_plat: bool, top_ducat: bool) -> Div {
     let uncertain = card.confidence < UNCERTAIN;
     let mut marks = div()
@@ -223,20 +145,16 @@ fn slip(card: &Card, demo: bool, top_plat: bool, top_ducat: bool) -> Div {
         marks = marks.child(hallmark(
             format!("DUDOSA · {} %", (card.confidence * 100.).round() as u32),
             OXBLOOD,
-            rgba(0xdd6f602e).into(),
+            rgba(0xdd6f602e),
         ));
     }
     marks = match card.owned {
-        Some(0) => marks.child(hallmark("NO LA TIENES", PLATINUM_DEEP, rgb(PLATE).into())),
-        Some(copies) => marks.child(hallmark(
-            format!("TIENES ×{copies}"),
-            PLATINUM,
-            rgb(RAISED).into(),
-        )),
+        Some(0) => marks.child(hallmark("NO LA TIENES", PLATINUM_DEEP, rgb(PLATE))),
+        Some(copies) => marks.child(hallmark(format!("TIENES ×{copies}"), PLATINUM, rgb(RAISED))),
         None => marks,
     };
     if demo {
-        marks = marks.child(hallmark("PRUEBA", PLATINUM_DIM, rgb(RAISED).into()));
+        marks = marks.child(hallmark("PRUEBA", PLATINUM_DIM, rgb(RAISED)));
     }
     div()
         .flex_1()
@@ -369,17 +287,7 @@ fn set_row(set: &[SetSlot]) -> Div {
         .gap(px(2.))
         .children(set.iter().map(|slot| {
             let opacity = if slot.held > 0 { 1. } else { 0.4 };
-            let glyph = match slot.glyph {
-                Glyph::Art(file) => part_art(file).map(|art| {
-                    img(art)
-                        .size(px(20.))
-                        .object_fit(ObjectFit::Contain)
-                        .opacity(opacity)
-                        .into_any_element()
-                }),
-                _ => None,
-            }
-            .unwrap_or_else(|| drawn_glyph(slot.glyph, opacity).into_any_element());
+            let glyph = theme::glyph(slot.glyph, 20., opacity);
             div()
                 .flex()
                 .flex_col()
@@ -393,50 +301,6 @@ fn set_row(set: &[SetSlot]) -> Div {
                         .when(slot.this, |tick| tick.bg(rgb(PLATINUM))),
                 )
         }))
-}
-
-/// The two shapes the game gives no art for, drawn as in the Tauri set row: a dog-eared sheet for
-/// the blueprint and a plain lozenge for a part without bundled art.
-fn drawn_glyph(glyph: Glyph, opacity: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let scale = f32::from(bounds.size.width) / 24.;
-            let at = |x: f32, y: f32| point(px(x * scale), px(y * scale));
-            let color = Hsla::from(rgb(PLATINUM)).opacity(opacity);
-            if glyph == Glyph::Blueprint {
-                let mut sheet = PathBuilder::stroke(px(1.5));
-                sheet.move_to(at(4., 1.));
-                for (x, y) in [(15., 1.), (20., 6.), (20., 23.), (4., 23.), (4., 1.)] {
-                    sheet.line_to(at(x, y));
-                }
-                sheet.move_to(at(15., 1.));
-                sheet.line_to(at(15., 6.));
-                sheet.line_to(at(20., 6.));
-                sheet.translate(bounds.origin);
-                if let Ok(path) = sheet.build() {
-                    window.paint_path(path, color);
-                }
-                let mut square = PathBuilder::fill();
-                square.add_polygon(&[at(7., 19.), at(7., 10.), at(15., 19.)], true);
-                square.translate(bounds.origin);
-                if let Ok(path) = square.build() {
-                    window.paint_path(path, color);
-                }
-            } else {
-                let mut lozenge = PathBuilder::fill();
-                lozenge.add_polygon(
-                    &[at(12., 2.), at(22., 12.), at(12., 22.), at(2., 12.)],
-                    true,
-                );
-                lozenge.translate(bounds.origin);
-                if let Ok(path) = lozenge.build() {
-                    window.paint_path(path, color);
-                }
-            }
-        },
-    )
-    .size(px(20.))
 }
 
 fn placement(game: WindowRect, n: usize) -> WindowRect {

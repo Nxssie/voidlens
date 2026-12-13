@@ -6129,6 +6129,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
