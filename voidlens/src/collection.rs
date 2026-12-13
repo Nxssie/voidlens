@@ -146,6 +146,38 @@ const PICK_SETTLE: Duration = Duration::from_millis(800);
 /// A loadout read this recently still says what is equipped; an older one is read again.
 const LOADOUT_FRESH: Duration = Duration::from_secs(15);
 
+/// The hint for a picked node, from what the backend holds now. `fresh` says whether the equipped
+/// loadout was just read; otherwise the last read this session stands in for it.
+fn selection_hint(backend: &Shared, location: &str, fresh: bool) -> Option<hint_window::Hint> {
+    let backend = backend.lock();
+    let node = backend
+        .nodes
+        .as_ref()
+        .and_then(|nodes| nodes.get(location))
+        .cloned();
+    let kind = backend
+        .rules
+        .node_kind(location, node.as_ref().and_then(|node| node.kind))?;
+    let mission = Mission {
+        kind,
+        location: location.to_owned(),
+    };
+    if !mission.learnable() {
+        return None;
+    }
+    let scope = Scope::new(&mission.kind, node.as_ref().and_then(|node| node.faction));
+    let current = (fresh || backend.loadouts_at.is_some())
+        .then_some(backend.loadouts.current)
+        .flatten();
+    hint_window::hint_for(
+        &mission,
+        node.as_ref(),
+        backend.rules.suggest(scope),
+        &backend.loadouts,
+        current,
+    )
+}
+
 /// Read the equipped loadout again unless it was read within `fresh_for`. At Full access only, and
 /// never alongside another sync. Whether `loadouts.current` can be trusted afterwards.
 fn refresh_loadouts(
@@ -388,7 +420,8 @@ impl Collection {
     }
 
     /// A node was picked on the star chart: once the pick has held a moment, say which loadout
-    /// suits it if that is not the one equipped. A cancelled pick takes the hint down.
+    /// suits it if that is not the one equipped. The hint goes up at once from the last loadout
+    /// read, and is corrected when a fresh read lands. A cancelled pick takes it down.
     fn on_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.selection_serial += 1;
         let serial = self.selection_serial;
@@ -408,58 +441,51 @@ impl Collection {
             self.events.clone(),
         );
         cx.spawn(async move |this, cx| {
-            // Browsing passes over nodes; only a pick that stays is worth reading the game for.
+            // Browsing passes over nodes; only a pick that stays is worth a hint.
             cx.background_executor().timer(PICK_SETTLE).await;
-            let current = |this: &WeakEntity<Self>, cx: &mut AsyncApp| {
+            let still = |this: &WeakEntity<Self>, cx: &mut AsyncApp| {
                 this.read_with(cx, |v, _| v.selection_serial == serial)
                     .unwrap_or(false)
             };
-            if !current(&this, cx) {
+            if !still(&this, cx) {
                 return;
             }
-            let hint = cx
-                .background_spawn(async move {
-                    let fresh = refresh_loadouts(&dir, &backend, &syncing, &events, LOADOUT_FRESH);
-                    let backend = backend.lock();
-                    let node = backend
-                        .nodes
-                        .as_ref()
-                        .and_then(|nodes| nodes.get(&location))
-                        .cloned();
-                    let kind = backend
-                        .rules
-                        .node_kind(&location, node.as_ref().and_then(|node| node.kind))?;
-                    let mission = Mission { kind, location };
-                    if !mission.learnable() {
-                        return None;
-                    }
-                    let scope =
-                        Scope::new(&mission.kind, node.as_ref().and_then(|node| node.faction));
-                    let current = if fresh {
-                        backend.loadouts.current
-                    } else {
-                        None
-                    };
-                    hint_window::hint_for(
-                        &mission,
-                        node.as_ref(),
-                        backend.rules.suggest(scope),
-                        &backend.loadouts,
-                        current,
-                    )
-                })
-                .await;
-            let _ = this.update(cx, |v, cx| v.arsenal.update(cx, |_, cx| cx.notify()));
-            let Some(hint) = hint else { return };
             let Some(game) = cx
                 .background_spawn(async { crate::reward_capture::game_rect() })
                 .await
             else {
+                log::info!("sugerencia: no se encontró la ventana de Warframe");
                 return;
             };
-            if current(&this, cx) {
+            let first = selection_hint(&backend, &location, false);
+            log::info!("sugerencia inmediata para {location}: {first:?}");
+            if let Some(hint) = first.clone() {
                 let _ = this.update(cx, |v, cx| v.show_hint(game, hint, cx));
             }
+            let stale = backend
+                .lock()
+                .loadouts_at
+                .is_none_or(|at| at.elapsed() >= LOADOUT_FRESH);
+            if !stale {
+                return;
+            }
+            let (backend_read, location_read) = (backend.clone(), location.clone());
+            let fresh = cx
+                .background_spawn(async move {
+                    refresh_loadouts(&dir, &backend_read, &syncing, &events, LOADOUT_FRESH)
+                        .then(|| selection_hint(&backend_read, &location_read, true))
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| v.arsenal.update(cx, |_, cx| cx.notify()));
+            let Some(second) = fresh else { return };
+            if !still(&this, cx) || second == first {
+                return;
+            }
+            log::info!("sugerencia corregida para {location}: {second:?}");
+            let _ = this.update(cx, |v, cx| match second {
+                Some(hint) => v.show_hint(game, hint, cx),
+                None => v.close_hint(cx),
+            });
         })
         .detach();
     }

@@ -84,9 +84,15 @@ pub(crate) fn click_through(
     .check()?;
     conn.map_window(id)?.check()?;
     let pos = conn.translate_coordinates(id, root, 0, 0)?.reply()?;
-    eprintln!("posición {},{}", pos.dst_x, pos.dst_y);
-    eprintln!(
-        "X11 {id:#x} · profundidad {} · región de entrada vacía",
+    log::info!(
+        "overlay {}: pedido en {},{} ({}x{}), quedó en {},{} · X11 {id:#x}, profundidad {}",
+        String::from_utf8_lossy(class),
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+        pos.dst_x,
+        pos.dst_y,
         geometry.depth
     );
     Ok(())
