@@ -5,6 +5,8 @@ use gpui::{
     App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 mod collection;
+mod inventory;
+mod inventory_view;
 mod kiosk;
 mod kiosk_window;
 mod overlay_window;

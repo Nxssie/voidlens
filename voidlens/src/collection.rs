@@ -1,6 +1,8 @@
 use crate::{
     backend::{self, Shared, SyncOutcome},
-    chart, kiosk_window,
+    chart,
+    inventory_view::{InventoryView, OpenAccess},
+    kiosk_window,
     overlay_window::{self, Overlay},
     reward_set,
     settings::{ALWAYS_OFF, Access},
@@ -62,6 +64,7 @@ enum Tab {
     Spare,
     Owned,
     Catalog,
+    Inventory,
 }
 pub struct Collection {
     dir: PathBuf,
@@ -95,6 +98,8 @@ pub struct Collection {
     events: async_channel::Sender<BackendEvent>,
     /// Mastery marks by part name, rebuilt when the rows, the catalogue or the inventory change.
     marks: HashMap<String, MasteryMark>,
+    /// The INVENTARIO tab: the full synced inventory, its own entity.
+    inventory: Entity<InventoryView>,
 }
 
 enum BackendEvent {
@@ -111,7 +116,7 @@ impl Collection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let pacer = RequestPacer::new();
+        let pacer = backend.pacer();
         let (tx, rx) = async_channel::unbounded();
         let access = backend.lock().settings.access;
         let watching = Arc::new(AtomicBool::new(access.is_some_and(Access::watches_game)));
@@ -164,6 +169,12 @@ impl Collection {
         })
         .detach();
         cx.on_release(|_, cx| cx.quit()).detach();
+        let inventory = cx.new(|cx| InventoryView::new(dir.clone(), backend.clone(), cx));
+        cx.subscribe(&inventory, |v, _, _: &OpenAccess, cx| {
+            v.proposed = Some(Access::Full);
+            cx.notify()
+        })
+        .detach();
         let mut view = Self {
             dir,
             parts: vec![],
@@ -194,6 +205,7 @@ impl Collection {
             syncing,
             events,
             marks: HashMap::new(),
+            inventory,
         };
         window.focus(&view.focus);
         view.reload(cx);
@@ -223,6 +235,8 @@ impl Collection {
                 self.sync_line = format!("Sincronización fallida · {error}")
             }
         }
+        self.inventory
+            .update(cx, |inventory, cx| inventory.refresh(cx));
         cx.notify()
     }
 
@@ -288,6 +302,8 @@ impl Collection {
         } else {
             self.sync_line = "Sin sincronización · acceso Completo desactivado".into();
         }
+        self.inventory
+            .update(cx, |inventory, cx| inventory.refresh(cx));
         cx.notify()
     }
 
@@ -439,6 +455,7 @@ impl Collection {
                     Tab::Spare => p.spare() > 0,
                     Tab::Owned => p.quantity > 0,
                     Tab::Catalog => true,
+                    Tab::Inventory => false,
                 }) && p.name.to_lowercase().contains(&self.query)
             })
             .map(|(i, _)| i)
@@ -446,7 +463,11 @@ impl Collection {
     }
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if key.modifiers.control || key.modifiers.alt || key.modifiers.platform {
+        if self.tab == Tab::Inventory
+            || key.modifiers.control
+            || key.modifiers.alt
+            || key.modifiers.platform
+        {
             return;
         }
         let len = self.visible().len();
@@ -663,7 +684,7 @@ const MONTHS: [&str; 12] = [
 ];
 
 /// "2026-12-11" -> "11 DIC". Anything else is shown as it came.
-fn dump_date(date: &str) -> String {
+pub(crate) fn dump_date(date: &str) -> String {
     let mut fields = date.split('-');
     match (fields.next(), fields.next(), fields.next()) {
         (Some(_), Some(month), Some(day)) => match (month.parse::<usize>(), day.parse::<u32>()) {
@@ -675,7 +696,7 @@ fn dump_date(date: &str) -> String {
 }
 
 /// 32421 -> "32.421", as the band's figures are read in Spanish.
-fn thousands(value: u64) -> String {
+pub(crate) fn thousands(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
@@ -687,7 +708,7 @@ fn thousands(value: u64) -> String {
     out
 }
 
-fn prose(text: &'static str) -> Div {
+pub(crate) fn prose(text: &'static str) -> Div {
     div()
         .text_size(px(12.))
         .line_height(px(19.))
@@ -696,7 +717,7 @@ fn prose(text: &'static str) -> Div {
 }
 
 /// One cell of the certificate band: a figure at display scale, its metal, its label and a note.
-fn band_cell(
+pub(crate) fn band_cell(
     figure: String,
     color: u32,
     metal: Option<(Arc<Image>, f32)>,
@@ -741,7 +762,7 @@ fn band_cell(
 }
 
 /// A small magnifier, drawn so the search slot needs no icon font.
-fn magnifier() -> impl IntoElement {
+pub(crate) fn magnifier() -> impl IntoElement {
     canvas(
         |_, _, _| (),
         |bounds, _, window, _| {
@@ -804,10 +825,14 @@ impl Collection {
             ("spare", "DUPLICADOS", Tab::Spare),
             ("owned", "COLECCIÓN", Tab::Owned),
             ("catalog", "CATÁLOGO", Tab::Catalog),
+            ("inventory", "INVENTARIO", Tab::Inventory),
         ]
         .map(|(id, label, tab)| {
             let active = self.tab == tab;
-            let count = self.count(tab);
+            let count = match tab {
+                Tab::Inventory => self.inventory.read(cx).total(),
+                _ => self.count(tab),
+            };
             div()
                 .id(id)
                 .relative()
@@ -831,10 +856,17 @@ impl Collection {
                             if active { GOLD } else { PLATINUM_DEEP },
                         )),
                 )
-                .on_click(cx.listener(move |v, _, _, cx| {
+                .on_click(cx.listener(move |v, _, window, cx| {
                     v.tab = tab;
                     v.page = 0;
                     v.selected = 0;
+                    if tab == Tab::Inventory {
+                        window.focus(&v.inventory.focus_handle(cx));
+                        v.inventory
+                            .update(cx, |inventory, cx| inventory.refresh(cx));
+                    } else {
+                        window.focus(&v.focus);
+                    }
                     v.inspect(cx)
                 }))
         });
@@ -1106,6 +1138,7 @@ impl Collection {
                 Tab::Spare => p.spare() > 0,
                 Tab::Owned => p.quantity > 0,
                 Tab::Catalog => true,
+                Tab::Inventory => false,
             })
             .count()
     }
@@ -1350,7 +1383,7 @@ impl Render for Collection {
                 "TU COLECCIÓN",
                 "Piezas Prime registradas en esta máquina. Solo lectura del juego, guardado en local.",
             ),
-            Tab::Catalog => (
+            Tab::Catalog | Tab::Inventory => (
                 "CATÁLOGO PRIME",
                 "Todas las piezas con precio en el resumen del mercado. Usa + para añadir copias aunque empieces sin inventario.",
             ),
@@ -1489,41 +1522,52 @@ impl Render for Collection {
                     .size_full()
                     .overflow_y_scroll()
                     .child(self.office(cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(18.))
-                            .px(px(32.))
-                            .pt(px(22.))
-                            .pb(px(32.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_end()
-                                    .justify_between()
-                                    .gap(px(32.))
-                                    .child(mark(title, 44., PLATINUM))
-                                    .child(div().max_w(px(330.)).child(prose(aside))),
-                            )
-                            .child(self.band())
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(12.))
-                                    .child(search)
-                                    .child(register_line),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_start()
-                                    .gap(px(24.))
-                                    .child(list)
-                                    .child(detail),
-                            ),
-                    ),
+                    .when(self.tab == Tab::Inventory, |sheet| {
+                        sheet.child(
+                            div()
+                                .px(px(32.))
+                                .pt(px(22.))
+                                .pb(px(32.))
+                                .child(self.inventory.clone()),
+                        )
+                    })
+                    .when(self.tab != Tab::Inventory, |sheet| {
+                        sheet.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(18.))
+                                .px(px(32.))
+                                .pt(px(22.))
+                                .pb(px(32.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_end()
+                                        .justify_between()
+                                        .gap(px(32.))
+                                        .child(mark(title, 44., PLATINUM))
+                                        .child(div().max_w(px(330.)).child(prose(aside))),
+                                )
+                                .child(self.band())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(12.))
+                                        .child(search)
+                                        .child(register_line),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(24.))
+                                        .child(list)
+                                        .child(detail),
+                                ),
+                        )
+                    }),
             )
             .when_some(self.proposed, |root, proposed| {
                 root.child(self.access_panel(proposed, cx))

@@ -3,6 +3,9 @@
 //! The cached warframe.market item list (`catalog/market.json`) already names every item's
 //! 128 px thumbnail. Each one is fetched once from warframe.market's static assets, kept under
 //! `thumbs/`, and read from disk afterwards. A missing thumbnail costs a silhouette, never a stall.
+//!
+//! A request may also be an item's own image URL, as the synced inventory names it: the WFCD
+//! item images on GitHub, kept under `thumbs/wfcd/`. No other host is fetched from.
 
 use serde::Deserialize;
 use std::{
@@ -17,6 +20,10 @@ use std::{
 
 const ASSETS: &str = "https://warframe.market/static/assets/";
 const MAX_BYTES: u64 = 512 * 1024;
+/// The WFCD item images: the only URLs the loader follows.
+const WFCD_IMAGES: &str = "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/img/";
+/// WFCD's art is full-size, not a 128 px thumbnail.
+const MAX_URL_BYTES: u64 = 2 * 1024 * 1024;
 const USER_AGENT: &str = concat!("vigia/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Deserialize)]
@@ -59,21 +66,72 @@ fn index(dir: &Path) -> Option<HashMap<String, (String, String)>> {
     (!map.is_empty()).then_some(map)
 }
 
-fn fetch(client: &reqwest::blocking::Client, thumb: &str) -> Option<Vec<u8>> {
-    let response = client.get(format!("{ASSETS}{thumb}")).send().ok()?;
+fn fetch(client: &reqwest::blocking::Client, url: &str, max: u64) -> Option<Vec<u8>> {
+    let response = client.get(url).send().ok()?;
     if !response.status().is_success() {
         return None;
     }
     let mut body = Vec::new();
-    response.take(MAX_BYTES + 1).read_to_end(&mut body).ok()?;
-    (body.len() as u64 <= MAX_BYTES && body.starts_with(b"\x89PNG")).then_some(body)
+    response.take(max + 1).read_to_end(&mut body).ok()?;
+    (body.len() as u64 <= max && format(&body).is_some()).then_some(body)
+}
+
+/// The image format of fetched bytes, from their magic number.
+pub fn format(bytes: &[u8]) -> Option<gpui::ImageFormat> {
+    if bytes.starts_with(b"\x89PNG") {
+        Some(gpui::ImageFormat::Png)
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(gpui::ImageFormat::Jpeg)
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(gpui::ImageFormat::Webp)
+    } else {
+        None
+    }
+}
+
+/// An answer's bytes as an image the window can draw.
+pub fn image(bytes: Vec<u8>) -> Option<std::sync::Arc<gpui::Image>> {
+    let format = format(&bytes)?;
+    Some(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes)))
+}
+
+/// The cache file name for a WFCD image URL, or `None` for any other URL. The name lands in a
+/// path, so it may only hold what a file name safely holds.
+fn wfcd_file(url: &str) -> Option<&str> {
+    let file = url.strip_prefix(WFCD_IMAGES)?;
+    let safe = !file.is_empty()
+        && !file.starts_with('.')
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    safe.then_some(file)
+}
+
+/// Read a cached file, or fetch it once and keep it.
+fn cached(
+    client: Option<&reqwest::blocking::Client>,
+    path: PathBuf,
+    url: &str,
+    max: u64,
+) -> Option<Vec<u8>> {
+    if let Ok(bytes) = fs::read(&path) {
+        return Some(bytes);
+    }
+    let bytes = fetch(client?, url, max)?;
+    let tmp = path.with_extension("tmp");
+    if fs::write(&tmp, &bytes).is_ok() {
+        let _ = fs::rename(tmp, path);
+    }
+    // A static asset host, but still someone else's server.
+    thread::sleep(Duration::from_millis(120));
+    Some(bytes)
 }
 
 /// A thumbnail answer: the item name with its PNG bytes, if it has one.
 pub type Answers = async_channel::Receiver<(String, Option<Vec<u8>>)>;
 
-/// Start the loader. Send item names to the returned sender; each answer is the name with its
-/// PNG bytes, or `None` when the item has no thumbnail.
+/// Start the loader. Send item names or WFCD image URLs to the returned sender; each answer is
+/// the request with its image bytes, or `None` when there is no image.
 pub fn start(dir: PathBuf) -> (mpsc::Sender<String>, Answers) {
     let (requests, rx) = mpsc::channel::<String>();
     let (tx, answers) = async_channel::unbounded();
@@ -90,27 +148,32 @@ pub fn start(dir: PathBuf) -> (mpsc::Sender<String>, Answers) {
                 .ok();
             let mut items = None;
             while let Ok(name) = rx.recv() {
-                if items.is_none() {
-                    items = index(&dir);
-                }
-                let bytes =
+                let bytes = if name.starts_with("https://") {
+                    wfcd_file(&name).and_then(|file| {
+                        let _ = fs::create_dir_all(cache.join("wfcd"));
+                        cached(
+                            client.as_ref(),
+                            cache.join("wfcd").join(file),
+                            &name,
+                            MAX_URL_BYTES,
+                        )
+                    })
+                } else {
+                    if items.is_none() {
+                        items = index(&dir);
+                    }
                     items
                         .as_ref()
                         .and_then(|items| items.get(&name))
                         .and_then(|(slug, thumb)| {
-                            let path = cache.join(format!("{slug}.png"));
-                            if let Ok(bytes) = fs::read(&path) {
-                                return Some(bytes);
-                            }
-                            let bytes = fetch(client.as_ref()?, thumb)?;
-                            let tmp = cache.join(format!(".{slug}.tmp"));
-                            if fs::write(&tmp, &bytes).is_ok() {
-                                let _ = fs::rename(tmp, path);
-                            }
-                            // A static asset host, but still someone else's server.
-                            thread::sleep(Duration::from_millis(120));
-                            Some(bytes)
-                        });
+                            cached(
+                                client.as_ref(),
+                                cache.join(format!("{slug}.png")),
+                                &format!("{ASSETS}{thumb}"),
+                                MAX_BYTES,
+                            )
+                        })
+                };
                 if tx.send_blocking((name, bytes)).is_err() {
                     break;
                 }
@@ -146,5 +209,22 @@ mod tests {
                 "items/images/en/thumbs/k.png".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn only_safe_wfcd_image_urls_are_followed() {
+        assert_eq!(
+            wfcd_file(&format!("{WFCD_IMAGES}excalibur-prime.png")),
+            Some("excalibur-prime.png")
+        );
+        assert_eq!(wfcd_file(&format!("{WFCD_IMAGES}../secret")), None);
+        assert_eq!(wfcd_file(&format!("{WFCD_IMAGES}a/b.png")), None);
+        assert_eq!(wfcd_file("https://example.com/excalibur.png"), None);
+        assert_eq!(format(b"\x89PNG\r\n"), Some(gpui::ImageFormat::Png));
+        assert_eq!(
+            format(&[0xff, 0xd8, 0xff, 0xe0]),
+            Some(gpui::ImageFormat::Jpeg)
+        );
+        assert_eq!(format(b"<html>"), None);
     }
 }

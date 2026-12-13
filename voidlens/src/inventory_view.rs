@@ -1,0 +1,1019 @@
+//! The INVENTARIO tab: the full synced inventory from `AppCore`, as TennoScope's collection page
+//! showed it. Its own entity, so the window only hosts it.
+
+use crate::{
+    backend::{self, Shared},
+    collection::{band_cell, dump_date, magnifier, prose, thousands},
+    inventory::{self, CATEGORIES, Filters, MIN_PRICE_STEPS, Ownership, PAGE, Sort},
+    settings::Access,
+    theme::*,
+    thumbs,
+};
+use app_core::{CollectionItemView, PricingProgress};
+use gpui::{prelude::*, *};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+use warframe_domain::Category;
+
+/// Asked of the window: open the access panel at Full, the level that syncs the inventory.
+pub struct OpenAccess;
+
+/// A stale price table is refreshed this long after start, once the window's own price load has
+/// had its chance to fetch today's dump, so the two do not download it twice.
+const PRICE_REFRESH_DELAY: Duration = Duration::from_secs(20);
+
+enum Event {
+    Prices(Option<String>),
+    Progress(PricingProgress),
+    Priced(Result<backend::PricingOutcome, String>),
+}
+
+pub struct InventoryView {
+    dir: PathBuf,
+    backend: Shared,
+    focus: FocusHandle,
+    items: Vec<CollectionItemView>,
+    synced: bool,
+    total_entries: usize,
+    /// The filtered, sorted rows, recomputed when the items or the filters change.
+    selection: Vec<usize>,
+    filters: Filters,
+    page: usize,
+    price_date: Option<String>,
+    pricing: Option<PricingProgress>,
+    pricing_line: Option<String>,
+    loading: bool,
+    events: async_channel::Sender<Event>,
+    thumbs: HashMap<String, Arc<Image>>,
+    asked: HashSet<String>,
+    thumb_requests: mpsc::Sender<String>,
+}
+
+impl EventEmitter<OpenAccess> for InventoryView {}
+
+impl Focusable for InventoryView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl InventoryView {
+    pub fn new(dir: PathBuf, backend: Shared, cx: &mut Context<Self>) -> Self {
+        let (events, events_rx) = async_channel::unbounded();
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = events_rx.recv().await {
+                if this.update(cx, |v, cx| v.on_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let (thumb_requests, answers) = thumbs::start(dir.clone());
+        cx.spawn(async move |this, cx| {
+            while let Ok((url, bytes)) = answers.recv().await {
+                let stored = this.update(cx, |v, cx| {
+                    if let Some(image) = bytes.and_then(thumbs::image) {
+                        v.thumbs.insert(url, image);
+                        cx.notify();
+                    }
+                });
+                if stored.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        {
+            let (dir, backend, events) = (dir.clone(), backend.clone(), events.clone());
+            std::thread::spawn(move || {
+                let current = backend::install_cached_prices(&dir, &backend);
+                let _ = events.send_blocking(Event::Prices(backend::price_date(&backend)));
+                if !current {
+                    std::thread::sleep(PRICE_REFRESH_DELAY);
+                    let date = backend::refresh_prices(&dir, &backend);
+                    let _ = events.send_blocking(Event::Prices(date));
+                }
+            });
+        }
+        let mut view = Self {
+            dir,
+            backend,
+            focus: cx.focus_handle(),
+            items: Vec::new(),
+            synced: false,
+            total_entries: 0,
+            selection: Vec::new(),
+            filters: Filters::default(),
+            page: 0,
+            price_date: None,
+            pricing: None,
+            pricing_line: None,
+            loading: false,
+            events,
+            thumbs: HashMap::new(),
+            asked: HashSet::new(),
+            thumb_requests,
+        };
+        view.refresh(cx);
+        view
+    }
+
+    /// Rows held in the inventory, for the tab's count.
+    pub fn total(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Re-read the collection from the core, off the window's thread.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        let backend = self.backend.clone();
+        let read = cx.background_spawn(async move { backend.view() });
+        cx.spawn(async move |this, cx| {
+            let view = read.await;
+            let _ = this.update(cx, |v, cx| {
+                v.loading = false;
+                if let Some(view) = view {
+                    let collection = view.collection();
+                    v.synced = collection.snapshot().is_some();
+                    v.total_entries = collection.total_entries();
+                    v.items = collection.items().to_vec();
+                    if v.pricing.is_none() {
+                        v.pricing = collection.pricing();
+                    }
+                    v.reselect();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::Prices(date) => {
+                self.price_date = date;
+                self.refresh(cx);
+            }
+            Event::Progress(progress) => {
+                self.pricing = Some(progress);
+                self.refresh(cx);
+            }
+            Event::Priced(outcome) => {
+                self.pricing = None;
+                self.pricing_line = Some(match outcome {
+                    Ok(outcome) => pricing_summary(&outcome),
+                    Err(error) => error,
+                });
+                self.price_date = backend::price_date(&self.backend);
+                self.refresh(cx);
+            }
+        }
+        cx.notify()
+    }
+
+    fn access(&self) -> Option<Access> {
+        self.backend.lock().settings.access
+    }
+
+    fn hide_ducats(&self) -> bool {
+        self.backend.lock().settings.hide_ducats
+    }
+
+    /// Ownership filters need an inventory read now, at Full access; a saved snapshot below it
+    /// is valued but not vouched for.
+    fn verified(&self) -> bool {
+        self.access() == Some(Access::Full)
+    }
+
+    fn equip_known(&self) -> bool {
+        self.verified() && inventory::has_equip_data(&self.items)
+    }
+
+    /// The filters as they apply now: a filter whose control is hidden stops filtering.
+    fn effective(&self) -> Filters {
+        let mut filters = self.filters.clone();
+        if !self.verified() {
+            filters.ownership = Ownership::All;
+            filters.spare = false;
+        }
+        if !self.equip_known() {
+            filters.unequipped = false;
+        }
+        if self.hide_ducats() && filters.sort == Sort::Ducats {
+            filters.sort = Sort::Platinum;
+        }
+        filters
+    }
+
+    fn reselect(&mut self) {
+        self.selection = inventory::select(&self.items, &self.effective());
+        self.page = self
+            .page
+            .min(inventory::pages(self.selection.len()).saturating_sub(1));
+    }
+
+    fn set_filters(&mut self, change: impl FnOnce(&mut Filters), cx: &mut Context<Self>) {
+        change(&mut self.filters);
+        self.page = 0;
+        self.reselect();
+        cx.notify()
+    }
+
+    fn toggle_ducats(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut backend = self.backend.lock();
+            backend.settings.hide_ducats = !backend.settings.hide_ducats;
+            if let Err(error) = backend.settings.save(&self.dir) {
+                self.pricing_line = Some(format!("No se pudo guardar el ajuste · {error}"));
+            }
+        }
+        self.reselect();
+        cx.notify()
+    }
+
+    fn shown(&self) -> &[usize] {
+        let start = (self.page * PAGE).min(self.selection.len());
+        let end = (start + PAGE).min(self.selection.len());
+        &self.selection[start..end]
+    }
+
+    /// The rows on this page warframe.market can be asked about.
+    fn priceable_ids(&self) -> Vec<String> {
+        self.shown()
+            .iter()
+            .map(|&i| &self.items[i])
+            .filter(|item| item.priceable())
+            .map(|item| item.id().to_owned())
+            .collect()
+    }
+
+    fn price_live(&mut self, cx: &mut Context<Self>) {
+        let ids = self.priceable_ids();
+        if self.pricing.is_some() || ids.is_empty() {
+            return;
+        }
+        self.pricing = Some(PricingProgress {
+            done: 0,
+            total: ids.len(),
+        });
+        self.pricing_line = None;
+        let (dir, backend, events) = (self.dir.clone(), self.backend.clone(), self.events.clone());
+        std::thread::spawn(move || {
+            let progress = events.clone();
+            let outcome = backend::price_live(&dir, &backend, &ids, move |at| {
+                let _ = progress.send_blocking(Event::Progress(at));
+            });
+            let _ = events.send_blocking(Event::Priced(outcome));
+        });
+        cx.notify()
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if key.modifiers.control || key.modifiers.alt || key.modifiers.platform {
+            return;
+        }
+        let query = &mut self.filters.query;
+        match key.key.as_str() {
+            "left" => self.page = self.page.saturating_sub(1),
+            "right" => self.page = (self.page + 1).min(inventory::pages(self.selection.len()) - 1),
+            "escape" => query.clear(),
+            "backspace" => {
+                query.pop();
+            }
+            "space" if query.len() < 40 => query.push(' '),
+            k if k.chars().count() == 1 && query.len() < 40 => query.push_str(&k.to_lowercase()),
+            _ => return,
+        }
+        cx.stop_propagation();
+        if !matches!(key.key.as_str(), "left" | "right") {
+            self.page = 0;
+            self.reselect();
+        }
+        cx.notify()
+    }
+
+    fn request_thumbs(&mut self) {
+        let urls = self
+            .shown()
+            .iter()
+            .filter_map(|&i| self.items[i].image_url().map(str::to_owned))
+            .collect::<Vec<_>>();
+        for url in urls {
+            if self.asked.insert(url.clone()) {
+                let _ = self.thumb_requests.send(url);
+            }
+        }
+    }
+}
+
+fn pricing_summary(outcome: &backend::PricingOutcome) -> String {
+    let warm = outcome.warm;
+    if warm.oversize > 0 {
+        return "warframe.market envía respuestas demasiado grandes; no se pudo leer ningún precio"
+            .into();
+    }
+    if warm.unavailable > 0 {
+        return if warm.stored > 0 {
+            format!(
+                "warframe.market respondió solo por {} de {}; el resto sigue sin precio",
+                warm.stored, outcome.asked
+            )
+        } else {
+            "No se pudo contactar con warframe.market".into()
+        };
+    }
+    let mut line = format!(
+        "{} precios comprobados en vivo · {} sin vendedores",
+        warm.stored, warm.no_sellers
+    );
+    if !outcome.saved {
+        line.push_str(" · no se pudieron guardar para el próximo inicio");
+    }
+    line
+}
+
+/// One button of a tally: pressed, it reads in platinum on the raised plate.
+fn tally_button(id: impl Into<ElementId>, label: impl IntoElement, pressed: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .px(px(10.))
+        .py(px(7.))
+        .cursor_pointer()
+        .bg(rgb(if pressed { RAISED } else { TOUCHSTONE }))
+        .border_l_1()
+        .border_color(rgb(RULE))
+        .when(pressed, |button| {
+            button.border_b_2().border_color(rgb(PLATINUM))
+        })
+        .hover(|style| style.bg(rgb(PLATE)))
+        .child(label)
+}
+
+fn tally_label(text: impl Into<SharedString>, pressed: bool) -> Div {
+    register(text, 8., if pressed { PLATINUM } else { PLATINUM_DEEP })
+}
+
+fn tally(children: impl IntoIterator<Item = impl IntoElement>) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .border_1()
+        .border_l_0()
+        .border_color(rgb(RULE_CONTROL))
+        .children(children)
+}
+
+fn metal(image: Arc<Image>, width: f32, height: f32, opacity: f32) -> Img {
+    img(image)
+        .flex_none()
+        .w(px(width))
+        .h(px(height))
+        .object_fit(ObjectFit::Contain)
+        .opacity(opacity)
+}
+
+/// A stamp that cannot be pressed right now.
+fn spent_stamp(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .px(px(14.))
+        .py(px(9.))
+        .bg(rgb(PLATE))
+        .border_1()
+        .border_color(rgb(RULE))
+        .child(register(text, 9., PLATINUM_DEEP))
+}
+
+impl InventoryView {
+    fn band(&self) -> Div {
+        let totals = inventory::totals(&self.items, 0);
+        let verified = self.verified();
+        let mut band = div()
+            .flex()
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgb(RULE))
+            .child(band_cell(
+                thousands(self.total_entries as u64),
+                PLATINUM,
+                None,
+                if verified {
+                    "OBJETOS REGISTRADOS"
+                } else {
+                    "ENTRADAS GUARDADAS"
+                },
+                format!("{} en tu poder", thousands(totals.owned as u64)),
+                true,
+            ))
+            .child(band_cell(
+                thousands(totals.mastered as u64),
+                GOLD,
+                None,
+                "DOMINADOS",
+                match (totals.mastered * 100).checked_div(totals.mastery_eligible) {
+                    Some(percent) => format!("{percent} % del equipo que da maestría"),
+                    None => "Nada que dominar en el registro".into(),
+                },
+                false,
+            ))
+            .child(band_cell(
+                thousands(totals.missing as u64),
+                PLATINUM,
+                None,
+                "TE FALTAN",
+                "Según los datos conocidos de la colección".into(),
+                false,
+            ))
+            .child(band_cell(
+                thousands(totals.worth),
+                PLATINUM,
+                Some((PLATINUM_MARK.clone(), 23.)),
+                "VALOR DE LA COLECCIÓN",
+                format!(
+                    "{} vendibles: solo las copias que el mercado compra en un mes",
+                    thousands(totals.sellable)
+                ),
+                false,
+            ));
+        if !self.hide_ducats() {
+            band = band.child(band_cell(
+                thousands(totals.ducats),
+                GOLD,
+                Some((DUCAT_MARK.clone(), 18.)),
+                "DUCADOS EN JUEGO",
+                "Lo que tienes, a los precios de Baro Ki'Teer".into(),
+                false,
+            ));
+        }
+        band
+    }
+
+    fn controls(&self, cx: &mut Context<Self>) -> Div {
+        let filters = self.effective();
+        let search = div()
+            .id("inventory-filter")
+            .flex_1()
+            .min_w_0()
+            .h(px(38.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(14.))
+            .bg(rgb(WELL))
+            .border_1()
+            .border_color(rgb(RULE_CONTROL))
+            .cursor_pointer()
+            .child(magnifier())
+            .child(if filters.query.is_empty() {
+                register("ESCRIBE PARA BUSCAR POR NOMBRE…", 9., PLATINUM_DEEP)
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(rgb(PLATINUM))
+                            .child(filters.query.clone()),
+                    )
+                    .child(register("ESC PARA LIMPIAR ×", 8., PLATINUM_DEEP))
+            })
+            .on_click(cx.listener(|v, _, window, cx| {
+                window.focus(&v.focus);
+                cx.notify()
+            }));
+
+        let hide_ducats = self.hide_ducats();
+        let sorts = tally(
+            Sort::ALL
+                .into_iter()
+                .filter(|sort| !(hide_ducats && *sort == Sort::Ducats))
+                .map(|sort| {
+                    let pressed = filters.sort == sort;
+                    let mut label = div().flex().items_center().gap(px(5.));
+                    match sort {
+                        Sort::Platinum => {
+                            label = label.child(metal(PLATINUM_MARK.clone(), 12., 11., 1.))
+                        }
+                        Sort::Ducats => label = label.child(metal(DUCAT_MARK.clone(), 9., 11., 1.)),
+                        _ => {}
+                    }
+                    tally_button(
+                        ElementId::Name(format!("sort-{}", sort.label()).into()),
+                        label.child(tally_label(sort.label(), pressed)),
+                        pressed,
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| v.set_filters(|f| f.sort = sort, cx)))
+                }),
+        );
+
+        let ducat_switch = div()
+            .id("ducat-switch")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .h(px(38.))
+            .border_1()
+            .border_color(rgb(RULE_CONTROL))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(PLATE)))
+            .child(metal(DUCAT_MARK.clone(), 10., 13., 1.))
+            .child(register("DUCADOS", 8., PLATINUM))
+            .child(
+                div()
+                    .w(px(28.))
+                    .h(px(14.))
+                    .p(px(2.))
+                    .flex()
+                    .when(!hide_ducats, |track| track.justify_end())
+                    .border_1()
+                    .border_color(rgb(RULE_CONTROL))
+                    .bg(rgb(WELL))
+                    .child(div().w(px(10.)).h_full().bg(rgb(if hide_ducats {
+                        PLATINUM_DEEP
+                    } else {
+                        GOLD
+                    }))),
+            )
+            .on_click(cx.listener(|v, _, _, cx| v.toggle_ducats(cx)));
+
+        let shields =
+            std::iter::once((None, "✳", "TODAS"))
+                .chain(CATEGORIES.iter().map(|(c, t, l)| (Some(*c), *t, *l)))
+                .map(|(category, tally, label)| {
+                    let active = filters.category == category;
+                    div()
+                        .id(ElementId::Name(format!("category-{label}").into()))
+                        .relative()
+                        .cursor_pointer()
+                        .px(px(10.))
+                        .pt(px(8.))
+                        .pb(px(14.))
+                        .when(active, |shield| shield.child(cartouche(rgb(RAISED))))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(6.))
+                                .child(register(
+                                    tally,
+                                    8.,
+                                    if active { GOLD } else { RULE_CONTROL },
+                                ))
+                                .child(register(
+                                    label,
+                                    8.,
+                                    if active { PLATINUM } else { PLATINUM_DEEP },
+                                )),
+                        )
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.set_filters(|f| f.category = category, cx)
+                        }))
+                });
+
+        let verified = self.verified();
+        let mut filter_row = div().flex().flex_wrap().items_center().gap(px(12.));
+        if verified {
+            filter_row = filter_row.child(tally(Ownership::ALL.map(|ownership| {
+                let pressed = filters.ownership == ownership;
+                tally_button(
+                    ElementId::Name(format!("own-{}", ownership.label()).into()),
+                    tally_label(ownership.label(), pressed),
+                    pressed,
+                )
+                .on_click(
+                    cx.listener(move |v, _, _, cx| v.set_filters(|f| f.ownership = ownership, cx)),
+                )
+            })));
+        }
+        let mut toggles = Vec::new();
+        if verified {
+            toggles.push(
+                tally_button(
+                    "spare",
+                    tally_label("CON DUPLICADOS", filters.spare),
+                    filters.spare,
+                )
+                .on_click(cx.listener(|v, _, _, cx| v.set_filters(|f| f.spare = !f.spare, cx))),
+            );
+        }
+        if self.equip_known() {
+            toggles.push(
+                tally_button(
+                    "unequipped",
+                    tally_label("SIN EQUIPAR", filters.unequipped),
+                    filters.unequipped,
+                )
+                .on_click(
+                    cx.listener(|v, _, _, cx| v.set_filters(|f| f.unequipped = !f.unequipped, cx)),
+                ),
+            );
+        }
+        toggles.push(
+            tally_button(
+                "unranked",
+                tally_label("SIN RANGO", filters.unranked),
+                filters.unranked,
+            )
+            .on_click(cx.listener(|v, _, _, cx| v.set_filters(|f| f.unranked = !f.unranked, cx))),
+        );
+        filter_row = filter_row.child(tally(toggles)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(register("PRECIO MÍN.", 8., PLATINUM_DEEP))
+                .child(tally(MIN_PRICE_STEPS.map(|step| {
+                    let pressed = filters.min_price == step;
+                    let label = if step == 0 {
+                        div().child(tally_label("CUALQUIERA", pressed))
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(metal(PLATINUM_MARK.clone(), 11., 10., 1.))
+                            .child(tally_label(format!("{step}+"), pressed))
+                    };
+                    tally_button(("min-price", step as usize), label, pressed).on_click(
+                        cx.listener(move |v, _, _, cx| v.set_filters(|f| f.min_price = step, cx)),
+                    )
+                }))),
+        );
+
+        let count = self.selection.len();
+        let first = if count == 0 { 0 } else { self.page * PAGE + 1 };
+        let last = (self.page * PAGE + PAGE).min(count);
+        let priceable = self.priceable_ids().len();
+        let separator = || div().w(px(1.)).h(px(12.)).bg(rgb(RULE));
+        let mut status = div()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .min_w_0()
+            .child(register(
+                match &self.price_date {
+                    Some(date) => format!("PRECIOS DEL RESUMEN DEL {}", dump_date(date)),
+                    None => "SIN RESUMEN DE PRECIOS TODAVÍA".into(),
+                },
+                9.,
+                PLATINUM_DEEP,
+            ))
+            .child(separator())
+            .child(register(
+                format!("{first}–{last} DE {}", thousands(count as u64)),
+                9.,
+                PLATINUM_DEEP,
+            ));
+        if let Some(at) = self.pricing {
+            status = status.child(separator()).child(register(
+                format!("TASANDO EN VIVO · {} DE {}", at.done, at.total),
+                9.,
+                GOLD,
+            ));
+        } else if let Some(line) = &self.pricing_line {
+            status = status.child(separator()).child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(rgb(PLATINUM_DIM))
+                    .child(line.clone()),
+            );
+        }
+        let price_stamp = if self.pricing.is_some() {
+            spent_stamp("TASANDO…").into_any_element()
+        } else if priceable == 0 {
+            spent_stamp("TASAR ESTOS 0").into_any_element()
+        } else {
+            stamp("price-live", format!("TASAR ESTOS {priceable}"))
+                .on_click(cx.listener(|v, _, _, cx| v.price_live(cx)))
+                .into_any_element()
+        };
+        // The bar's bottom rule doubles as the gauge: a pass fills it with platinum from the left.
+        let fraction = self
+            .pricing
+            .map_or(0., |at| at.done as f32 / at.total.max(1) as f32);
+        let gauge = div()
+            .h(px(1.))
+            .w_full()
+            .bg(rgb(RULE))
+            .child(div().h_full().w(relative(fraction)).bg(rgb(PLATINUM)));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(search)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(register("ORDEN", 8., PLATINUM_DEEP))
+                            .child(sorts),
+                    )
+                    .child(ducat_switch),
+            )
+            .child(div().flex().flex_wrap().children(shields))
+            .child(filter_row)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(14.))
+                            .child(status)
+                            .child(price_stamp),
+                    )
+                    .child(gauge),
+            )
+    }
+
+    fn entry(&self, index: usize) -> Div {
+        let item = &self.items[index];
+        let verified = self.verified();
+        let held = item.quantity() > 0;
+        let well = match item.image_url().and_then(|url| self.thumbs.get(url)) {
+            Some(image) => img(image.clone())
+                .size(px(50.))
+                .object_fit(ObjectFit::Contain)
+                .when(!held, |img| img.grayscale(true).opacity(0.55))
+                .into_any_element(),
+            None => register(
+                inventory::category_name(item.category())
+                    .chars()
+                    .take(2)
+                    .collect::<String>(),
+                10.,
+                RULE_CONTROL,
+            )
+            .into_any_element(),
+        };
+        let mut marks = div().flex().items_center().gap(px(4.)).overflow_hidden();
+        if verified {
+            marks = marks.child(if held {
+                hallmark(
+                    format!("TIENES ×{}", item.quantity()),
+                    PLATINUM,
+                    rgb(RAISED),
+                )
+            } else {
+                hallmark("TE FALTA", PLATINUM_DEEP, rgb(PLATE))
+            });
+            if let Some(equipped) = item.equipped().filter(|n| *n > 0) {
+                marks = marks.child(hallmark(
+                    format!("EQUIPADO ×{equipped}"),
+                    PLATINUM_DIM,
+                    rgb(PLATE),
+                ));
+            }
+        }
+        if let Some(rank) = inventory::rank_label(item) {
+            let maxed = inventory::at_max_rank(item) == Some(true);
+            marks = marks.child(hallmark(
+                rank,
+                if maxed { GOLD } else { PLATINUM_DIM },
+                rgb(RAISED),
+            ));
+        }
+        if verified && item.mastered() {
+            marks = marks.child(hallmark("DOMINADO", GOLD, rgb(RAISED)));
+        }
+
+        let mut values = div().flex().items_center().gap(px(10.)).h(px(18.));
+        if let Some(price) = item.platinum() {
+            let figure = match item.platinum_ceiling() {
+                Some(ceiling) => format!("{price}–{ceiling}"),
+                None => price.to_string(),
+            };
+            let mut reading = div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(metal(PLATINUM_MARK.clone(), 16., 15., 1.))
+                .child(mark(figure, 14., PLATINUM));
+            if verified && item.quantity() > 1 && item.platinum_ceiling().is_none() {
+                reading = reading.child(register(
+                    format!(
+                        "· {} TOTAL",
+                        thousands(inventory::stack_value(item).unwrap_or(0))
+                    ),
+                    8.,
+                    PLATINUM_DEEP,
+                ));
+            }
+            if item.live() {
+                reading = reading.child(register("EN VIVO", 8., GOLD));
+            }
+            values = values.child(reading);
+        }
+        if !self.hide_ducats() {
+            if let Some(ducats) = item.ducats() {
+                let mut reading = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(metal(DUCAT_MARK.clone(), 11., 15., 1.))
+                    .child(mark(ducats.to_string(), 14., GOLD));
+                if verified && item.quantity() > 1 {
+                    reading = reading.child(register(
+                        format!(
+                            "· {} TOTAL",
+                            thousands(u64::from(ducats) * u64::from(item.quantity()))
+                        ),
+                        8.,
+                        PLATINUM_DEEP,
+                    ));
+                }
+                values = values.child(reading);
+            } else if item.category() == Category::PrimePart {
+                values = values.child(register("SIN VALOR EN DUCADOS", 8., PLATINUM_DEEP));
+            }
+        }
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .h(px(84.))
+            .px(px(10.))
+            .bg(rgb(TOUCHSTONE))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(56.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(WELL))
+                    .border_1()
+                    .border_color(rgb(RULE))
+                    .child(well),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(register(
+                        inventory::category_name(item.category()),
+                        8.,
+                        PLATINUM_DEEP,
+                    ))
+                    .child(
+                        mark(
+                            item.name().to_uppercase(),
+                            13.,
+                            if held || !verified {
+                                PLATINUM
+                            } else {
+                                PLATINUM_DIM
+                            },
+                        )
+                        .truncate(),
+                    )
+                    .child(marks)
+                    .child(values),
+            )
+    }
+
+    /// No inventory read yet: say why, and what would read one.
+    fn unsynced(&self, cx: &mut Context<Self>) -> Div {
+        let full = self.access() == Some(Access::Full);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .py(px(28.))
+            .max_w(px(640.))
+            .child(register("SIN INVENTARIO SINCRONIZADO", 9., GOLD))
+            .child(prose(
+                "El inventario completo (warframes, armas, compañeros, piezas, reliquias, recursos, planos, mods y arcanos) llega al sincronizar con el juego abierto. Solo el acceso Completo lo hace: lee de la memoria del juego, sin escribir nada, el ID de cuenta y un nonce, y pide el inventario a mobile.warframe.com.",
+            ))
+            .child(if full {
+                prose("El acceso Completo está en vigor. Abre Warframe y pulsa SINCRONIZAR en la cabecera, o espera a que Vigía lo detecte.")
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .child(
+                        stamp("choose-full", "ELEGIR EL ACCESO COMPLETO")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenAccess))),
+                    )
+                    .into_any_element()
+            })
+    }
+}
+
+impl Render for InventoryView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.request_thumbs();
+        let verified = self.verified();
+        let (title, aside) = if verified || self.items.is_empty() {
+            (
+                "INVENTARIO",
+                "Todo lo que guarda tu cuenta: equipo, piezas, reliquias, recursos, mods y arcanos. Solo lectura del juego, guardado en local.",
+            )
+        } else {
+            (
+                "INVENTARIO GUARDADO",
+                "La última lectura sigue disponible para consultar y tasar. Sin el acceso Completo no se puede confirmar lo que tienes ahora.",
+            )
+        };
+        let mut sheet = div()
+            .id("inventory")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .justify_between()
+                    .gap(px(32.))
+                    .child(mark(title, 44., PLATINUM))
+                    .child(div().max_w(px(360.)).child(prose(aside))),
+            );
+        if self.items.is_empty() {
+            return sheet.child(if self.loading && !self.synced {
+                div()
+                    .py(px(28.))
+                    .child(prose("Leyendo el inventario guardado…"))
+            } else {
+                self.unsynced(cx)
+            });
+        }
+        sheet = sheet.child(self.band()).child(self.controls(cx));
+        let shown = self.shown().to_vec();
+        if shown.is_empty() {
+            return sheet.child(div().py(px(28.)).child(prose(
+                "Sin coincidencias. Prueba otra búsqueda o quita un filtro.",
+            )));
+        }
+        let mut grid = div().flex().flex_col().gap(px(1.)).p(px(1.)).bg(rgb(RULE));
+        for line in shown.chunks(3) {
+            let mut row = div().flex().gap(px(1.));
+            for &index in line {
+                row = row.child(self.entry(index));
+            }
+            for _ in line.len()..3 {
+                row = row.child(div().flex_1().bg(rgb(TOUCHSTONE)));
+            }
+            grid = grid.child(row);
+        }
+        let pages = inventory::pages(self.selection.len());
+        sheet.child(grid).child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(stamp("inventory-prev", "← ANTERIOR").on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.page = v.page.saturating_sub(1);
+                        cx.notify()
+                    },
+                )))
+                .child(register(
+                    format!("PÁGINA {} / {pages}", self.page + 1),
+                    9.,
+                    PLATINUM_DEEP,
+                ))
+                .child(stamp("inventory-next", "SIGUIENTE →").on_click(cx.listener(
+                    move |v, _, _, cx| {
+                        v.page = (v.page + 1).min(pages - 1);
+                        cx.notify()
+                    },
+                ))),
+        )
+    }
+}

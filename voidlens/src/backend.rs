@@ -6,7 +6,7 @@
 
 use crate::settings::{Access, Settings};
 use anyhow::{Context, Result};
-use app_core::AppCore;
+use app_core::{AppCore, AppView, PricingProgress};
 use local_store::{SnapshotInstant, SnapshotMeta};
 use std::{
     fs,
@@ -15,8 +15,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use warframe_acquisition::{
-    CatalogIndex, CatalogLoadSource, CatalogSource, InventoryAcquirer, InventoryHttpTransport,
-    LinuxProc, ProcessDiscovery, WfcdCatalogHttp,
+    CatalogIndex, CatalogLoadSource, CatalogSource, CollectionPriceCache, InventoryAcquirer,
+    InventoryHttpTransport, LinuxProc, MARKET_MIN_GAP, MarketPriceCache, MarketPriceSource,
+    PriceTable, ProcessDiscovery, RequestPacer, WarframeMarketHttp, WarmOutcome, WfcdCatalogHttp,
+    dump_is_current,
 };
 use warframe_domain::Category;
 
@@ -29,6 +31,9 @@ pub struct Backend {
     pub settings: Settings,
     /// The game process the last successful sync read, so one session syncs once by itself.
     pub synced_pid: Option<u32>,
+    /// Prices the player asked warframe.market about, shared with the collection view. Its pacer
+    /// is the process's one clock for warframe.market requests.
+    pub live: MarketPriceCache,
 }
 
 #[derive(Clone)]
@@ -40,18 +45,30 @@ impl Shared {
             .context("No se pudo abrir la base de datos de la colección")?;
         let settings = Settings::load(dir);
         core.set_reads_inventory(settings.access == Some(Access::Full));
+        let live = MarketPriceCache::new();
+        core.set_live_prices(live.clone());
         Ok(Self(Arc::new(Mutex::new(Backend {
             core,
             items: None,
             settings,
             synced_pid: None,
+            live,
         }))))
+    }
+
+    /// The clock every warframe.market request in this process paces against.
+    pub fn pacer(&self) -> RequestPacer {
+        self.lock().live.pacer()
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Backend> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn view(&self) -> Option<AppView> {
+        self.lock().core.current_view().ok()
     }
 }
 
@@ -113,6 +130,129 @@ pub fn install_items(shared: &Shared, items: (CatalogIndex, CatalogLoadSource, u
     backend.core.set_mastery_catalog(index.clone());
     let _ = backend.core.enrich_collection_from_catalog(&index);
     backend.items = Some((index, source, fetched));
+}
+
+/// Hand the daily price table on disk to the core, so the synced inventory is valued before any
+/// request is made. True when that table is as new as anything published.
+pub fn install_cached_prices(dir: &Path, shared: &Shared) -> bool {
+    let Some(table) = CollectionPriceCache::new(dir).load_cached() else {
+        return false;
+    };
+    let current = dump_is_current(table.dump_date(), now_unix());
+    shared.lock().core.set_collection_prices(Arc::new(table));
+    current
+}
+
+/// Refresh a stale table through `store::prices`, carrying over whatever the player checked live
+/// while the download ran. Returns the dump date the core now prices from.
+pub fn refresh_prices(dir: &Path, shared: &Shared) -> Option<String> {
+    if let Ok(mut table) = crate::store::prices(dir) {
+        let mut backend = shared.lock();
+        if let Some(held) = backend.core.collection_prices() {
+            table.adopt(&held);
+        }
+        backend.core.set_collection_prices(Arc::new(table));
+    }
+    price_date(shared)
+}
+
+/// The dump date of the table the core prices from, if one has loaded.
+pub fn price_date(shared: &Shared) -> Option<String> {
+    shared
+        .lock()
+        .core
+        .collection_prices()
+        .map(|table: Arc<PriceTable>| table.dump_date().to_owned())
+}
+
+/// How a live pricing pass went, for the inventory's status line.
+#[derive(Debug)]
+pub struct PricingOutcome {
+    pub asked: usize,
+    pub warm: WarmOutcome,
+    pub saved: bool,
+}
+
+/// Price the given inventory rows against warframe.market, as TennoScope's "Price these N" did.
+///
+/// One name at a time through `MarketPriceCache::warm`, so every request takes a slot from the
+/// shared clock and progress is published between them. The answers are folded into the price
+/// table on disk, so a price the player spent a request on outlives the live cache's minutes.
+/// `progress` is called after each name with how far the pass has got.
+pub fn price_live(
+    dir: &Path,
+    shared: &Shared,
+    item_ids: &[String],
+    mut progress: impl FnMut(PricingProgress),
+) -> Result<PricingOutcome, String> {
+    let (names, live) = {
+        let backend = shared.lock();
+        let names = backend
+            .core
+            .market_names_for(item_ids)
+            .map_err(|_| "No se pudieron resolver los objetos".to_owned())?;
+        (names, backend.live.clone())
+    };
+    let market = WarframeMarketHttp::new().ok_or("No se pudo preparar el cliente del mercado")?;
+    let outcome = warm_each(shared, &market, &names, &live, &mut progress);
+    let mut backend = shared.lock();
+    backend.core.set_pricing_progress(None);
+    let saved = match backend.core.collection_prices() {
+        Some(table) => {
+            let mut updated = (*table).clone();
+            for name in &names {
+                if let Some(price) = live.get(name) {
+                    updated.insert_checked(name, price);
+                }
+            }
+            for name in &outcome.1 {
+                updated.mark_checked_unpriced(name);
+            }
+            let saved = CollectionPriceCache::new(dir).store_table(&updated).is_ok();
+            backend.core.set_collection_prices(Arc::new(updated));
+            saved
+        }
+        None => false,
+    };
+    Ok(PricingOutcome {
+        asked: names.len(),
+        warm: outcome.0,
+        saved,
+    })
+}
+
+/// Warm each name on its own, publishing progress and collecting the names nobody sells.
+/// An unreachable market is not collected: it is a reason to ask again, not an answer.
+fn warm_each(
+    shared: &Shared,
+    market: &dyn MarketPriceSource,
+    names: &[String],
+    live: &MarketPriceCache,
+    progress: &mut impl FnMut(PricingProgress),
+) -> (WarmOutcome, Vec<String>) {
+    let mut total = WarmOutcome::default();
+    let mut unpriced = Vec::new();
+    for (done, name) in names.iter().enumerate() {
+        let at = PricingProgress {
+            done,
+            total: names.len(),
+        };
+        shared.lock().core.set_pricing_progress(Some(at));
+        progress(at);
+        let one = live.warm(market, std::slice::from_ref(name), MARKET_MIN_GAP);
+        if one.no_sellers > 0 {
+            unpriced.push(name.clone());
+        }
+        total.stored += one.stored;
+        total.no_sellers += one.no_sellers;
+        total.unavailable += one.unavailable;
+        total.oversize += one.oversize;
+    }
+    progress(PricingProgress {
+        done: names.len(),
+        total: names.len(),
+    });
+    (total, unpriced)
 }
 
 /// The running Warframe process, if any, without touching its memory.
