@@ -78,6 +78,8 @@ mod reward_source {
     }
 }
 
+const WINDOW_TITLE: &str = "Vigía · Arsenal Prime";
+
 fn main() -> anyhow::Result<()> {
     // GPUI chooses the platform at startup. Keep Wayland enabled for other processes.
     if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_some() {
@@ -116,12 +118,18 @@ fn main() -> anyhow::Result<()> {
                     app_id: Some("vigia".into()),
                     window_min_size: Some(size(px(990.), px(605.))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Vigía · Arsenal Prime".into()),
+                        title: Some(WINDOW_TITLE.into()),
                         ..Default::default()
                     }),
                     ..Default::default()
                 },
-                |window, cx| cx.new(|cx| collection::Collection::start(dir, backend, window, cx)),
+                |window, cx| {
+                    // GPUI 0.2.2 only sets WM_NAME (type STRING) when the window is created, so
+                    // X11 window managers decode the UTF-8 title as Latin-1 ("VigÃ­a"). Setting it
+                    // again also writes _NET_WM_NAME (UTF8_STRING), which is the property they read.
+                    window.set_window_title(WINDOW_TITLE);
+                    cx.new(|cx| collection::Collection::start(dir, backend, window, cx))
+                },
             )
             .expect("No se pudo abrir la colección");
         if let Some(knocks) = knocks {
