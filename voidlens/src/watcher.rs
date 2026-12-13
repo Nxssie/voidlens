@@ -245,6 +245,7 @@ impl Tail {
             return;
         }
         self.issued = true;
+        log::info!("recompensas: pantalla detectada en el log ({expected} tarjetas esperadas)");
         let _ = jobs.send(Job {
             id: generation.load(Ordering::SeqCst),
             paths: self.paths.clone(),
@@ -561,11 +562,21 @@ impl Worker<'_> {
             };
             status(tx, "Leyendo recompensas…");
             let mut result = Err("Sin lectura fiable");
-            for _ in 0..5 {
+            for attempt in 1..=5 {
                 if !alive(job) {
+                    log::info!("recompensas: lectura abandonada, la pantalla caducó");
                     return;
                 }
+                let started = Instant::now();
                 result = screen.choices(candidates);
+                log::info!(
+                    "recompensas: intento {attempt} de OCR en {} ms · {}",
+                    started.elapsed().as_millis(),
+                    match &result {
+                        Ok(read) => format!("{} tarjetas", read.len()),
+                        Err(reason) => (*reason).to_owned(),
+                    }
+                );
                 if let Ok(read) = &result
                     && (job.expected == 0 || read.len() == job.expected)
                 {
@@ -649,6 +660,11 @@ impl Worker<'_> {
             })
             .collect::<Vec<_>>();
         eprintln!("OCR · {} tarjetas · prueba={demo}", cards.len());
+        log::info!(
+            "recompensas: {} tarjetas listas a los {} ms de la línea del log",
+            cards.len(),
+            job.started.elapsed().as_millis()
+        );
         if !publish(tx, generation, job, ttl, rect, &cards, demo) {
             return;
         }

@@ -296,16 +296,51 @@ fn read_cards_at(
     candidates: CardCandidates<'_>,
 ) -> Result<Vec<(String, f32)>, (usize, &'static str)> {
     let left = card_block_left(cards, width, height);
+    // One tesseract run per slot, all at once: each takes most of a second with two language
+    // models, and the screen only lasts fifteen. A wrong layout now costs its other slots' runs
+    // too, but alongside the first rather than after it.
+    let regions: Vec<_> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..cards)
+            .map(|slot| {
+                scope.spawn(move || {
+                    read_region(
+                        image,
+                        (left + CARD_PITCH * slot as f32 * height as f32) as u32,
+                        (TITLE_TOP * height as f32) as u32,
+                        (CARD_WIDTH * height as f32) as u32,
+                        (TITLE_HEIGHT * height as f32) as u32,
+                    )
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().unwrap_or(Err("the reward card reader stopped")))
+            .collect()
+    });
+    // Crops of slots after a failing one are never looked at. A release build deletes them with
+    // the rest; a debug build keeps whatever `read_slots` chose to keep, so it leaves them too.
+    #[cfg(not(debug_assertions))]
+    let leftovers: Vec<PathBuf> = regions
+        .iter()
+        .filter_map(|region| region.as_ref().ok().map(|(_, crop)| crop.clone()))
+        .collect();
+    let read = read_slots(regions, cards, candidates);
+    #[cfg(not(debug_assertions))]
+    for crop in leftovers {
+        let _ = std::fs::remove_file(crop);
+    }
+    read
+}
+
+/// Resolve each slot's text in order, stopping at the first that does not name a reward.
+fn read_slots(
+    regions: Vec<Result<(String, PathBuf), &'static str>>,
+    cards: usize,
+    candidates: CardCandidates<'_>,
+) -> Result<Vec<(String, f32)>, (usize, &'static str)> {
     let mut read = Vec::with_capacity(cards);
-    for slot in 0..cards {
-        let (text, crop) = read_region(
-            image,
-            (left + CARD_PITCH * slot as f32 * height as f32) as u32,
-            (TITLE_TOP * height as f32) as u32,
-            (CARD_WIDTH * height as f32) as u32,
-            (TITLE_HEIGHT * height as f32) as u32,
-        )
-        .map_err(|reason| (slot, reason))?;
+    for (slot, region) in regions.into_iter().enumerate() {
+        let (text, crop) = region.map_err(|reason| (slot, reason))?;
         let reading = resolve_card(&text, candidates);
         // Without the raw text a failed read is unattributable: reading the wrong place, reading a
         // screen that is not the reward screen, and reading a card whose name is not in the pool
