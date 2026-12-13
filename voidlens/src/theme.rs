@@ -272,3 +272,88 @@ pub fn glyph(glyph: Glyph, size: f32, opacity: f32) -> AnyElement {
     .size(px(size))
     .into_any_element()
 }
+
+/// The word a mastery mark states, as the Tauri ledger wrote it. `None` for the struck dash.
+pub fn ledger_word(mark: &warframe_domain::MasteryMark) -> Option<String> {
+    use warframe_domain::MasteryMark::*;
+    Some(match mark {
+        Mastered => "DOMINADO".into(),
+        Built { rank, max_rank } => format!("CONSTRUIDO · R{rank}/{max_rank}"),
+        InFoundry => "EN LA FUNDICIÓN".into(),
+        Unmastered {
+            completes: true, ..
+        } => "COMPLETA EL SET".into(),
+        Unmastered {
+            subject: Some(subject),
+            ..
+        } => format!("SIN DOMINAR · {}", subject.to_uppercase()),
+        Unmastered { .. } => "SIN DOMINAR".into(),
+        Unknown => return None,
+    })
+}
+
+/// A part an unmastered, unbuilt item still lacks rules the slip; the last one double-rules it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    None,
+    Single,
+    Double,
+}
+
+pub fn rule_for(mark: &warframe_domain::MasteryMark) -> Rule {
+    match mark {
+        warframe_domain::MasteryMark::Unmastered {
+            missing: true,
+            completes,
+            ..
+        } => {
+            if *completes {
+                Rule::Double
+            } else {
+                Rule::Single
+            }
+        }
+        _ => Rule::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use warframe_domain::MasteryMark;
+
+    fn unmastered(subject: Option<&str>, missing: bool, completes: bool) -> MasteryMark {
+        MasteryMark::Unmastered {
+            subject: subject.map(str::to_owned),
+            parts: Vec::new(),
+            missing,
+            completes,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_ledger_states_each_mark_and_its_rule() {
+        assert_eq!(ledger_word(&MasteryMark::Mastered).unwrap(), "DOMINADO");
+        assert_eq!(
+            ledger_word(&MasteryMark::Built {
+                rank: 12,
+                max_rank: 30
+            })
+            .unwrap(),
+            "CONSTRUIDO · R12/30"
+        );
+        assert_eq!(
+            ledger_word(&unmastered(Some("Aklex"), true, false)).unwrap(),
+            "SIN DOMINAR · AKLEX"
+        );
+        assert_eq!(
+            ledger_word(&unmastered(None, true, true)).unwrap(),
+            "COMPLETA EL SET"
+        );
+        assert_eq!(ledger_word(&MasteryMark::Unknown), None);
+        assert_eq!(rule_for(&unmastered(None, true, true)), Rule::Double);
+        assert_eq!(rule_for(&unmastered(None, true, false)), Rule::Single);
+        assert_eq!(rule_for(&unmastered(None, false, false)), Rule::None);
+        assert_eq!(rule_for(&MasteryMark::Mastered), Rule::None);
+    }
+}

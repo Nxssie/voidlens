@@ -75,12 +75,13 @@ fn click_through(rect: WindowRect) -> Result<(), Box<dyn std::error::Error>> {
 
 use crate::{
     reward_ocr,
-    reward_set::SetSlot,
+    reward_set::{self, SetSlot},
     theme::{self, *},
     watcher::Card,
 };
 use gpui::{prelude::*, *};
 use std::sync::Arc;
+use warframe_domain::MasteryMark;
 
 /// A reading below this may name the wrong item: it is never crowned and says so.
 pub const UNCERTAIN: f32 = 0.8;
@@ -148,10 +149,34 @@ fn slip(card: &Card, demo: bool, top_plat: bool, top_ducat: bool) -> Div {
             rgba(0xdd6f602e),
         ));
     }
-    marks = match card.owned {
-        Some(0) => marks.child(hallmark("NO LA TIENES", PLATINUM_DEEP, rgb(PLATE))),
-        Some(copies) => marks.child(hallmark(format!("TIENES ×{copies}"), PLATINUM, rgb(RAISED))),
-        None => marks,
+    // A read we are unsure of may name the wrong item: it earns neither rule nor the mark's set.
+    let mark = card.mastery.as_ref().filter(|_| !uncertain);
+    let rule = mark.map_or(Rule::None, rule_for);
+    let set = match mark {
+        Some(MasteryMark::Unmastered { parts, .. }) if !parts.is_empty() => {
+            reward_set::from_mark(parts)
+        }
+        _ => card.set.clone(),
+    };
+    // A mark replaces the ownership line, as in the Tauri slip: the set row already says how
+    // much is held.
+    marks = match (card.mastery.as_ref(), card.owned) {
+        (Some(mark), _) => match ledger_word(mark) {
+            Some(word) => {
+                let (ink, ground) = match rule {
+                    Rule::Double => (TOUCHSTONE, rgb(PLATINUM)),
+                    Rule::Single => (PLATINUM, rgb(RAISED)),
+                    Rule::None => (PLATINUM_DEEP, rgb(PLATE)),
+                };
+                marks.child(hallmark(word, ink, ground))
+            }
+            None => marks.child(register("—", 9., PLATINUM_DEEP)),
+        },
+        (None, Some(0)) => marks.child(hallmark("NO LA TIENES", PLATINUM_DEEP, rgb(PLATE))),
+        (None, Some(copies)) => {
+            marks.child(hallmark(format!("TIENES ×{copies}"), PLATINUM, rgb(RAISED)))
+        }
+        (None, None) => marks,
     };
     if demo {
         marks = marks.child(hallmark("PRUEBA", PLATINUM_DIM, rgb(RAISED)));
@@ -166,8 +191,11 @@ fn slip(card: &Card, demo: bool, top_plat: bool, top_ducat: bool) -> Div {
         .px(px(10.))
         .py(px(8.))
         .bg(rgb(TOUCHSTONE))
-        .border_1()
-        .border_color(rgba(0xe8ebef29))
+        .map(|slip| match rule {
+            Rule::None => slip.border_1().border_color(rgba(0xe8ebef29)),
+            Rule::Single => slip.border_1().border_color(rgb(PLATINUM)),
+            Rule::Double => slip.border_2().border_color(rgb(PLATINUM)),
+        })
         .overflow_hidden()
         .child(
             div()
@@ -217,7 +245,7 @@ fn slip(card: &Card, demo: bool, top_plat: bool, top_ducat: bool) -> Div {
                 .justify_between()
                 .gap(px(6.))
                 .child(marks)
-                .child(set_row(&card.set)),
+                .child(set_row(&set)),
         )
 }
 
@@ -286,14 +314,26 @@ fn set_row(set: &[SetSlot]) -> Div {
         .items_end()
         .gap(px(2.))
         .children(set.iter().map(|slot| {
-            let opacity = if slot.held > 0 { 1. } else { 0.4 };
-            let glyph = theme::glyph(slot.glyph, 20., opacity);
+            // Solid is held, faint is not. A pair draws its second copy over the first; a third
+            // overlapping shape stops reading as a quantity, so more say ×n.
+            let copies = slot.uses.clamp(1, 2);
+            let glyphs = div().flex().items_end().children((0..copies).map(|copy| {
+                let opacity = if copy < slot.held { 1. } else { 0.4 };
+                div()
+                    .when(copy > 0, |d| d.ml(px(-12.)))
+                    .child(theme::glyph(slot.glyph, 20., opacity))
+            }));
+            let glyphs = if slot.uses > 2 {
+                glyphs.child(register(format!("×{}", slot.uses), 8., PLATINUM_DEEP))
+            } else {
+                glyphs
+            };
             div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(2.))
-                .child(glyph)
+                .child(glyphs)
                 .child(
                     div()
                         .w(px(14.))

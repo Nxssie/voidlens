@@ -21,6 +21,7 @@ use std::{
     time::Duration,
 };
 use warframe_acquisition::{PriceHistoryHttp, RequestPacer, SellAdvice, SellVerdict, advise};
+use warframe_domain::MasteryMark;
 const PAGE: usize = 8;
 
 #[derive(Debug)]
@@ -91,6 +92,8 @@ pub struct Collection {
     sync_line: String,
     syncing: Arc<AtomicBool>,
     events: async_channel::Sender<BackendEvent>,
+    /// Mastery marks by part name, rebuilt when the rows, the catalogue or the inventory change.
+    marks: HashMap<String, MasteryMark>,
 }
 
 enum BackendEvent {
@@ -188,6 +191,7 @@ impl Collection {
             sync_line: "Cargando catálogo de objetos…".into(),
             syncing,
             events,
+            marks: HashMap::new(),
         };
         window.focus(&view.focus);
         view.reload(cx);
@@ -196,6 +200,7 @@ impl Collection {
     fn on_backend(&mut self, event: BackendEvent, cx: &mut Context<Self>) {
         match event {
             BackendEvent::Items(Ok(())) => {
+                self.refresh_marks();
                 if self.sync_line.starts_with("Cargando") {
                     self.sync_line = match self.access() {
                         Some(Access::Full) => {
@@ -217,6 +222,18 @@ impl Collection {
             }
         }
         cx.notify()
+    }
+
+    /// One mastery snapshot for every row, so a render never reloads the collection.
+    fn refresh_marks(&mut self) {
+        let Ok(view) = self.backend.lock().core.mastery_view() else {
+            return;
+        };
+        self.marks = self
+            .parts
+            .iter()
+            .filter_map(|part| Some((part.name.clone(), view.reward_mark(&part.name)?)))
+            .collect();
     }
 
     fn access(&self) -> Option<Access> {
@@ -368,6 +385,7 @@ impl Collection {
                         Update::Rows(parts, date) => {
                             v.refreshing = false;
                             v.parts = parts;
+                            v.refresh_marks();
                             v.prices = format!("PRECIOS DEL {}", dump_date(&date));
                             v.page = 0;
                             v.selected = 0;
@@ -1167,6 +1185,17 @@ impl Collection {
             && let Some((label, ink, ground)) = part.verdict()
         {
             marks = marks.child(hallmark(label, ink, rgb(ground)));
+        }
+        if let Some(mark) = self.marks.get(&part.name)
+            && let Some(word) = ledger_word(mark)
+        {
+            let (ink, ground) = match rule_for(mark) {
+                Rule::Double => (TOUCHSTONE, rgb(PLATINUM)),
+                Rule::Single => (PLATINUM, rgb(RAISED)),
+                Rule::None if matches!(mark, MasteryMark::Mastered) => (GOLD, rgb(RAISED)),
+                Rule::None => (PLATINUM_DEEP, rgb(PLATE)),
+            };
+            marks = marks.child(hallmark(word, ink, ground));
         }
         let category = if part.name.ends_with(" Blueprint") {
             "PLANO PRIME"

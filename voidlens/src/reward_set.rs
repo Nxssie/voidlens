@@ -20,6 +20,8 @@ pub struct SetSlot {
     pub part: String,
     pub glyph: Glyph,
     pub held: u32,
+    /// Copies one build uses; a pair is drawn twice, more say ×n.
+    pub uses: u32,
     /// The slot this reward card is.
     pub this: bool,
 }
@@ -63,12 +65,51 @@ pub fn slots<'a>(
             SetSlot {
                 glyph: glyph(part, archwing),
                 held: held.get(&full).copied().unwrap_or(0),
+                uses: 1,
                 this: full == name,
                 part: part.to_owned(),
             }
         })
         .collect()
 }
+
+/// The set a mastery mark names, with the uses and holdings the synced collection knows. The
+/// mark's image is WFCD's `imageName`, which is how the bundled art is filed.
+pub fn from_mark(parts: &[warframe_domain::SetPart]) -> Vec<SetSlot> {
+    parts
+        .iter()
+        .map(|part| SetSlot {
+            part: part.name.clone(),
+            glyph: match part.image.as_deref() {
+                Some("blueprint.png") => Glyph::Blueprint,
+                Some(image) => ART
+                    .iter()
+                    .find(|file| **file == image)
+                    .map_or(Glyph::Unknown, |file| Glyph::Art(file)),
+                None => Glyph::Unknown,
+            },
+            held: part.held,
+            uses: part.uses,
+            this: part.this,
+        })
+        .collect()
+}
+
+/// Every silhouette bundled under `app/src/assets/parts`.
+const ART: [&str; 12] = [
+    "GenericArchwingHarnessPrime.png",
+    "GenericArchwingSystemsPrime.png",
+    "GenericArchwingWingsPrime.png",
+    "GenericGunPrimeBarrel.png",
+    "GenericGunPrimeReceiver.png",
+    "GenericGunPrimeStock.png",
+    "GenericWarframePrimeChassis.png",
+    "GenericWarframePrimeHelmet.png",
+    "GenericWarframePrimeSystem.png",
+    "GenericWeaponPrimeBlade.png",
+    "GenericWeaponPrimeGuard.png",
+    "GenericWeaponPrimeHilt.png",
+];
 
 /// The art for a single part name, outside any set.
 pub fn glyph_for(name: &str) -> Glyph {
@@ -122,6 +163,38 @@ mod tests {
         assert_eq!(set[2].glyph, Glyph::Unknown);
         assert_eq!(set[1].held, 2);
         assert!(set[2].this && !set[1].this);
+    }
+
+    #[test]
+    fn a_mark_set_keeps_its_uses_and_bundled_art() {
+        let parts = [
+            warframe_domain::SetPart {
+                name: "Blueprint".into(),
+                image: Some("blueprint.png".into()),
+                uses: 1,
+                held: 1,
+                this: false,
+            },
+            warframe_domain::SetPart {
+                name: "Blade".into(),
+                image: Some("GenericWeaponPrimeBlade.png".into()),
+                uses: 2,
+                held: 1,
+                this: true,
+            },
+            warframe_domain::SetPart {
+                name: "Handle".into(),
+                image: Some("GenericWeaponPrimeHandle.png".into()),
+                uses: 1,
+                held: 0,
+                this: false,
+            },
+        ];
+        let set = from_mark(&parts);
+        assert_eq!(set[0].glyph, Glyph::Blueprint);
+        assert_eq!(set[1].glyph, Glyph::Art("GenericWeaponPrimeBlade.png"));
+        assert_eq!((set[1].uses, set[1].held, set[1].this), (2, 1, true));
+        assert_eq!(set[2].glyph, Glyph::Unknown);
     }
 
     #[test]
