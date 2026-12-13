@@ -83,7 +83,24 @@ pub(crate) fn click_through(
     )?
     .check()?;
     conn.map_window(id)?.check()?;
-    let pos = conn.translate_coordinates(id, root, 0, 0)?.reply()?;
+    // KWin can still place the window as it maps (under the pointer, say). An override-redirect
+    // window is the client's to move, so put it back until it stays where it was asked to be.
+    // The move may land a moment after the map, so watch for a few frames rather than once.
+    let mut pos = conn.translate_coordinates(id, root, 0, 0)?.reply()?;
+    for _ in 0..6 {
+        if i32::from(pos.dst_x) != rect.x || i32::from(pos.dst_y) != rect.y {
+            conn.configure_window(
+                id,
+                &ConfigureWindowAux::new()
+                    .x(rect.x)
+                    .y(rect.y)
+                    .stack_mode(StackMode::ABOVE),
+            )?
+            .check()?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        pos = conn.translate_coordinates(id, root, 0, 0)?.reply()?;
+    }
     log::info!(
         "overlay {}: pedido en {},{} ({}x{}), quedó en {},{} · X11 {id:#x}, profundidad {}",
         String::from_utf8_lossy(class),
