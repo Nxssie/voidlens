@@ -6,6 +6,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "GPL-3.0-only"
+description = "Warframe relic reward overlay and Prime collection (X11/XWayland)"
+repository = "https://github.com/Nxssie/tennoscope"
+readme = "README.md"
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "pnm"] }
