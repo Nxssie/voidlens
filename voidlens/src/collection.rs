@@ -1,7 +1,10 @@
 use crate::{
+    backend::{self, Shared, SyncOutcome},
     chart,
     overlay_window::{self, Overlay},
-    reward_set, store,
+    reward_set,
+    settings::{ALWAYS_OFF, Access},
+    store,
     theme::{self, *},
     thumbs,
     watcher::{self, Message},
@@ -10,7 +13,11 @@ use gpui::{prelude::*, *};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 use warframe_acquisition::{PriceHistoryHttp, RequestPacer, SellAdvice, SellVerdict, advise};
@@ -76,12 +83,58 @@ pub struct Collection {
     thumbs: HashMap<String, Arc<Image>>,
     asked: HashSet<String>,
     thumb_requests: mpsc::Sender<String>,
+    backend: Shared,
+    /// The access level's say over the log follower.
+    watching: Arc<AtomicBool>,
+    /// A level the player is looking at in the access panel, not yet confirmed.
+    proposed: Option<Access>,
+    sync_line: String,
+    syncing: Arc<AtomicBool>,
+    events: async_channel::Sender<BackendEvent>,
 }
+
+enum BackendEvent {
+    Items(Result<(), String>),
+    Synced(SyncOutcome),
+}
+
+/// How often the sync watcher looks for a new game session.
+const SYNC_POLL: Duration = Duration::from_secs(20);
 impl Collection {
-    pub fn start(dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn start(
+        dir: PathBuf,
+        backend: Shared,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let pacer = RequestPacer::new();
         let (tx, rx) = async_channel::unbounded();
-        let demo = watcher::start(dir.clone(), pacer.clone(), tx);
+        let access = backend.lock().settings.access;
+        let watching = Arc::new(AtomicBool::new(access.is_some_and(Access::watches_game)));
+        let demo = watcher::start(
+            dir.clone(),
+            pacer.clone(),
+            tx,
+            watching.clone(),
+            Some(backend.clone()),
+        );
+        let syncing = Arc::new(AtomicBool::new(false));
+        let (events, events_rx) = async_channel::unbounded();
+        start_items(dir.clone(), backend.clone(), events.clone());
+        start_sync_watch(
+            dir.clone(),
+            backend.clone(),
+            syncing.clone(),
+            events.clone(),
+        );
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = events_rx.recv().await {
+                if this.update(cx, |v, cx| v.on_backend(event, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             while let Ok(message) = rx.recv().await {
                 if this.update(cx, |v, cx| v.on_message(message, cx)).is_err() {
@@ -128,11 +181,97 @@ impl Collection {
             thumbs: HashMap::new(),
             asked: HashSet::new(),
             thumb_requests,
+            backend,
+            watching,
+            // First run preselects Complete, as TennoScope did, and starts nothing until confirmed.
+            proposed: access.is_none().then_some(Access::Full),
+            sync_line: "Cargando catálogo de objetos…".into(),
+            syncing,
+            events,
         };
         window.focus(&view.focus);
         view.reload(cx);
         view
     }
+    fn on_backend(&mut self, event: BackendEvent, cx: &mut Context<Self>) {
+        match event {
+            BackendEvent::Items(Ok(())) => {
+                if self.sync_line.starts_with("Cargando") {
+                    self.sync_line = match self.access() {
+                        Some(Access::Full) => {
+                            "Catálogo listo · sincroniza al abrir Warframe".into()
+                        }
+                        _ => "Sin sincronización · acceso Completo desactivado".into(),
+                    };
+                }
+            }
+            BackendEvent::Items(Err(error)) => self.sync_line = error,
+            BackendEvent::Synced(SyncOutcome::Synced { entries, parts }) => {
+                self.sync_line =
+                    format!("Inventario sincronizado · {parts} piezas Prime de {entries} objetos");
+                self.reload(cx);
+            }
+            BackendEvent::Synced(SyncOutcome::Refused(reason)) => self.sync_line = reason.into(),
+            BackendEvent::Synced(SyncOutcome::Failed(error)) => {
+                self.sync_line = format!("Sincronización fallida · {error}")
+            }
+        }
+        cx.notify()
+    }
+
+    fn access(&self) -> Option<Access> {
+        self.backend.lock().settings.access
+    }
+
+    /// Sync now, off the window's thread. A sync already running is not doubled.
+    fn sync_now(&mut self, cx: &mut Context<Self>) {
+        if self.syncing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.sync_line = "Sincronizando inventario…".into();
+        let (dir, backend, syncing, events) = (
+            self.dir.clone(),
+            self.backend.clone(),
+            self.syncing.clone(),
+            self.events.clone(),
+        );
+        std::thread::spawn(move || {
+            let outcome = backend::sync(&dir, &backend);
+            syncing.store(false, Ordering::SeqCst);
+            let _ = events.send_blocking(BackendEvent::Synced(outcome));
+        });
+        cx.notify()
+    }
+
+    /// Make a confirmed level effective. A lower level retires what it no longer permits before
+    /// the switch completes: the log follower lets go and the inventory facts are dropped.
+    fn confirm_access(&mut self, access: Access, cx: &mut Context<Self>) {
+        {
+            let mut backend = self.backend.lock();
+            backend.settings.access = Some(access);
+            if let Err(error) = backend.settings.save(&self.dir) {
+                self.sync_line = format!("No se pudo guardar el acceso · {error}");
+            }
+            backend.core.set_reads_inventory(access == Access::Full);
+            if access != Access::Full {
+                backend.core.clear_mastery_facts();
+                backend.synced_pid = None;
+            }
+        }
+        self.watching.store(access.watches_game(), Ordering::SeqCst);
+        self.proposed = None;
+        if access == Access::Full {
+            if backend::game_pid().is_some() {
+                self.sync_now(cx);
+            } else {
+                self.sync_line = "Acceso Completo · sincroniza al abrir Warframe".into();
+            }
+        } else {
+            self.sync_line = "Sin sincronización · acceso Completo desactivado".into();
+        }
+        cx.notify()
+    }
+
     fn close_overlay(&mut self, cx: &mut App) {
         if let Some((_, handle)) = self.overlay.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -445,6 +584,53 @@ fn load(
     Ok(())
 }
 
+/// Load the item catalogue off the window's thread: ducat values, mastery recipes and the sync
+/// all wait on it, the window does not.
+fn start_items(dir: PathBuf, backend: Shared, events: async_channel::Sender<BackendEvent>) {
+    std::thread::spawn(move || {
+        let result = backend::load_items(&dir)
+            .map(|items| backend::install_items(&backend, items))
+            .map_err(|error| error.to_string());
+        let _ = events.send_blocking(BackendEvent::Items(result));
+    });
+}
+
+/// TennoScope's Full mode synced when the game started. This watches for a game session the
+/// last sync did not read, and only at Full access with the catalogue loaded.
+fn start_sync_watch(
+    dir: PathBuf,
+    backend: Shared,
+    syncing: Arc<AtomicBool>,
+    events: async_channel::Sender<BackendEvent>,
+) {
+    std::thread::spawn(move || {
+        while !events.is_closed() {
+            std::thread::sleep(SYNC_POLL);
+            let ready = {
+                let backend = backend.lock();
+                backend.settings.access == Some(Access::Full) && backend.items.is_some()
+            };
+            if !ready {
+                continue;
+            }
+            let Some(pid) = backend::game_pid() else {
+                continue;
+            };
+            if backend.lock().synced_pid == Some(pid) || syncing.swap(true, Ordering::SeqCst) {
+                continue;
+            }
+            let outcome = backend::sync(&dir, &backend);
+            syncing.store(false, Ordering::SeqCst);
+            let failed = !matches!(outcome, SyncOutcome::Synced { .. });
+            let _ = events.send_blocking(BackendEvent::Synced(outcome));
+            if failed {
+                // A fresh login takes a while to hold its nonce; do not scan every tick.
+                std::thread::sleep(SYNC_POLL * 2);
+            }
+        }
+    });
+}
+
 const MONTHS: [&str; 12] = [
     "ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC",
 ];
@@ -678,6 +864,47 @@ impl Collection {
                                     ),
                             )
                             .child(div().w(px(1.)).h(px(26.)).bg(rgb(RULE)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(register("INVENTARIO", 9., PLATINUM))
+                                    .child(
+                                        div()
+                                            .max_w(px(220.))
+                                            .truncate()
+                                            .text_size(px(11.))
+                                            .text_color(rgb(PLATINUM_DEEP))
+                                            .child(self.sync_line.clone()),
+                                    ),
+                            )
+                            .child(div().w(px(1.)).h(px(26.)).bg(rgb(RULE)))
+                            .child(
+                                stamp(
+                                    "access",
+                                    format!("ACCESO · {}", self.access().map_or("—", Access::name)),
+                                )
+                                .on_click(cx.listener(
+                                    |v, _, _, cx| {
+                                        v.proposed = Some(v.access().unwrap_or(Access::Full));
+                                        cx.notify()
+                                    },
+                                )),
+                            )
+                            .when(self.access() == Some(Access::Full), |row| {
+                                row.child(
+                                    stamp(
+                                        "sync",
+                                        if self.syncing.load(Ordering::SeqCst) {
+                                            "SINCRONIZANDO…"
+                                        } else {
+                                            "SINCRONIZAR"
+                                        },
+                                    )
+                                    .on_click(cx.listener(|v, _, _, cx| v.sync_now(cx))),
+                                )
+                            })
                             .child(stamp("demo", "PROBAR OVERLAY").on_click(cx.listener(
                                 |v, _, _, cx| {
                                     v.monitor = if v.demo.send(()).is_ok() {
@@ -703,6 +930,146 @@ impl Collection {
                     ),
             )
             .child(div().flex().px(px(32.)).gap(px(4.)).children(tabs))
+    }
+
+    /// TennoScope's access selector: three levels on one rail, what the chosen one adds, and what
+    /// no level ever does. Nothing observes the game until a level is confirmed.
+    fn access_panel(&self, proposed: Access, cx: &mut Context<Self>) -> Stateful<Div> {
+        let effective = self.access();
+        let stops = Access::ALL.map(|access| {
+            let selected = access == proposed;
+            let included = access.level() <= proposed.level();
+            div()
+                .id(access.name())
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(14.))
+                .cursor_pointer()
+                .bg(rgb(if selected { RAISED } else { TOUCHSTONE }))
+                .border_t_2()
+                .border_color(rgb(if included { PLATINUM } else { RULE }))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .child(mark(
+                            access.name(),
+                            16.,
+                            if included { PLATINUM } else { PLATINUM_DIM },
+                        ))
+                        .when(effective == Some(access), |row| {
+                            row.child(hallmark("EN VIGOR", TOUCHSTONE, rgb(PLATINUM)))
+                        }),
+                )
+                .child(register(access.boundary(), 8., PLATINUM_DEEP))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.proposed = Some(access);
+                    cx.notify()
+                }))
+        });
+        let grants = Access::ALL
+            .into_iter()
+            .filter(|access| access.level() <= proposed.level())
+            .flat_map(|access| access.adds().iter().copied());
+        let list = |items: Vec<&'static str>, ink: u32| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(items.into_iter().map(move |item| {
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(div().mt(px(6.)).flex_none().size(px(5.)).bg(rgb(ink)))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .text_color(rgb(PLATINUM_DIM))
+                                .child(item),
+                        )
+                }))
+        };
+        div()
+            .id("access-panel")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_y_scroll()
+            .bg(rgba(0x0b0c0ef5))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(760.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(18.))
+                    .py(px(44.))
+                    .child(register("ACCESO A WARFRAME", 9., GOLD))
+                    .child(mark("¿QUÉ PUEDE OBSERVAR VIGÍA?", 32., PLATINUM))
+                    .child(prose(
+                        "Elige hasta dónde llega Vigía antes de que observe el juego. Puedes cambiarlo cuando quieras, y bajar de nivel retira al momento lo que el nuevo ya no permite.",
+                    ))
+                    .child(div().flex().gap(px(2.)).children(stops))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(24.))
+                            .pt(px(6.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.))
+                                    .child(register(
+                                        format!("LO QUE PERMITE {}", proposed.name()),
+                                        9.,
+                                        PLATINUM,
+                                    ))
+                                    .child(list(grants.collect(), PLATINUM)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.))
+                                    .child(register(
+                                        "SIEMPRE PROHIBIDO, EN CUALQUIER NIVEL",
+                                        9.,
+                                        OXBLOOD,
+                                    ))
+                                    .child(list(ALWAYS_OFF.to_vec(), OXBLOOD)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(10.))
+                            .pt(px(8.))
+                            .child(
+                                stamp("confirm-access", format!("CONFIRMAR {}", proposed.name()))
+                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                        v.confirm_access(proposed, cx)
+                                    })),
+                            )
+                            .when(effective.is_some(), |row| {
+                                row.child(stamp("cancel-access", "CANCELAR").on_click(
+                                    cx.listener(|v, _, _, cx| {
+                                        v.proposed = None;
+                                        cx.notify()
+                                    }),
+                                ))
+                            }),
+                    ),
+            )
     }
 
     fn count(&self, tab: Tab) -> usize {
@@ -1120,6 +1487,9 @@ impl Render for Collection {
                             ),
                     ),
             )
+            .when_some(self.proposed, |root, proposed| {
+                root.child(self.access_panel(proposed, cx))
+            })
     }
 }
 

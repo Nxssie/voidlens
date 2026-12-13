@@ -1,3 +1,4 @@
+use crate::backend::Shared;
 use crate::{
     catalog::{self, Catalog},
     overlay_window::WindowRect,
@@ -16,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -26,6 +27,7 @@ use warframe_acquisition::{
     CollectionPriceCache, LocalizedNames, MARKET_MIN_GAP, MarketPriceSource, PriceLookup,
     RequestPacer, RewardCatalogEntry, WarframeMarketHttp,
 };
+use warframe_domain::MasteryMark;
 
 #[derive(Clone, Debug)]
 pub struct Card {
@@ -38,6 +40,8 @@ pub struct Card {
     /// Copies in the local collection, or `None` when the collection could not be read.
     pub owned: Option<u32>,
     pub set: Vec<SetSlot>,
+    /// What the synced collection says about the item this reward builds.
+    pub mastery: Option<MasteryMark>,
 }
 pub enum Message {
     Idle(&'static str),
@@ -316,10 +320,27 @@ impl LogFile {
     }
 }
 
-fn follow(tx: Sender, generation: Arc<AtomicU64>, jobs: mpsc::Sender<Job>) {
+fn follow(
+    tx: Sender,
+    generation: Arc<AtomicU64>,
+    jobs: mpsc::Sender<Job>,
+    watching: Arc<AtomicBool>,
+) {
     let path = log_path();
     let mut waiting = false;
+    let mut off = false;
     while !tx.is_closed() {
+        // Below Overlay access nothing reads the game's log, not even to wait for it.
+        if !watching.load(Ordering::SeqCst) {
+            if !off {
+                let _ = tx.send_blocking(Message::Idle("Lector apagado · acceso Companion"));
+                off = true;
+                waiting = false;
+            }
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        off = false;
         let mut log = match LogFile::open(&path) {
             Ok(log) => log,
             Err(_) => {
@@ -337,7 +358,7 @@ fn follow(tx: Sender, generation: Arc<AtomicU64>, jobs: mpsc::Sender<Job>) {
         let mut buffer = [0; 65536];
         let _ = tx.send_blocking(Message::Idle("Escuchando EE.log"));
         while !tx.is_closed() {
-            if log.changed(&path) {
+            if log.changed(&path) || !watching.load(Ordering::SeqCst) {
                 break;
             }
             match log.read(&mut buffer) {
@@ -487,6 +508,7 @@ struct Worker<'a> {
     dir: &'a Path,
     tx: &'a Sender,
     generation: &'a Arc<AtomicU64>,
+    backend: Option<&'a Shared>,
 }
 impl Worker<'_> {
     fn run_job(&mut self, job: &Job, demo: bool, catalog: Option<&Catalog>) {
@@ -584,9 +606,14 @@ impl Worker<'_> {
             .map(|parts| parts.into_iter().collect::<BTreeMap<_, _>>());
         let empty = BTreeMap::new();
         let held = collection.as_ref().unwrap_or(&empty);
+        // One mastery snapshot per screen, so the four cards never disagree mid-read.
+        let mastery = self
+            .backend
+            .and_then(|backend| backend.lock().core.mastery_view().ok());
         let mut cards = read
             .into_iter()
             .map(|(name, confidence)| Card {
+                mastery: mastery.as_ref().and_then(|view| view.reward_mark(&name)),
                 confidence,
                 owned: collection
                     .as_ref()
@@ -644,6 +671,7 @@ fn run(
     generation: Arc<AtomicU64>,
     jobs: mpsc::Receiver<Job>,
     requests: mpsc::Receiver<()>,
+    backend: Option<Shared>,
 ) {
     let mut worker = Worker {
         screen: reward_ocr::ScreenRewardSource::new(),
@@ -652,6 +680,7 @@ fn run(
         dir: &dir,
         tx: &tx,
         generation: &generation,
+        backend: backend.as_ref(),
     };
     let mut catalog = CatalogKeeper::new();
     let mut pending = None;
@@ -695,16 +724,24 @@ fn run(
     }
 }
 
-pub fn start(dir: PathBuf, pacer: RequestPacer, tx: Sender) -> mpsc::Sender<()> {
+/// Start the log follower and the read worker. `watching` is the access level's say: while it is
+/// false the follower lets go of the log. `backend` supplies mastery marks when there is one.
+pub fn start(
+    dir: PathBuf,
+    pacer: RequestPacer,
+    tx: Sender,
+    watching: Arc<AtomicBool>,
+    backend: Option<Shared>,
+) -> mpsc::Sender<()> {
     let generation = Arc::new(AtomicU64::new(0));
     let (jobs, rx) = mpsc::channel();
     let (demo, requests) = mpsc::channel();
     {
         let tx = tx.clone();
         let generation = generation.clone();
-        thread::spawn(move || follow(tx, generation, jobs));
+        thread::spawn(move || follow(tx, generation, jobs, watching));
     }
-    thread::spawn(move || run(dir, pacer, tx, generation, rx, requests));
+    thread::spawn(move || run(dir, pacer, tx, generation, rx, requests, backend));
     demo
 }
 

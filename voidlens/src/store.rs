@@ -45,6 +45,21 @@ pub fn set(dir: &Path, name: &str, count: u32) -> Result<()> {
     db(dir)?.execute("INSERT INTO parts VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET quantity=excluded.quantity",(name.trim(),count))?;
     Ok(())
 }
+/// Make the register match a synced inventory: every part it does not list goes to zero, and
+/// every part it lists takes the synced count. Manual edits last until the next sync.
+pub fn replace_synced(dir: &Path, parts: &[(String, u32)]) -> Result<()> {
+    let mut db = db(dir)?;
+    let tx = db.transaction()?;
+    tx.execute("UPDATE parts SET quantity=0", [])?;
+    for (name, quantity) in parts {
+        tx.execute(
+            "INSERT INTO parts VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET quantity=excluded.quantity",
+            (name, quantity),
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
 fn import(dir: &Path, source: &Path) -> Result<usize> {
     let from = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut query = from.prepare(

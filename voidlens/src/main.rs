@@ -1,3 +1,4 @@
+mod backend;
 mod catalog;
 mod chart;
 use gpui::{
@@ -7,6 +8,7 @@ mod collection;
 mod overlay_window;
 mod reward_capture;
 mod reward_set;
+mod settings;
 mod store;
 mod theme;
 mod thumbs;
@@ -52,6 +54,7 @@ fn main() -> anyhow::Result<()> {
     if store::command(&dir)? {
         return Ok(());
     }
+    let backend = backend::Shared::open(&dir)?;
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1110.), px(744.)), cx);
         cx.open_window(
@@ -65,7 +68,7 @@ fn main() -> anyhow::Result<()> {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| collection::Collection::start(dir, window, cx)),
+            |window, cx| cx.new(|cx| collection::Collection::start(dir, backend, window, cx)),
         )
         .expect("No se pudo abrir la colección");
     });
@@ -76,7 +79,13 @@ fn main() -> anyhow::Result<()> {
 fn check_replay(dir: &std::path::Path) -> anyhow::Result<()> {
     use std::time::{Duration, Instant};
     let (tx, rx) = async_channel::unbounded();
-    let demo = watcher::start(dir.into(), warframe_acquisition::RequestPacer::new(), tx);
+    let demo = watcher::start(
+        dir.into(),
+        warframe_acquisition::RequestPacer::new(),
+        tx,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        None,
+    );
     demo.send(())?;
     let deadline = Instant::now() + Duration::from_secs(42);
     let mut last = String::new();

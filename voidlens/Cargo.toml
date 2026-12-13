@@ -13,6 +13,11 @@ log = "0.4"
 serde = { version = "1", features = ["derive"] }
 async-channel = "2"
 warframe-acquisition = { path = "../../crates/warframe-acquisition" }
+app-core = { path = "../../crates/app-core" }
+local-store = { path = "../../crates/local-store" }
+warframe-domain = { path = "../../crates/warframe-domain" }
+warframe-market = { path = "../../crates/warframe-market" }
+warframe-status = { path = "../../crates/warframe-status" }
 rusqlite = "0.37"
 serde_json = "1"
 anyhow = "1"
