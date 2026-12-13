@@ -57,6 +57,8 @@ pub enum Message {
     Selection(crate::mission::Selection),
     /// The relics loaded into the mission so far, one per squad member who brought one.
     SquadRelics(Vec<String>),
+    /// The server has booked a finished mission's rewards: the inventory is worth reading again.
+    MissionBooked,
 }
 pub type Sender = async_channel::Sender<Message>;
 
@@ -71,9 +73,12 @@ const JOB_POLL: Duration = Duration::from_millis(150);
 const READ_RETRY: Duration = Duration::from_millis(220);
 /// OCR attempts per screen. The screen's deadline is the real bound; this only caps a runaway.
 const MAX_READS: usize = 20;
+/// The most relics a fissure squad can bring.
+const SQUAD: usize = 4;
 const LOG_POLL: Duration = Duration::from_millis(100);
 const MAX_CARRY: usize = 64 * 1024;
 const TIMER_MARKER: &str = "ProjectionsCountdown.lua: Initialize timer";
+const BOOKED_MARKER: &str = "EndOfMatch.lua: DbUpdateComplete";
 
 /// The four genuine cards from the Spanish capture in `app/src-tauri/tests/fixtures`, under the
 /// warframe.market names the catalogue and the overlay use. The demo reads that screen with these
@@ -212,11 +217,16 @@ impl Tail {
                 self.squad.clear();
                 let _ = tx.send_blocking(Message::Mission(mission));
             }
+            // Every squad member's relic loads once, so two players with the same relic load it
+            // twice: each line is a draw. A squad has four at most.
             if let Some(path) = crate::relic_plan::loaded_projection(line)
-                && !self.squad.iter().any(|known| known == path)
+                && self.squad.len() < SQUAD
             {
                 self.squad.push(path.to_owned());
                 let _ = tx.send_blocking(Message::SquadRelics(self.squad.clone()));
+            }
+            if line.contains(BOOKED_MARKER) {
+                let _ = tx.send_blocking(Message::MissionBooked);
             }
             if let Some(selection) = crate::mission::parse_selection(line) {
                 let _ = tx.send_blocking(Message::Selection(selection));
@@ -889,6 +899,19 @@ mod tests {
             &[],
             false
         ));
+    }
+
+    #[test]
+    fn a_booked_mission_asks_for_a_fresh_inventory() {
+        let (tx, rx, jobs, _, generation) = harness();
+        let mut tail = Tail::default();
+        tail.feed(
+            b"18080.703 Script [Info]: EndOfMatch.lua: DbUpdateComplete\n",
+            &generation,
+            &tx,
+            &jobs,
+        );
+        assert!(matches!(rx.try_recv(), Ok(Message::MissionBooked)));
     }
 
     #[test]

@@ -486,8 +486,25 @@ pub fn squad_pool(table: &Table, paths: &[String], valuer: &impl Valuer) -> Opti
             .then(b.ducats.cmp(&a.ducats))
             .then(b.chance.total_cmp(&a.chance))
     });
+    let mut names: Vec<(String, usize)> = Vec::new();
+    for relic in &relics {
+        let name = relic.market_name();
+        match names.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, count)) => *count += 1,
+            None => names.push((name, 1)),
+        }
+    }
     Some(Pool {
-        relics: relics.iter().map(|relic| relic.market_name()).collect(),
+        relics: names
+            .into_iter()
+            .map(|(name, count)| {
+                if count > 1 {
+                    format!("{name} x{count}")
+                } else {
+                    name
+                }
+            })
+            .collect(),
         best_pick: best_pick(&relics, valuer),
         lines,
     })
@@ -669,6 +686,19 @@ mod tests {
         assert_eq!(row.price, Some(4));
         assert_eq!(row.rewards[0].reward.name, "Scourge Prime Blueprint");
         assert_eq!(row.rewards.last().unwrap().reward.name, "Forma Blueprint");
+    }
+
+    #[test]
+    fn two_players_with_the_same_relic_draw_twice() {
+        let table = table();
+        let pool = squad_pool(&table, &[S14.into(), S14.into()], &Prices).unwrap();
+        assert_eq!(pool.relics, ["Lith S14 Intact x2"]);
+        let scourge = &pool.lines[0];
+        assert_eq!(scourge.name, "Scourge Prime Blueprint");
+        // 1 - 0.98^2
+        assert!((scourge.chance - 3.96).abs() < 0.01, "{}", scourge.chance);
+        let alone = expected(table.get(S14).unwrap(), &Prices).0;
+        assert!(pool.best_pick > alone, "{}", pool.best_pick);
     }
 
     #[test]

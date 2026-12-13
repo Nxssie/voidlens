@@ -688,6 +688,14 @@ impl Collection {
             Message::Mission(mission) => self.on_mission(mission, cx),
             Message::Selection(selection) => self.on_selection(selection, cx),
             Message::SquadRelics(paths) => self.on_squad_relics(paths, cx),
+            Message::MissionBooked => {
+                // A relic reward or a drop is only in the inventory once the mission is booked;
+                // without this it waits for the next mission load.
+                if self.access() == Some(Access::Full) {
+                    log::info!("misión terminada: sincronizando el inventario");
+                    self.sync_now(cx);
+                }
+            }
             Message::Kiosk(event) => match self.kiosk.on_event(event, cx) {
                 Some(line) => self.monitor = line,
                 None if !self.kiosk.is_up() && self.overlay.is_none() => {

@@ -246,7 +246,7 @@ fn relics_check(dir: &Path) -> Result<()> {
             current.clear();
         }
         if let Some(path) = relic_plan::loaded_projection(line)
-            && !current.iter().any(|known| known == path)
+            && current.len() < 4
         {
             current.push(path.to_owned());
             squad = current.clone();

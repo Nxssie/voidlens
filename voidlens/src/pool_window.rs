@@ -10,7 +10,7 @@ use crate::{
 use gpui::{prelude::*, *};
 
 const CLASS: &str = "vigia-pool";
-const WIDTH: f32 = 400.;
+const WIDTH: f32 = 440.;
 const TOP: usize = 5;
 const LINE: f32 = 26.;
 const HEAD: f32 = 58.;
@@ -68,11 +68,13 @@ impl Render for PoolSlip {
                             .flex_none()
                             .bg(rgb(rarity_color(line.rarity))),
                     )
-                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(mark(
-                        line.name.clone(),
-                        13.,
-                        PLATINUM,
-                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .child(mark(line.name.clone(), 13., PLATINUM).truncate()),
+                    )
                     .child(div().w(px(46.)).flex_none().child(register(
                         format!("{:.0}%", line.chance),
                         9.,
@@ -102,7 +104,8 @@ fn placement(game: WindowRect, lines: usize) -> WindowRect {
     let height = (HEAD + LINE * lines as f32 + 12.) as u32;
     WindowRect {
         x: game.x + game.width.saturating_sub(width) as i32 - (game.width as f32 * 0.02) as i32,
-        y: game.y + (game.height as f32 * 0.30).round() as i32,
+        // Below the squad's names and scores at the top right, which run lower with four players.
+        y: game.y + (game.height as f32 * 0.45).round() as i32,
         width,
         height,
     }
@@ -151,7 +154,7 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn the_slip_sits_at_the_right_below_the_minimap() {
+    fn the_slip_sits_at_the_right_below_the_squad_scores() {
         let game = WindowRect {
             x: 1920,
             y: 0,
@@ -160,7 +163,7 @@ mod tests {
         };
         let rect = placement(game, 5);
         assert_eq!(rect.x + rect.width as i32, 1920 + 2560 - 51);
-        assert_eq!(rect.y, 432);
+        assert_eq!(rect.y, 648);
         assert_eq!(rect.height, 200);
     }
 }
