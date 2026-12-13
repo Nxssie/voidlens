@@ -10,6 +10,8 @@ use crate::{
     market_view::MarketView,
     mission::{Mission, Scope, Selection},
     overlay_window::{self, Overlay},
+    pool_window::{self, PoolSlip},
+    relics_view::RelicsView,
     reward_set,
     settings::{ALWAYS_OFF, Access},
     settings_view::{SettingsEvent, SettingsView},
@@ -74,6 +76,7 @@ enum Tab {
     Inventory,
     Market,
     Arsenal,
+    Relics,
 }
 /// The support pages that replace the register under the masthead.
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -120,9 +123,14 @@ pub struct Collection {
     market: Entity<MarketView>,
     /// The ARSENAL tab: saved loadouts and which one each mission type is played with.
     arsenal: Entity<ArsenalView>,
+    /// The RELIQUIAS tab: the relic planner.
+    relics: Entity<RelicsView>,
     /// The loadout hint over the game, while one is up, and the serial that retires it.
     hint: Option<WindowHandle<HintSlip>>,
     hint_serial: u64,
+    /// The squad pool over the game as a fissure loads, and the serial that retires it.
+    pool: Option<WindowHandle<PoolSlip>>,
+    pool_serial: u64,
     /// Bumped by every star chart pick and mission load, so a slow hint for an older pick is
     /// dropped.
     selection_serial: u64,
@@ -141,6 +149,9 @@ enum BackendEvent {
 
 /// How often the sync watcher looks for a new game session.
 const SYNC_POLL: Duration = Duration::from_secs(20);
+/// How long the squad's relics must stop loading before the pool goes up, and how long it stays.
+const POOL_SETTLE: Duration = Duration::from_millis(2500);
+const POOL_SHOWN: Duration = Duration::from_secs(15);
 /// How long a star chart pick must hold before the hint reads the game for it.
 const PICK_SETTLE: Duration = Duration::from_millis(800);
 /// A loadout read this recently still says what is equipped; an older one is read again.
@@ -278,6 +289,8 @@ impl Collection {
         let market = cx.new(|cx| MarketView::new(backend.clone(), database, pacer.clone(), cx));
         cx.observe(&market, |_, _, cx| cx.notify()).detach();
         let arsenal = cx.new(|_| ArsenalView::new(dir.clone(), backend.clone()));
+        let relics = cx.new(|cx| RelicsView::new(dir.clone(), backend.clone(), cx));
+        cx.observe(&relics, |_, _, cx| cx.notify()).detach();
         let auto_check = backend.lock().settings.check_updates;
         let updater = updater::start(auto_check, cx);
         cx.observe(&updater, |_, _, cx| cx.notify()).detach();
@@ -323,10 +336,13 @@ impl Collection {
             events,
             marks: HashMap::new(),
             inventory,
+            relics,
             market,
             arsenal,
             hint: None,
             hint_serial: 0,
+            pool: None,
+            pool_serial: 0,
             selection_serial: 0,
             screen: None,
             diagnostics,
@@ -364,6 +380,7 @@ impl Collection {
         }
         self.inventory
             .update(cx, |inventory, cx| inventory.refresh(cx));
+        self.relics.update(cx, |relics, cx| relics.refresh(cx));
         self.arsenal.update(cx, |_, cx| cx.notify());
         cx.notify()
     }
@@ -518,6 +535,69 @@ impl Collection {
         }
     }
 
+    /// The squad's relics are loading. Each relic retires the wait the previous one started, so
+    /// the slip goes up once the last has loaded.
+    fn on_squad_relics(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        if !self.backend.lock().settings.squad_pool {
+            return;
+        }
+        self.pool_serial += 1;
+        let serial = self.pool_serial;
+        let (dir, backend) = (self.dir.clone(), self.backend.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(POOL_SETTLE).await;
+            if !this
+                .read_with(cx, |v, _| v.pool_serial == serial)
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let found = cx
+                .background_spawn(async move {
+                    let table = crate::relic_plan::Table::load(&dir)?;
+                    let market = crate::relic_plan::Market {
+                        prices: backend.lock().core.collection_prices(),
+                        ducats: crate::catalog::cached_ducats(&dir),
+                    };
+                    let pool = crate::relic_plan::squad_pool(&table, &paths, &market)?;
+                    Some((pool, crate::reward_capture::game_rect()?))
+                })
+                .await;
+            let Some((pool, game)) = found else {
+                log::info!("pool de la squad: sin tabla de reliquias o sin ventana de Warframe");
+                return;
+            };
+            log::info!(
+                "pool de la squad: {} · mejor carta ~{:.1}p",
+                pool.relics.join(", "),
+                pool.best_pick
+            );
+            let _ = this.update(cx, |v, cx| {
+                if v.pool_serial != serial {
+                    return;
+                }
+                v.close_pool(cx);
+                match pool_window::show(cx, game, pool) {
+                    Ok(handle) => v.pool = Some(handle),
+                    Err(error) => log::warn!("No se pudo abrir el pool de la squad: {error}"),
+                }
+            });
+            cx.background_executor().timer(POOL_SHOWN).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.pool_serial == serial {
+                    v.close_pool(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close_pool(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.pool.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
     fn close_hint(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.hint.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -607,6 +687,7 @@ impl Collection {
             Message::Status(s) => self.monitor = s,
             Message::Mission(mission) => self.on_mission(mission, cx),
             Message::Selection(selection) => self.on_selection(selection, cx),
+            Message::SquadRelics(paths) => self.on_squad_relics(paths, cx),
             Message::Kiosk(event) => match self.kiosk.on_event(event, cx) {
                 Some(line) => self.monitor = line,
                 None if !self.kiosk.is_up() && self.overlay.is_none() => {
@@ -741,7 +822,7 @@ impl Collection {
                     Tab::Spare => p.spare() > 0,
                     Tab::Owned => p.quantity > 0,
                     Tab::Catalog => true,
-                    Tab::Inventory | Tab::Market | Tab::Arsenal => false,
+                    Tab::Inventory | Tab::Market | Tab::Arsenal | Tab::Relics => false,
                 }) && p.name.to_lowercase().contains(&self.query)
             })
             .map(|(i, _)| i)
@@ -749,8 +830,10 @@ impl Collection {
     }
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if matches!(self.tab, Tab::Inventory | Tab::Market | Tab::Arsenal)
-            || key.modifiers.control
+        if matches!(
+            self.tab,
+            Tab::Inventory | Tab::Market | Tab::Arsenal | Tab::Relics
+        ) || key.modifiers.control
             || key.modifiers.alt
             || key.modifiers.platform
         {
@@ -1125,6 +1208,7 @@ impl Collection {
             ("inventory", "INVENTARIO", Tab::Inventory),
             ("market", "MERCADO", Tab::Market),
             ("arsenal", "ARSENAL", Tab::Arsenal),
+            ("relics", "RELIQUIAS", Tab::Relics),
         ]
         .map(|(id, label, tab)| {
             let active = self.screen.is_none() && self.tab == tab;
@@ -1132,6 +1216,7 @@ impl Collection {
                 Tab::Inventory => self.inventory.read(cx).total(),
                 Tab::Market => self.market.read(cx).badge(),
                 Tab::Arsenal => self.arsenal.read(cx).count(),
+                Tab::Relics => self.relics.read(cx).count(),
                 tab => self.count(tab),
             };
             div()
@@ -1168,6 +1253,10 @@ impl Collection {
                             window.focus(&v.inventory.focus_handle(cx));
                             v.inventory
                                 .update(cx, |inventory, cx| inventory.refresh(cx));
+                        }
+                        Tab::Relics => {
+                            window.focus(&v.focus);
+                            v.relics.update(cx, |relics, cx| relics.refresh(cx));
                         }
                         // The market's own fields take focus when it is shown.
                         Tab::Market => {
@@ -1512,7 +1601,7 @@ impl Collection {
                 Tab::Spare => p.spare() > 0,
                 Tab::Owned => p.quantity > 0,
                 Tab::Catalog => true,
-                Tab::Inventory | Tab::Market | Tab::Arsenal => false,
+                Tab::Inventory | Tab::Market | Tab::Arsenal | Tab::Relics => false,
             })
             .count()
     }
@@ -1771,7 +1860,7 @@ impl Render for Collection {
                 "TU COLECCIÓN",
                 "Piezas Prime registradas en esta máquina. Solo lectura del juego, guardado en local.",
             ),
-            Tab::Catalog | Tab::Inventory | Tab::Market | Tab::Arsenal => (
+            Tab::Catalog | Tab::Inventory | Tab::Market | Tab::Arsenal | Tab::Relics => (
                 "CATÁLOGO PRIME",
                 "Todas las piezas con precio en el resumen del mercado. Usa + para añadir copias aunque empieces sin inventario.",
             ),
@@ -1942,6 +2031,15 @@ impl Render for Collection {
                                 .child(self.arsenal.clone()),
                         )
                     })
+                    .when(self.screen.is_none() && self.tab == Tab::Relics, |sheet| {
+                        sheet.child(
+                            div()
+                                .px(px(32.))
+                                .pt(px(22.))
+                                .pb(px(32.))
+                                .child(self.relics.clone()),
+                        )
+                    })
                     .when(self.screen.is_none() && self.tab == Tab::Market, |sheet| {
                         sheet.child(
                             div()
@@ -1962,7 +2060,10 @@ impl Render for Collection {
                                 .pb(px(32.))
                                 // After `flex`, which would otherwise show it again.
                                 .when(
-                                    matches!(self.tab, Tab::Inventory | Tab::Market | Tab::Arsenal),
+                                    matches!(
+                                        self.tab,
+                                        Tab::Inventory | Tab::Market | Tab::Arsenal | Tab::Relics
+                                    ),
                                     |body| body.hidden(),
                                 )
                                 .child(

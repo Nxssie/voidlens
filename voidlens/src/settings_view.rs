@@ -352,6 +352,13 @@ impl Render for SettingsView {
                         )),
                     ))
                     .child(setting(
+                        "POOL DE LA SQUAD",
+                        "Al cargar una fisura, enseña sobre el juego las cinco mejores recompensas de las reliquias de la squad, con su probabilidad y su valor.",
+                        switch("squad-pool", settings.squad_pool).on_click(cx.listener(
+                            |v, _, _, cx| v.update(cx, |s| s.squad_pool = !s.squad_pool),
+                        )),
+                    ))
+                    .child(setting(
                         "SUELO DE PRECIO",
                         format!(
                             "El valor de los duplicados deja fuera las piezas que se cotizan por debajo de este precio: lo que nadie compra suelto no es vendible. Hasta {MAX_PRICE_FLOOR} pl."

@@ -121,6 +121,7 @@ pub fn command(dir: &Path) -> Result<bool> {
             println!("{} precios · {}", p.len(), p.dump_date())
         }
         ["--replay-check"] => crate::check_replay(dir)?,
+        ["--relics"] => relics_check(dir)?,
         ["--loadouts"] => {
             let shared = crate::backend::Shared::open(dir)?;
             crate::backend::install_items(&shared, crate::backend::load_items(dir)?);
@@ -157,7 +158,7 @@ pub fn command(dir: &Path) -> Result<bool> {
             )
         }
         ["--help"] => println!(
-            "vigia [--import RUTA_SQLITE | --set NOMBRE CANTIDAD | --catalog | --prices | --capture-check | --replay-check | --loadouts]"
+            "vigia [--import RUTA_SQLITE | --set NOMBRE CANTIDAD | --catalog | --prices | --capture-check | --replay-check | --loadouts | --relics]"
         ),
         _ => bail!("Opción desconocida. Usa --help"),
     }
@@ -191,6 +192,83 @@ pub fn history(
         (&slug, now(), serde_json::to_string(&result)?),
     )?;
     Ok(result)
+}
+
+/// The planner's top rows from the saved inventory, and the pool of the last fissure in EE.log.
+fn relics_check(dir: &Path) -> Result<()> {
+    use crate::relic_plan::{self, Market, PlanSort, Table};
+    let table = Table::load(dir).context("Sin tabla de reliquias en catalog/relics.json")?;
+    let shared = crate::backend::Shared::open(dir)?;
+    crate::backend::install_cached_prices(dir, &shared);
+    let market = Market {
+        prices: shared.lock().core.collection_prices(),
+        ducats: crate::catalog::cached_ducats(dir),
+    };
+    let holdings = shared
+        .view()
+        .map(|view| {
+            view.collection()
+                .items()
+                .iter()
+                .filter(|item| item.category() == warframe_domain::Category::Relic)
+                .map(|item| (item.id().to_owned(), item.quantity()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut rows = relic_plan::plan(&table, &holdings, &market);
+    relic_plan::sort(&mut rows, PlanSort::Platinum);
+    for row in rows.iter().take(12) {
+        let best = row.rewards.first();
+        println!(
+            "{:<14} {:<11} x{:<3} {:>6}p {:>4.0}d  mejor {} {:?}p  rad {:?}  venta {:?}{}",
+            row.name,
+            row.refinement.name(),
+            row.count,
+            relic_plan::plat(row.platinum),
+            row.ducats,
+            best.map_or("-", |b| b.reward.name.as_str()),
+            best.and_then(|b| b.platinum),
+            row.radiant.map(relic_plan::plat),
+            row.price,
+            if row.vaulted { " BOVEDA" } else { "" }
+        );
+    }
+    println!(
+        "{} pilas de reliquias valoradas de {}",
+        rows.len(),
+        holdings.len()
+    );
+    let log = std::fs::read(crate::ee_log::resolved().0).unwrap_or_default();
+    // The last mission that loaded any relic.
+    let (mut squad, mut current): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for line in String::from_utf8_lossy(&log).lines() {
+        if crate::mission::parse_load(line).is_some() {
+            current.clear();
+        }
+        if let Some(path) = relic_plan::loaded_projection(line)
+            && !current.iter().any(|known| known == path)
+        {
+            current.push(path.to_owned());
+            squad = current.clone();
+        }
+    }
+    match relic_plan::squad_pool(&table, &squad, &market) {
+        Some(pool) => {
+            println!(
+                "pool: {} · mejor carta ~{}p",
+                pool.relics.join(", "),
+                relic_plan::plat(pool.best_pick)
+            );
+            for line in pool.lines.iter().take(5) {
+                println!(
+                    "  {:<40} {:>5.1}% {:?}p {:?}d {:?}",
+                    line.name, line.chance, line.platinum, line.ducats, line.rarity
+                );
+            }
+        }
+        None => println!("pool: ninguna reliquia en la última misión del log"),
+    }
+    Ok(())
 }
 
 #[cfg(test)]

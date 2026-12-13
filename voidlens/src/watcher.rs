@@ -55,6 +55,8 @@ pub enum Message {
     Mission(crate::mission::Mission),
     /// A node was picked on the star chart, or the pick was cancelled.
     Selection(crate::mission::Selection),
+    /// The relics loaded into the mission so far, one per squad member who brought one.
+    SquadRelics(Vec<String>),
 }
 pub type Sender = async_channel::Sender<Message>;
 
@@ -168,6 +170,8 @@ struct Tail {
     /// Bytes after the last newline. The timer fallback needs whole lines even when a read ends
     /// in the middle of one, which is what the per-chunk byte search used to miss.
     carry: Vec<u8>,
+    /// Relics loaded since the last mission load.
+    squad: Vec<String>,
 }
 
 impl Tail {
@@ -193,7 +197,14 @@ impl Tail {
         let lines = self.carry.drain(..complete).collect::<Vec<_>>();
         for line in String::from_utf8_lossy(&lines).lines() {
             if let Some(mission) = crate::mission::parse_load(line) {
+                self.squad.clear();
                 let _ = tx.send_blocking(Message::Mission(mission));
+            }
+            if let Some(path) = crate::relic_plan::loaded_projection(line)
+                && !self.squad.iter().any(|known| known == path)
+            {
+                self.squad.push(path.to_owned());
+                let _ = tx.send_blocking(Message::SquadRelics(self.squad.clone()));
             }
             if let Some(selection) = crate::mission::parse_selection(line) {
                 let _ = tx.send_blocking(Message::Selection(selection));

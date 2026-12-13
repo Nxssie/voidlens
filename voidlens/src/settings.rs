@@ -95,6 +95,13 @@ pub struct Settings {
     /// Look for a newer Vigía release once per launch. Downloads only when asked.
     #[serde(default = "checks_updates")]
     pub check_updates: bool,
+    /// As a fissure loads, show the squad's relic rewards over the game for a few seconds.
+    #[serde(default = "shows_squad_pool")]
+    pub squad_pool: bool,
+}
+
+fn shows_squad_pool() -> bool {
+    true
 }
 
 fn checks_updates() -> bool {
@@ -109,6 +116,7 @@ impl Default for Settings {
             price_floor: 0,
             ee_log: None,
             check_updates: checks_updates(),
+            squad_pool: shows_squad_pool(),
         }
     }
 }
@@ -147,6 +155,7 @@ mod tests {
             price_floor: 7,
             ee_log: Some("/games/Warframe/EE.log".into()),
             check_updates: false,
+            squad_pool: false,
         };
         settings.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()), settings);

@@ -76,6 +76,14 @@ llevas al cargar cada misión, y puedes fijar una a mano. Al cargar una misión,
 el juego que deja pasar los clics te dice cuál toca si no la llevas. Vigía nunca cambia tu
 configuración. Los nombres y facciones de los nodos salen de la tabla `solNodes.json` de WFCD.
 
+**Reliquias** valora cada reliquia del inventario: lo que paga de media en platino y en ducados,
+su mejor recompensa, lo que ganaría de media refinada a radiante y lo que vale venderla. Las
+probabilidades salen de la tabla de reliquias de WFCD y los precios de la misma tabla diaria que
+el inventario. Al cargar una fisura, el **pool de la squad** (se apaga en Ajustes) enseña unos
+segundos sobre el juego las cinco mejores recompensas de las reliquias que ha cargado la squad,
+con la probabilidad de que salga cada una y lo que vale de media la mejor carta. `vigia --relics`
+imprime lo mismo en la terminal.
+
 Solo corre una copia por carpeta de datos: abrir Vigía otra vez trae al frente la ventana que
 ya estaba abierta.
 

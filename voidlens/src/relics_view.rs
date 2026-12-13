@@ -1,0 +1,507 @@
+//! The RELIQUIAS tab: every relic stack in the synced inventory, with what it pays out on average
+//! in platinum and ducats, its best reward, whether radiant is worth the traces and what the relic
+//! itself sells for. A row opens onto its six rewards.
+
+use crate::{
+    backend::Shared,
+    catalog,
+    collection::{prose, thousands},
+    relic_plan::{self, Era, Market, PlanRow, PlanSort, Rarity, Table},
+    theme::*,
+};
+use gpui::{prelude::*, *};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use warframe_domain::Category;
+
+const PAGE: usize = 30;
+
+pub struct RelicsView {
+    dir: PathBuf,
+    backend: Shared,
+    table: Option<Arc<Table>>,
+    rows: Vec<PlanRow>,
+    owned: HashMap<String, u32>,
+    sort: PlanSort,
+    era: Option<Era>,
+    vaulted_only: bool,
+    page: usize,
+    open: Option<String>,
+    loading: bool,
+    loaded: bool,
+}
+
+struct Loaded {
+    table: Option<Arc<Table>>,
+    rows: Vec<PlanRow>,
+    owned: HashMap<String, u32>,
+}
+
+/// The planner's facts, read off the window's thread: the relic table (once), the collection and
+/// the prices the inventory values from.
+fn load(dir: PathBuf, backend: Shared, table: Option<Arc<Table>>) -> Loaded {
+    let table = table.or_else(|| Table::load(&dir).map(Arc::new));
+    let market = Market {
+        prices: backend.lock().core.collection_prices(),
+        ducats: catalog::cached_ducats(&dir),
+    };
+    let items = backend
+        .view()
+        .map(|view| view.collection().items().to_vec())
+        .unwrap_or_default();
+    let holdings = items
+        .iter()
+        .filter(|item| item.category() == Category::Relic)
+        .map(|item| (item.id().to_owned(), item.quantity()))
+        .collect::<Vec<_>>();
+    let owned = items
+        .iter()
+        .filter(|item| item.category() != Category::Relic && item.quantity() > 0)
+        .map(|item| (item.name().to_owned(), item.quantity()))
+        .collect();
+    let rows = table
+        .as_deref()
+        .map(|table| relic_plan::plan(table, &holdings, &market))
+        .unwrap_or_default();
+    Loaded { table, rows, owned }
+}
+
+impl RelicsView {
+    pub fn new(dir: PathBuf, backend: Shared, cx: &mut Context<Self>) -> Self {
+        let mut view = Self {
+            dir,
+            backend,
+            table: None,
+            rows: Vec::new(),
+            owned: HashMap::new(),
+            sort: PlanSort::default(),
+            era: None,
+            vaulted_only: false,
+            page: 0,
+            open: None,
+            loading: false,
+            loaded: false,
+        };
+        view.refresh(cx);
+        view
+    }
+
+    /// Relic stacks held, for the tab's count.
+    pub fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        let (dir, backend, table) = (self.dir.clone(), self.backend.clone(), self.table.clone());
+        let read = cx.background_spawn(async move { load(dir, backend, table) });
+        cx.spawn(async move |this, cx| {
+            let loaded = read.await;
+            let _ = this.update(cx, |v, cx| {
+                v.loading = false;
+                v.loaded = true;
+                v.table = loaded.table;
+                v.rows = loaded.rows;
+                v.owned = loaded.owned;
+                relic_plan::sort(&mut v.rows, v.sort);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn owned(&self, reward: &str) -> u32 {
+        self.owned
+            .get(reward)
+            .or_else(|| self.owned.get(reward.strip_suffix(" Blueprint")?))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn visible(&self) -> Vec<&PlanRow> {
+        self.rows
+            .iter()
+            .filter(|row| self.era.is_none_or(|era| row.era == era))
+            .filter(|row| !self.vaulted_only || row.vaulted)
+            .collect()
+    }
+
+    fn set_sort(&mut self, sort: PlanSort, cx: &mut Context<Self>) {
+        self.sort = sort;
+        self.page = 0;
+        relic_plan::sort(&mut self.rows, sort);
+        cx.notify()
+    }
+
+    fn set_era(&mut self, era: Option<Era>, cx: &mut Context<Self>) {
+        self.era = era;
+        self.page = 0;
+        cx.notify()
+    }
+}
+
+fn chip(id: impl Into<ElementId>, label: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .cursor_pointer()
+        .px(px(12.))
+        .py(px(7.))
+        .bg(rgb(if on { PLATINUM } else { RAISED }))
+        .border_1()
+        .border_color(rgb(if on { PLATINUM } else { RULE_CONTROL }))
+        .child(register(
+            label,
+            9.,
+            if on { TOUCHSTONE } else { PLATINUM_DIM },
+        ))
+}
+
+fn rarity_color(rarity: Rarity) -> u32 {
+    match rarity {
+        Rarity::Common => 0xb07a4a,
+        Rarity::Uncommon => 0xb8bec8,
+        Rarity::Rare => GOLD,
+    }
+}
+
+fn figure(value: Option<u32>, suffix: &str) -> String {
+    value.map_or_else(|| "—".into(), |value| format!("{value}{suffix}"))
+}
+
+fn cell(width: f32, content: Div) -> Div {
+    div().w(px(width)).flex_none().child(content)
+}
+
+fn heading_row() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .px(px(14.))
+        .py(px(8.))
+        .bg(rgb(PLATE))
+        .child(
+            div()
+                .flex_1()
+                .child(register("RELIQUIA", 8., PLATINUM_DEEP)),
+        )
+        .child(cell(54., register("CANT.", 8., PLATINUM_DEEP)))
+        .child(cell(78., register("MEDIA P", 8., PLATINUM_DEEP)))
+        .child(cell(70., register("MEDIA D", 8., PLATINUM_DEEP)))
+        .child(cell(250., register("MEJOR RECOMPENSA", 8., PLATINUM_DEEP)))
+        .child(cell(86., register("RADIANTE", 8., PLATINUM_DEEP)))
+        .child(cell(62., register("VENTA", 8., PLATINUM_DEEP)))
+}
+
+impl RelicsView {
+    fn row(&self, row: &PlanRow, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.open.as_deref() == Some(row.path.as_str());
+        let path = row.path.clone();
+        let best = row.rewards.first();
+        let radiant = row.radiant.map(|radiant| radiant - row.platinum);
+        let line = div()
+            .id(SharedString::from(format!("relic-{}", row.path)))
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .px(px(14.))
+            .py(px(9.))
+            .cursor_pointer()
+            .bg(rgb(if open { RAISED } else { TOUCHSTONE }))
+            .hover(|style| style.bg(rgb(RAISED)))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.open = if v.open.as_deref() == Some(path.as_str()) {
+                    None
+                } else {
+                    Some(path.clone())
+                };
+                cx.notify()
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(mark(row.name.clone(), 15., PLATINUM))
+                    .child(register(row.refinement.name(), 8., PLATINUM_DEEP))
+                    .when(row.vaulted, |name| {
+                        name.child(hallmark("BÓVEDA", TOUCHSTONE, rgb(GOLD_DIM)))
+                    }),
+            )
+            .child(cell(
+                54.,
+                register(format!("×{}", row.count), 10., PLATINUM_DIM),
+            ))
+            .child(cell(
+                78.,
+                register(format!("{}p", relic_plan::plat(row.platinum)), 11., GOLD),
+            ))
+            .child(cell(
+                70.,
+                register(format!("{:.0}d", row.ducats), 10., PLATINUM_DIM),
+            ))
+            .child(cell(
+                250.,
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .overflow_hidden()
+                    .child(register(
+                        best.map_or_else(String::new, |best| best.reward.name.clone()),
+                        9.,
+                        PLATINUM_DIM,
+                    ))
+                    .child(register(
+                        figure(best.and_then(|best| best.platinum), "p"),
+                        9.,
+                        PLATINUM,
+                    )),
+            ))
+            .child(cell(
+                86.,
+                register(
+                    radiant.map_or_else(
+                        || "—".into(),
+                        |gain| format!("+{}p", relic_plan::plat(gain.max(0.))),
+                    ),
+                    9.,
+                    if radiant.is_some_and(|gain| gain >= 5.) {
+                        GOLD
+                    } else {
+                        PLATINUM_DEEP
+                    },
+                ),
+            ))
+            .child(cell(
+                62.,
+                register(figure(row.price, "p"), 9., PLATINUM_DIM),
+            ));
+        let mut block = div().flex().flex_col().child(line);
+        if open {
+            let mut detail = div()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .pl(px(28.))
+                .pr(px(14.))
+                .py(px(8.))
+                .bg(rgb(WELL));
+            for valued in &row.rewards {
+                let owned = self.owned(&valued.reward.name);
+                detail = detail.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(14.))
+                        .py(px(4.))
+                        .child(
+                            div()
+                                .size(px(8.))
+                                .flex_none()
+                                .bg(rgb(rarity_color(valued.reward.rarity))),
+                        )
+                        .child(cell(
+                            90.,
+                            register(valued.reward.rarity.name(), 8., PLATINUM_DEEP),
+                        ))
+                        .child(div().flex_1().min_w(px(0.)).child(mark(
+                            valued.reward.name.clone(),
+                            13.,
+                            PLATINUM,
+                        )))
+                        .child(cell(
+                            70.,
+                            register(format!("{:.2}%", valued.reward.chance), 9., PLATINUM_DIM),
+                        ))
+                        .child(cell(60., register(figure(valued.platinum, "p"), 10., GOLD)))
+                        .child(cell(
+                            60.,
+                            register(figure(valued.ducats, "d"), 9., PLATINUM_DIM),
+                        ))
+                        .child(cell(
+                            90.,
+                            register(
+                                if owned > 0 {
+                                    format!("TIENES {owned}")
+                                } else {
+                                    "NO LA TIENES".into()
+                                },
+                                8.,
+                                if owned > 0 { PLATINUM_DEEP } else { GOLD_DIM },
+                            ),
+                        )),
+                );
+            }
+            block = block.child(detail);
+        }
+        block.into_any_element()
+    }
+}
+
+impl Render for RelicsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut sheet = div().flex().flex_col().gap(px(18.)).child(
+            div()
+                .flex()
+                .items_end()
+                .justify_between()
+                .gap(px(32.))
+                .child(mark("RELIQUIAS", 44., PLATINUM))
+                .child(div().max_w(px(420.)).child(prose(
+                    "Lo que paga de media cada reliquia que tienes, en platino y en ducados, con su mejor recompensa. RADIANTE es lo que gana de media si la refinas. Pulsa una para ver sus seis recompensas.",
+                ))),
+        );
+        if self.rows.is_empty() {
+            let note = if !self.loaded || self.loading {
+                "Leyendo tus reliquias…"
+            } else if self.table.is_none() {
+                "Aún no está la tabla de reliquias. Se descarga con el catálogo; vuelve en un momento."
+            } else {
+                "No hay reliquias en el inventario. Se leen al sincronizar con el acceso Completo y Warframe abierto."
+            };
+            return sheet.child(div().py(px(28.)).child(prose(note)));
+        }
+        let held = self.rows.iter().map(|row| row.count as u64).sum::<u64>();
+        let platinum = self
+            .rows
+            .iter()
+            .map(|row| row.platinum * row.count as f32)
+            .sum::<f32>();
+        let ducats = self
+            .rows
+            .iter()
+            .map(|row| row.ducats * row.count as f32)
+            .sum::<f32>();
+        sheet = sheet.child(
+            div()
+                .flex()
+                .gap(px(28.))
+                .child(register(
+                    format!("{} RELIQUIAS · {} TIPOS", thousands(held), self.rows.len()),
+                    10.,
+                    PLATINUM_DIM,
+                ))
+                .child(register(
+                    format!("ABRIRLAS TODAS · ~{}p", thousands(platinum.round() as u64)),
+                    10.,
+                    GOLD,
+                ))
+                .child(register(
+                    format!("~{} DUCADOS", thousands(ducats.round() as u64)),
+                    10.,
+                    PLATINUM_DIM,
+                )),
+        );
+        let mut eras = div().flex().gap(px(6.)).child(
+            chip("era-all", "TODAS", self.era.is_none())
+                .on_click(cx.listener(|v, _, _, cx| v.set_era(None, cx))),
+        );
+        for era in Era::ALL {
+            let label = match era {
+                Era::Lith => "LITH",
+                Era::Meso => "MESO",
+                Era::Neo => "NEO",
+                Era::Axi => "AXI",
+                Era::Requiem => "RÉQUIEM",
+            };
+            eras = eras.child(
+                chip(
+                    SharedString::from(format!("era-{label}")),
+                    label,
+                    self.era == Some(era),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| v.set_era(Some(era), cx))),
+            );
+        }
+        eras = eras.child(div().w(px(10.))).child(
+            chip("vaulted", "SOLO BÓVEDA", self.vaulted_only).on_click(cx.listener(
+                |v, _, _, cx| {
+                    v.vaulted_only = !v.vaulted_only;
+                    v.page = 0;
+                    cx.notify()
+                },
+            )),
+        );
+        let mut sorts = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(register("ORDEN", 8., PLATINUM_DEEP).mr(px(4.)));
+        for sort in PlanSort::ALL {
+            sorts = sorts.child(
+                chip(
+                    SharedString::from(format!("sort-{}", sort.label())),
+                    sort.label(),
+                    self.sort == sort,
+                )
+                .on_click(cx.listener(move |v, _, _, cx| v.set_sort(sort, cx))),
+            );
+        }
+        sheet = sheet.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_between()
+                .gap(px(12.))
+                .child(eras)
+                .child(sorts),
+        );
+        let visible = self.visible();
+        let pages = visible.len().div_ceil(PAGE).max(1);
+        let page = self.page.min(pages - 1);
+        let mut table = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .p(px(1.))
+            .bg(rgb(RULE))
+            .child(heading_row());
+        let shown = visible
+            .iter()
+            .skip(page * PAGE)
+            .take(PAGE)
+            .map(|row| (*row).clone())
+            .collect::<Vec<_>>();
+        let count = visible.len();
+        for row in &shown {
+            table = table.child(self.row(row, cx));
+        }
+        sheet = sheet.child(table);
+        if pages > 1 {
+            sheet = sheet.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(10.))
+                    .child(register(
+                        format!(
+                            "{}–{} DE {count}",
+                            page * PAGE + 1,
+                            (page * PAGE + PAGE).min(count)
+                        ),
+                        9.,
+                        PLATINUM_DEEP,
+                    ))
+                    .child(
+                        stamp("relics-prev", "‹").on_click(cx.listener(move |v, _, _, cx| {
+                            v.page = page.saturating_sub(1);
+                            cx.notify()
+                        })),
+                    )
+                    .child(
+                        stamp("relics-next", "›").on_click(cx.listener(move |v, _, _, cx| {
+                            v.page = (page + 1).min(pages - 1);
+                            cx.notify()
+                        })),
+                    ),
+            );
+        }
+        sheet
+    }
+}
