@@ -1,15 +1,18 @@
 use crate::{
+    about_view::AboutView,
     backend::{self, Shared, SyncOutcome},
     chart,
+    diagnostics_view::{DiagnosticsView, Signals},
     inventory_view::{InventoryView, OpenAccess},
     kiosk_window,
     market_view::MarketView,
     overlay_window::{self, Overlay},
     reward_set,
     settings::{ALWAYS_OFF, Access},
+    settings_view::{SettingsEvent, SettingsView},
     store,
     theme::{self, *},
-    thumbs,
+    thumbs, updater,
     watcher::{self, Message},
 };
 use gpui::{prelude::*, *};
@@ -68,6 +71,13 @@ enum Tab {
     Inventory,
     Market,
 }
+/// The support pages that replace the register under the masthead.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Screen {
+    Diagnostics,
+    Settings,
+    About,
+}
 pub struct Collection {
     dir: PathBuf,
     parts: Vec<Part>,
@@ -104,6 +114,12 @@ pub struct Collection {
     inventory: Entity<InventoryView>,
     /// The MERCADO tab, its own entity so the market's state stays out of this one.
     market: Entity<MarketView>,
+    /// A support page in place of the register, if one is open.
+    screen: Option<Screen>,
+    diagnostics: Entity<DiagnosticsView>,
+    preferences: Entity<SettingsView>,
+    about: Entity<AboutView>,
+    updater: Entity<updater::Updater>,
 }
 
 enum BackendEvent {
@@ -182,6 +198,20 @@ impl Collection {
         let database = dir.join("tennoscope.sqlite3");
         let market = cx.new(|cx| MarketView::new(backend.clone(), database, pacer.clone(), cx));
         cx.observe(&market, |_, _, cx| cx.notify()).detach();
+        let auto_check = backend.lock().settings.check_updates;
+        let updater = updater::start(auto_check, cx);
+        cx.observe(&updater, |_, _, cx| cx.notify()).detach();
+        let diagnostics = cx.new(|cx| DiagnosticsView::new(dir.clone(), backend.clone(), cx));
+        let preferences =
+            cx.new(|cx| SettingsView::new(dir.clone(), backend.clone(), updater.clone(), cx));
+        cx.subscribe(&preferences, |v: &mut Self, _, event, cx| {
+            if let SettingsEvent::OpenAccess = event {
+                v.proposed = Some(v.access().unwrap_or(Access::Full));
+            }
+            cx.notify()
+        })
+        .detach();
+        let about = cx.new(|_| AboutView);
         let mut view = Self {
             dir,
             parts: vec![],
@@ -214,6 +244,11 @@ impl Collection {
             marks: HashMap::new(),
             inventory,
             market,
+            screen: None,
+            diagnostics,
+            preferences,
+            about,
+            updater,
         };
         window.focus(&view.focus);
         view.reload(cx);
@@ -818,6 +853,8 @@ impl Collection {
             || text.contains("Se cerró")
         {
             (OXBLOOD, "INCIDENCIA")
+        } else if text.starts_with("Lector apagado") {
+            (PLATINUM_DEEP, "LECTOR APAGADO")
         } else if text.starts_with("Escuchando") {
             (PLATINUM, "LECTOR LISTO")
         } else if text.starts_with("Esperando") || text.contains("espera") {
@@ -837,7 +874,7 @@ impl Collection {
             ("market", "MERCADO", Tab::Market),
         ]
         .map(|(id, label, tab)| {
-            let active = self.tab == tab;
+            let active = self.screen.is_none() && self.tab == tab;
             let count = match tab {
                 Tab::Inventory => self.inventory.read(cx).total(),
                 Tab::Market => self.market.read(cx).badge(),
@@ -867,6 +904,7 @@ impl Collection {
                         )),
                 )
                 .on_click(cx.listener(move |v, _, window, cx| {
+                    v.screen = None;
                     let entering = v.tab != tab;
                     v.tab = tab;
                     v.page = 0;
@@ -1006,7 +1044,71 @@ impl Collection {
                             ),
                     ),
             )
-            .child(div().flex().px(px(32.)).gap(px(4.)).children(tabs))
+            .child(
+                div()
+                    .flex()
+                    .px(px(32.))
+                    .gap(px(4.))
+                    .children(tabs)
+                    .child(div().flex_1())
+                    .children(self.support_tabs(cx)),
+            )
+    }
+
+    /// DIAGNÓSTICO, AJUSTES and ACERCA DE, struck like the register's own tabs. A pending update
+    /// marks AJUSTES in gold.
+    fn support_tabs(&self, cx: &mut Context<Self>) -> [Stateful<Div>; 3] {
+        let update = self.updater.read(cx).pending().is_some();
+        [
+            ("diagnostics", "DIAGNÓSTICO", Screen::Diagnostics),
+            ("settings", "AJUSTES", Screen::Settings),
+            ("about", "ACERCA DE", Screen::About),
+        ]
+        .map(|(id, label, screen)| {
+            let active = self.screen == Some(screen);
+            div()
+                .id(id)
+                .relative()
+                .cursor_pointer()
+                .px(px(18.))
+                .pt(px(11.))
+                .pb(px(17.))
+                .when(active, |tab| tab.child(cartouche(rgb(RAISED))))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(register(
+                            label,
+                            9.,
+                            if active { PLATINUM } else { PLATINUM_DEEP },
+                        ))
+                        .when(update && screen == Screen::Settings, |tab| {
+                            tab.child(div().size(px(6.)).bg(rgb(GOLD)))
+                        }),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.screen = Some(screen);
+                    cx.notify()
+                }))
+        })
+    }
+
+    /// What the diagnostics page needs from this window.
+    fn signals(&self) -> Signals {
+        Signals {
+            monitor: self.monitor.clone(),
+            idle: self.idle.into(),
+            overlay: self.overlay.is_some(),
+            prices: self.prices.clone(),
+            sync_line: self.sync_line.clone(),
+            syncing: self.syncing.load(Ordering::SeqCst),
+            histories: self.parts.iter().filter(|p| p.advice.is_some()).count(),
+            history_failures: self.parts.iter().filter(|p| p.failed).count(),
+            parts: self.parts.iter().filter(|p| p.quantity > 0).count(),
+            copies: self.parts.iter().map(|p| u64::from(p.quantity)).sum(),
+        }
     }
 
     /// TennoScope's access selector: three levels on one rail, what the chosen one adds, and what
@@ -1162,6 +1264,10 @@ impl Collection {
     }
 
     fn band(&self) -> Div {
+        let (floor, hide_ducats) = {
+            let settings = &self.backend.lock().settings;
+            (settings.floor(), settings.hide_ducats)
+        };
         let owned = self.parts.iter().filter(|p| p.quantity > 0).count();
         let copies: u64 = self.parts.iter().map(|p| u64::from(p.quantity)).sum();
         let spare_parts = self.parts.iter().filter(|p| p.spare() > 0).count();
@@ -1169,8 +1275,14 @@ impl Collection {
         let worth: u64 = self
             .parts
             .iter()
+            .filter(|p| p.price.unwrap_or_default() >= floor)
             .map(|p| u64::from(p.spare()) * u64::from(p.price.unwrap_or_default()))
             .sum();
+        let under_floor = self
+            .parts
+            .iter()
+            .filter(|p| p.spare() > 0 && p.price.is_some_and(|price| price < floor))
+            .count();
         let ducats: u64 = self
             .parts
             .iter()
@@ -1207,21 +1319,25 @@ impl Collection {
                 PLATINUM,
                 Some((PLATINUM_MARK.clone(), 23.)),
                 "VALOR DE LOS DUPLICADOS",
-                if missing == 0 {
+                if under_floor > 0 {
+                    format!("Sin {under_floor} piezas bajo el suelo de {floor} pl")
+                } else if missing == 0 {
                     "A precio de referencia del mercado".to_owned()
                 } else {
                     format!("{missing} duplicados sin precio")
                 },
                 false,
             ))
-            .child(band_cell(
-                thousands(ducats),
-                GOLD,
-                Some((DUCAT_MARK.clone(), 18.)),
-                "DUCADOS EN JUEGO",
-                "Los duplicados al precio de Baro Ki'Teer".to_owned(),
-                false,
-            ))
+            .when(!hide_ducats, |band| {
+                band.child(band_cell(
+                    thousands(ducats),
+                    GOLD,
+                    Some((DUCAT_MARK.clone(), 18.)),
+                    "DUCADOS EN JUEGO",
+                    "Los duplicados al precio de Baro Ki'Teer".to_owned(),
+                    false,
+                ))
+            })
     }
 
     fn entry(&self, index: usize, pos: usize, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1522,6 +1638,17 @@ impl Render for Collection {
                 .child(prose("Selecciona una pieza para ver su historial."))
         };
 
+        let support: Option<AnyView> = self.screen.map(|screen| match screen {
+            Screen::Diagnostics => {
+                let signals = self.signals();
+                self.diagnostics
+                    .update(cx, |page, _| page.set_signals(signals));
+                self.diagnostics.clone().into()
+            }
+            Screen::Settings => self.preferences.clone().into(),
+            Screen::About => self.about.clone().into(),
+        });
+
         div()
             .id("main")
             .track_focus(&self.focus)
@@ -1540,16 +1667,19 @@ impl Render for Collection {
                     .size_full()
                     .overflow_y_scroll()
                     .child(self.office(cx))
-                    .when(self.tab == Tab::Inventory, |sheet| {
-                        sheet.child(
-                            div()
-                                .px(px(32.))
-                                .pt(px(22.))
-                                .pb(px(32.))
-                                .child(self.inventory.clone()),
-                        )
-                    })
-                    .when(self.tab == Tab::Market, |sheet| {
+                    .when(
+                        self.screen.is_none() && self.tab == Tab::Inventory,
+                        |sheet| {
+                            sheet.child(
+                                div()
+                                    .px(px(32.))
+                                    .pt(px(22.))
+                                    .pb(px(32.))
+                                    .child(self.inventory.clone()),
+                            )
+                        },
+                    )
+                    .when(self.screen.is_none() && self.tab == Tab::Market, |sheet| {
                         sheet.child(
                             div()
                                 .px(px(32.))
@@ -1558,44 +1688,49 @@ impl Render for Collection {
                                 .child(self.market.clone()),
                         )
                     })
-                    .child(
-                        div()
-                            .when(matches!(self.tab, Tab::Inventory | Tab::Market), |body| {
-                                body.hidden()
-                            })
-                            .flex()
-                            .flex_col()
-                            .gap(px(18.))
-                            .px(px(32.))
-                            .pt(px(22.))
-                            .pb(px(32.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_end()
-                                    .justify_between()
-                                    .gap(px(32.))
-                                    .child(mark(title, 44., PLATINUM))
-                                    .child(div().max_w(px(330.)).child(prose(aside))),
-                            )
-                            .child(self.band())
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(12.))
-                                    .child(search)
-                                    .child(register_line),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_start()
-                                    .gap(px(24.))
-                                    .child(list)
-                                    .child(detail),
-                            ),
-                    ),
+                    .when(self.screen.is_none(), |sheet| {
+                        sheet.child(
+                            div()
+                                .when(matches!(self.tab, Tab::Inventory | Tab::Market), |body| {
+                                    body.hidden()
+                                })
+                                .flex()
+                                .flex_col()
+                                .gap(px(18.))
+                                .px(px(32.))
+                                .pt(px(22.))
+                                .pb(px(32.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_end()
+                                        .justify_between()
+                                        .gap(px(32.))
+                                        .child(mark(title, 44., PLATINUM))
+                                        .child(div().max_w(px(330.)).child(prose(aside))),
+                                )
+                                .child(self.band())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(12.))
+                                        .child(search)
+                                        .child(register_line),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(24.))
+                                        .child(list)
+                                        .child(detail),
+                                ),
+                        )
+                    })
+                    .when_some(support, |sheet, page| {
+                        sheet.child(div().px(px(32.)).pt(px(22.)).pb(px(32.)).child(page))
+                    }),
             )
             .when_some(self.proposed, |root, proposed| {
                 root.child(self.access_panel(proposed, cx))

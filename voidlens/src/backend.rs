@@ -44,6 +44,7 @@ impl Shared {
         let mut core = AppCore::open(&dir.join("tennoscope.sqlite3"))
             .context("No se pudo abrir la base de datos de la colección")?;
         let settings = Settings::load(dir);
+        crate::ee_log::configure(settings.ee_log.as_deref());
         core.set_reads_inventory(settings.access == Some(Access::Full));
         let live = MarketPriceCache::new();
         core.set_live_prices(live.clone());

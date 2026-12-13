@@ -1,3 +1,4 @@
+mod about_view;
 mod backend;
 mod catalog;
 mod chart;
@@ -5,6 +6,8 @@ use gpui::{
     App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 mod collection;
+mod diagnostics_view;
+mod ee_log;
 mod inventory;
 mod inventory_view;
 mod kiosk;
@@ -12,13 +15,17 @@ mod kiosk_window;
 mod market;
 mod market_view;
 mod overlay_window;
+mod pages;
+mod report;
 mod reward_capture;
 mod reward_set;
 mod settings;
+mod settings_view;
 mod store;
 mod text_field;
 mod theme;
 mod thumbs;
+mod updater;
 mod watcher;
 
 // Share the same matcher, translations and log grammar as the legacy UI.

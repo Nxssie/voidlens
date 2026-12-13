@@ -82,21 +82,7 @@ fn status(tx: &Sender, text: impl Into<String>) {
 }
 
 fn log_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("VIGIA_EE_LOG") {
-        return path.into();
-    }
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let suffix =
-        "steamapps/compatdata/230410/pfx/drive_c/users/steamuser/AppData/Local/Warframe/EE.log";
-    [
-        ".local/share/Steam",
-        ".steam/steam",
-        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
-    ]
-    .iter()
-    .map(|base| home.join(base).join(suffix))
-    .find(|path| path.is_file())
-    .unwrap_or_else(|| home.join(".local/share/Steam").join(suffix))
+    crate::ee_log::resolved().0
 }
 
 struct Job {

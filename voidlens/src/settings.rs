@@ -1,7 +1,10 @@
 //! The player's choices, kept in `settings.json` beside the collection.
 
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 /// How far Vigía may reach into the running game, as TennoScope's three access levels.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -71,13 +74,43 @@ impl Access {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+/// Where the price floor stops, as TennoScope's slider: above roughly this point every floor lands
+/// within a few percent of the last on a real account.
+pub const MAX_PRICE_FLOOR: u32 = 20;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Settings {
     /// `None` until the player confirms a level; nothing observes the game before that.
     pub access: Option<Access>,
     /// Hide ducat figures when only platinum matters.
     pub hide_ducats: bool,
+    /// Parts quoted below this many platinum are left out of the sellable value. 0 is no floor.
+    #[serde(default)]
+    pub price_floor: u32,
+    /// `EE.log` chosen by hand, for a Warframe outside the usual Steam prefixes. `VIGIA_EE_LOG`
+    /// still wins for one launch; `None` detects it.
+    #[serde(default)]
+    pub ee_log: Option<PathBuf>,
+    /// Look for a newer Vigía release once per launch. Downloads only when asked.
+    #[serde(default = "checks_updates")]
+    pub check_updates: bool,
+}
+
+fn checks_updates() -> bool {
+    true
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            access: None,
+            hide_ducats: false,
+            price_floor: 0,
+            ee_log: None,
+            check_updates: checks_updates(),
+        }
+    }
 }
 
 impl Settings {
@@ -86,6 +119,11 @@ impl Settings {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
+    }
+
+    /// The floor as it applies: whatever a hand-edited file says, clamped to the slider's range.
+    pub fn floor(&self) -> u32 {
+        self.price_floor.min(MAX_PRICE_FLOOR)
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -106,10 +144,44 @@ mod tests {
         let settings = Settings {
             access: Some(Access::Full),
             hide_ducats: true,
+            price_floor: 7,
+            ee_log: Some("/games/Warframe/EE.log".into()),
+            check_updates: false,
         };
         settings.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()), settings);
         assert!(Access::Overlay.watches_game());
         assert!(!Access::Companion.watches_game());
+    }
+
+    #[test]
+    fn a_file_from_before_the_support_screens_keeps_its_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            br#"{"access":"overlay","hide_ducats":true}"#,
+        )
+        .unwrap();
+        let settings = Settings::load(dir.path());
+        assert_eq!(settings.access, Some(Access::Overlay));
+        assert!(settings.hide_ducats);
+        assert_eq!(settings.price_floor, 0);
+        assert_eq!(settings.ee_log, None);
+        assert!(settings.check_updates, "update checks default to on");
+    }
+
+    #[test]
+    fn unknown_keys_and_wild_floors_do_not_break_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            br#"{"access":"full","price_floor":500,"future_key":[1,2]}"#,
+        )
+        .unwrap();
+        let settings = Settings::load(dir.path());
+        assert_eq!(settings.access, Some(Access::Full));
+        assert_eq!(settings.floor(), MAX_PRICE_FLOOR);
+        fs::write(dir.path().join("settings.json"), b"{not json").unwrap();
+        assert_eq!(Settings::load(dir.path()), Settings::default());
     }
 }

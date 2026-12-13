@@ -1,0 +1,413 @@
+//! AJUSTES: the access level (through the collection's own access panel), ducats, the price floor
+//! of the sellable value, where `EE.log` is, and updates.
+
+use crate::{
+    backend::Shared,
+    ee_log,
+    pages::{self, note, prose, section, setting, switch},
+    settings::{MAX_PRICE_FLOOR, Settings},
+    theme::*,
+    updater::{self, Phase, UpdateChanged, Updater},
+};
+use gpui::{prelude::*, *};
+use std::path::PathBuf;
+
+pub enum SettingsEvent {
+    /// The player asked to change the access level: the collection opens its panel.
+    OpenAccess,
+    /// A choice the collection draws with changed.
+    Changed,
+}
+
+pub struct SettingsView {
+    dir: PathBuf,
+    backend: Shared,
+    updater: Entity<Updater>,
+    /// The `EE.log` path being typed, saved only when confirmed.
+    draft: String,
+    field: FocusHandle,
+    saved_note: Option<(String, u32)>,
+}
+
+impl EventEmitter<SettingsEvent> for SettingsView {}
+
+impl SettingsView {
+    pub fn new(
+        dir: PathBuf,
+        backend: Shared,
+        updater: Entity<Updater>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.subscribe(&updater, |_, _, _: &UpdateChanged, cx| cx.notify())
+            .detach();
+        let draft = backend
+            .lock()
+            .settings
+            .ee_log
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        Self {
+            dir,
+            backend,
+            updater,
+            draft,
+            field: cx.focus_handle(),
+            saved_note: None,
+        }
+    }
+
+    fn settings(&self) -> Settings {
+        self.backend.lock().settings.clone()
+    }
+
+    /// Change one choice, save the file and tell the collection.
+    fn update(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+        let result = {
+            let mut backend = self.backend.lock();
+            change(&mut backend.settings);
+            backend.settings.save(&self.dir)
+        };
+        if let Err(error) = result {
+            self.saved_note = Some((format!("No se pudo guardar el ajuste · {error}"), OXBLOOD));
+        }
+        cx.emit(SettingsEvent::Changed);
+        cx.notify();
+    }
+
+    fn save_path(&mut self, cx: &mut Context<Self>) {
+        let typed = self.draft.trim().to_owned();
+        let path = (!typed.is_empty()).then(|| PathBuf::from(&typed));
+        let exists = path.as_ref().is_some_and(|p| p.is_file());
+        self.update(cx, |s| s.ee_log = path.clone());
+        if self.saved_note.as_ref().is_none_or(|(_, c)| *c != OXBLOOD) {
+            self.saved_note = Some(match (&path, exists) {
+                (None, _) => (
+                    "Ruta borrada: se usará la detección automática al reiniciar Vigía.".into(),
+                    PLATINUM,
+                ),
+                (Some(_), true) => (
+                    "Ruta guardada. Se aplica al reiniciar Vigía.".into(),
+                    PLATINUM,
+                ),
+                (Some(_), false) => (
+                    "Ruta guardada, pero ese archivo no existe todavía. Se aplica al reiniciar Vigía."
+                        .into(),
+                    GOLD,
+                ),
+            });
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        cx.stop_propagation();
+        match key.key.as_str() {
+            "v" if key.modifiers.control => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.draft
+                        .push_str(text.lines().next().unwrap_or_default().trim());
+                }
+            }
+            "u" if key.modifiers.control => self.draft.clear(),
+            "backspace" => {
+                self.draft.pop();
+            }
+            "enter" => return self.save_path(cx),
+            "escape" => {
+                self.draft = self
+                    .settings()
+                    .ee_log
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            }
+            _ if key.modifiers.control || key.modifiers.alt || key.modifiers.platform => return,
+            _ => match &key.key_char {
+                Some(text) if self.draft.len() < 1024 => self.draft.push_str(text),
+                _ => return,
+            },
+        }
+        cx.notify();
+    }
+
+    fn path_field(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let focused = self.field.is_focused(window);
+        let placeholder = ee_log::detected().display().to_string();
+        div()
+            .id("ee-log-field")
+            .track_focus(&self.field)
+            .on_key_down(cx.listener(Self::key))
+            .on_click(cx.listener(|v, _, window, cx| {
+                window.focus(&v.field);
+                cx.notify()
+            }))
+            .flex_1()
+            .min_w_0()
+            .h(px(38.))
+            .flex()
+            .items_center()
+            .px(px(12.))
+            .bg(rgb(WELL))
+            .border_1()
+            .border_color(rgb(if focused { PLATINUM_DIM } else { RULE_CONTROL }))
+            .cursor_text()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_size(px(12.))
+                    .font_family(REGISTER)
+                    .whitespace_nowrap()
+                    .child(if self.draft.is_empty() {
+                        div()
+                            .text_color(rgb(PLATINUM_DEEP))
+                            .child(format!("Automática · {placeholder}"))
+                    } else {
+                        div().text_color(rgb(PLATINUM)).child(self.draft.clone())
+                    })
+                    .when(focused, |text| {
+                        text.child(div().flex_none().w(px(1.)).h(px(15.)).bg(rgb(PLATINUM)))
+                    }),
+            )
+    }
+
+    fn updates(&self, cx: &mut Context<Self>) -> Div {
+        let phase = self.updater.read(cx).phase.clone();
+        let (text, color) = match &phase {
+            Phase::Idle => ("Sin comprobar en esta sesión.".to_owned(), PLATINUM_DEEP),
+            Phase::Checking => (
+                "Consultando las versiones publicadas…".to_owned(),
+                PLATINUM_DIM,
+            ),
+            Phase::NoReleases => ("Sin versiones publicadas.".to_owned(), PLATINUM_DIM),
+            Phase::UpToDate(version) => (
+                format!("Vigía está al día. Última versión publicada: {version}."),
+                PLATINUM,
+            ),
+            Phase::Incomplete(version, _) => (
+                format!(
+                    "La versión {version} no trae {} con su suma SHA-256: no se puede instalar desde aquí.",
+                    updater::ASSET
+                ),
+                GOLD,
+            ),
+            Phase::Offered(offer) => (
+                format!(
+                    "Hay una versión nueva: {}{}. Se descarga solo si lo pides.",
+                    offer.version,
+                    if offer.size > 0 {
+                        format!(" · {:.1} MB", offer.size as f64 / 1_048_576.)
+                    } else {
+                        String::new()
+                    }
+                ),
+                GOLD,
+            ),
+            Phase::Installing(offer) => (
+                format!("Descargando y verificando {}…", offer.version),
+                GOLD,
+            ),
+            Phase::Installed(version) => (
+                format!("Vigía {version} instalado y verificado. Reinicia para usarlo."),
+                GOLD,
+            ),
+            Phase::Failed(error) => (format!("No se pudo actualizar · {error}"), OXBLOOD),
+        };
+        let page = match &phase {
+            Phase::Offered(offer) | Phase::Installing(offer) => Some(offer.page.clone()),
+            Phase::Incomplete(_, page) => Some(page.clone()),
+            _ => None,
+        }
+        .filter(|page| !page.is_empty());
+        let updater = self.updater.clone();
+        let mut actions = div().flex().items_center().gap(px(10.));
+        if !matches!(phase, Phase::Checking | Phase::Installing(_)) {
+            let updater = updater.clone();
+            actions = actions.child(
+                stamp("check-now", "COMPROBAR AHORA")
+                    .on_click(move |_, _, cx| updater.update(cx, |u, cx| u.check(cx))),
+            );
+        }
+        if let Phase::Offered(offer) = &phase {
+            let updater = updater.clone();
+            actions = actions.child(
+                stamp("install", format!("DESCARGAR E INSTALAR {}", offer.version))
+                    .on_click(move |_, _, cx| updater.update(cx, |u, cx| u.install(cx))),
+            );
+        }
+        if matches!(phase, Phase::Installed(_)) {
+            let updater = updater.clone();
+            actions = actions.child(
+                stamp("restart", "REINICIAR VIGÍA")
+                    .on_click(move |_, _, cx| updater.update(cx, |u, cx| u.restart(cx))),
+            );
+        }
+        let page = page.unwrap_or_else(|| updater::RELEASES_PAGE.to_owned());
+        actions = actions
+            .child(stamp("releases", "VER VERSIONES").on_click(move |_, _, cx| cx.open_url(&page)));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(16.))
+            .py(px(12.))
+            .bg(rgb(PLATE))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(register(
+                        format!("VERSIÓN {}", updater::CURRENT),
+                        9.,
+                        PLATINUM,
+                    ))
+                    .child(register(
+                        format!("· RELEASES {}*", updater::TAG_PREFIX),
+                        9.,
+                        PLATINUM_DEEP,
+                    )),
+            )
+            .child(note(text, color))
+            .child(actions)
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = self.settings();
+        let floor = settings.floor();
+        let (path, source) = ee_log::resolved();
+        let access = settings.access;
+        let stepper = div()
+            .flex()
+            .items_center()
+            .border_1()
+            .border_color(rgb(RULE_CONTROL))
+            .bg(rgb(WELL))
+            .child(
+                div()
+                    .id("floor-down")
+                    .cursor_pointer()
+                    .px(px(12.))
+                    .py(px(7.))
+                    .hover(|s| s.bg(rgb(RAISED)))
+                    .child(register("−", 11., PLATINUM))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.update(cx, |s| s.price_floor = floor.saturating_sub(1))
+                    })),
+            )
+            .child(div().w(px(92.)).flex().justify_center().child(register(
+                if floor == 0 {
+                    "SIN SUELO".to_owned()
+                } else {
+                    format!("{floor} PL")
+                },
+                9.,
+                if floor == 0 { PLATINUM_DEEP } else { PLATINUM },
+            )))
+            .child(
+                div()
+                    .id("floor-up")
+                    .cursor_pointer()
+                    .px(px(12.))
+                    .py(px(7.))
+                    .hover(|s| s.bg(rgb(RAISED)))
+                    .child(register("+", 11., PLATINUM))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.update(cx, |s| s.price_floor = (floor + 1).min(MAX_PRICE_FLOOR))
+                    })),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(22.))
+            .child(pages::head(
+                "AJUSTES",
+                "Se guardan en settings.json, junto a la colección, en esta máquina. Nada sale de ella.",
+            ))
+            .child(
+                section("I", "ACCESO A WARFRAME").child(setting(
+                    "NIVEL DE ACCESO",
+                    match access {
+                        Some(access) => format!("{} · {}", access.name(), access.boundary()),
+                        None => "Sin confirmar: Vigía no observa el juego hasta que elijas un nivel."
+                            .to_owned(),
+                    },
+                    stamp("change-access", "CAMBIAR ACCESO").on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenAccess)),
+                    ),
+                )),
+            )
+            .child(
+                section("II", "TASACIÓN")
+                    .child(setting(
+                        "OCULTAR DUCADOS",
+                        "Quita las cifras en ducados del registro cuando solo te importa el platino.",
+                        switch("hide-ducats", settings.hide_ducats).on_click(cx.listener(
+                            |v, _, _, cx| v.update(cx, |s| s.hide_ducats = !s.hide_ducats),
+                        )),
+                    ))
+                    .child(setting(
+                        "SUELO DE PRECIO",
+                        format!(
+                            "El valor de los duplicados deja fuera las piezas que se cotizan por debajo de este precio: lo que nadie compra suelto no es vendible. Hasta {MAX_PRICE_FLOOR} pl."
+                        ),
+                        stepper,
+                    )),
+            )
+            .child(
+                section("III", "REGISTRO DEL JUEGO")
+                    .child(prose(
+                        "Vigía busca EE.log en las rutas habituales de Steam. Si tu Warframe está en otra biblioteca o en otro lanzador, escribe aquí la ruta completa. La variable VIGIA_EE_LOG, si existe, tiene prioridad.",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(self.path_field(window, cx))
+                            .child(
+                                stamp("save-path", "GUARDAR RUTA")
+                                    .on_click(cx.listener(|v, _, _, cx| v.save_path(cx))),
+                            )
+                            .child(stamp("detect-path", "USAR DETECCIÓN").on_click(
+                                cx.listener(|v, _, _, cx| {
+                                    v.draft.clear();
+                                    v.save_path(cx)
+                                }),
+                            )),
+                    )
+                    .child(note(
+                        format!(
+                            "En uso ahora: {} ({}) · {}",
+                            path.display(),
+                            source.label(),
+                            if path.is_file() {
+                                "encontrado"
+                            } else {
+                                "no existe"
+                            }
+                        ),
+                        if path.is_file() { PLATINUM_DIM } else { GOLD },
+                    ))
+                    .when_some(self.saved_note.clone(), |section, (text, color)| {
+                        section.child(note(text, color))
+                    }),
+            )
+            .child(
+                section("IV", "ACTUALIZACIONES")
+                    .child(setting(
+                        "COMPROBAR AL ABRIR",
+                        "Consulta las versiones publicadas de Vigía en GitHub una vez por sesión. Nunca descarga sin preguntar.",
+                        switch("auto-update", settings.check_updates).on_click(cx.listener(
+                            |v, _, _, cx| v.update(cx, |s| s.check_updates = !s.check_updates),
+                        )),
+                    ))
+                    .child(self.updates(cx)),
+            )
+    }
+}
