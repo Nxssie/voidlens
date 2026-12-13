@@ -1,6 +1,6 @@
 use crate::{
     backend::{self, Shared, SyncOutcome},
-    chart,
+    chart, kiosk_window,
     overlay_window::{self, Overlay},
     reward_set,
     settings::{ALWAYS_OFF, Access},
@@ -79,6 +79,7 @@ pub struct Collection {
     refreshing: bool,
     demo: mpsc::Sender<()>,
     overlay: Option<(u64, WindowHandle<Overlay>)>,
+    kiosk: kiosk_window::Controller,
     serial: u64,
     requests: Option<mpsc::Sender<(String, Option<u32>)>>,
     thumbs: HashMap<String, Arc<Image>>,
@@ -179,6 +180,7 @@ impl Collection {
             refreshing: false,
             demo,
             overlay: None,
+            kiosk: kiosk_window::Controller::default(),
             serial: 0,
             requests: None,
             thumbs: HashMap::new(),
@@ -298,11 +300,18 @@ impl Collection {
         match message {
             Message::Idle(state) => {
                 self.idle = state;
-                if self.overlay.is_none() {
+                if self.overlay.is_none() && !self.kiosk.is_up() {
                     self.monitor = state.into();
                 }
             }
             Message::Status(s) => self.monitor = s,
+            Message::Kiosk(event) => match self.kiosk.on_event(event, cx) {
+                Some(line) => self.monitor = line,
+                None if !self.kiosk.is_up() && self.overlay.is_none() => {
+                    self.monitor = self.idle.into()
+                }
+                None => {}
+            },
             Message::Hide(id) => {
                 if self.overlay.is_some_and(|(active, _)| active == id) {
                     self.close_overlay(cx);
@@ -772,7 +781,7 @@ impl Collection {
 
     fn assay_state(&self) -> (u32, &'static str) {
         let text = self.monitor.as_str();
-        if self.overlay.is_some() {
+        if self.overlay.is_some() || self.kiosk.is_up() {
             (GOLD, "LECTURA EN PANTALLA")
         } else if text.contains("no disponible")
             || text.contains("sin conexión")

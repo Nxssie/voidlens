@@ -11,7 +11,15 @@ use x11rb::protocol::{
 };
 use x11rb::{connection::Connection, protocol::xproto::AtomEnum};
 
-fn click_through(rect: WindowRect) -> Result<(), Box<dyn std::error::Error>> {
+/// The X11 class the reward overlay is looked up by: the kiosk overlay is the same kind of
+/// window from the same process, and the two may be up at once.
+const CLASS: &str = "vigia-reward";
+
+/// Make this process's popup of X11 class `class` click-through and lift it over the game.
+pub(crate) fn click_through(
+    rect: WindowRect,
+    class: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
     let (conn, screen) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen].root;
     let clients = conn.intern_atom(false, b"_NET_CLIENT_LIST")?.reply()?.atom;
@@ -35,6 +43,17 @@ fn click_through(rect: WindowRect) -> Result<(), Box<dyn std::error::Error>> {
                 return false;
             };
             if kind.reply().ok().and_then(|r| r.value32()?.next()) != Some(notification) {
+                return false;
+            }
+            let Ok(names) =
+                conn.get_property(false, id, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)
+            else {
+                return false;
+            };
+            if !names
+                .reply()
+                .is_ok_and(|r| r.value.split(|&b| b == 0).any(|name| name == class))
+            {
                 return false;
             }
             let Ok(cookie) = conn.get_property(false, id, pid, AtomEnum::CARDINAL, 0, 1) else {
@@ -371,6 +390,7 @@ pub fn show(
             kind: WindowKind::PopUp,
             focus: false,
             is_resizable: false,
+            app_id: Some(CLASS.into()),
             ..Default::default()
         },
         |_, cx| cx.new(|_| Overlay { cards, demo }),
@@ -380,7 +400,7 @@ pub fn show(
             if handle.read_with(cx, |_, _| ()).is_err() {
                 return;
             }
-            if click_through(rect).is_ok() {
+            if click_through(rect, CLASS.as_bytes()).is_ok() {
                 return;
             }
             cx.background_executor()

@@ -6,7 +6,7 @@
 
 use crate::settings::{Access, Settings};
 use anyhow::{Context, Result};
-use app_core::{AppCore, AppView};
+use app_core::AppCore;
 use local_store::{SnapshotInstant, SnapshotMeta};
 use std::{
     fs,
@@ -52,10 +52,6 @@ impl Shared {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    pub fn view(&self) -> Option<AppView> {
-        self.lock().core.current_view().ok()
     }
 }
 

@@ -1,6 +1,7 @@
 use crate::backend::Shared;
 use crate::{
     catalog::{self, Catalog},
+    kiosk,
     overlay_window::WindowRect,
     reward_capture, reward_locale,
     reward_log::{RewardLogEvent as Event, RewardLogMachine},
@@ -48,8 +49,10 @@ pub enum Message {
     Status(String),
     Show(u64, WindowRect, Vec<Card>, bool),
     Hide(u64),
+    /// The Ducat Kiosk overlay, driven by the same log follower.
+    Kiosk(kiosk::Event),
 }
-type Sender = async_channel::Sender<Message>;
+pub type Sender = async_channel::Sender<Message>;
 
 /// The overlay sits below the card row, and the UI retires a demo by itself after this long. The
 /// watcher uses the same deadline so a demo read cannot publish after the UI has hidden it, and it
@@ -325,8 +328,10 @@ fn follow(
     generation: Arc<AtomicU64>,
     jobs: mpsc::Sender<Job>,
     watching: Arc<AtomicBool>,
+    kiosk: kiosk::Sources,
 ) {
     let path = log_path();
+    let mut kiosk = kiosk::Feed::new(tx.clone(), kiosk);
     let mut waiting = false;
     let mut off = false;
     while !tx.is_closed() {
@@ -354,6 +359,7 @@ fn follow(
         };
         waiting = false;
         reward_locale::prepare(&path);
+        kiosk.attach(&path);
         let mut tail = Tail::default();
         let mut buffer = [0; 65536];
         let _ = tx.send_blocking(Message::Idle("Escuchando EE.log"));
@@ -362,11 +368,20 @@ fn follow(
                 break;
             }
             match log.read(&mut buffer) {
-                Ok(0) => thread::sleep(LOG_POLL),
-                Ok(read) => tail.feed(&buffer[..read], &generation, &tx, &jobs),
+                Ok(0) => {
+                    kiosk.tick();
+                    thread::sleep(LOG_POLL);
+                }
+                Ok(read) => {
+                    tail.feed(&buffer[..read], &generation, &tx, &jobs);
+                    kiosk.feed(&buffer[..read]);
+                    kiosk.tick();
+                }
                 Err(_) => break,
             }
         }
+        // A kiosk visit read from this log ends with it, as does one the access level let go.
+        kiosk.close();
         // The file's identity or length moved under us. Everything read from it is over; cancel
         // pending work with the generation the UI last saw so a newer overlay is never hidden.
         let old = generation
@@ -664,6 +679,8 @@ impl Worker<'_> {
         }
     }
 }
+// One dependency set per worker: the log's jobs, the demo requests, the kiosk and the core.
+#[allow(clippy::too_many_arguments)]
 fn run(
     dir: PathBuf,
     pacer: RequestPacer,
@@ -672,6 +689,7 @@ fn run(
     jobs: mpsc::Receiver<Job>,
     requests: mpsc::Receiver<()>,
     backend: Option<Shared>,
+    kiosk: kiosk::Sources,
 ) {
     let mut worker = Worker {
         screen: reward_ocr::ScreenRewardSource::new(),
@@ -687,6 +705,9 @@ fn run(
     let mut waiting_catalog = false;
     while !tx.is_closed() {
         catalog.poll(&dir, &pacer, &tx);
+        if let Some(catalog) = catalog.get() {
+            kiosk.offer_relic_entries(&catalog.entries);
+        }
 
         if requests.try_recv().is_ok() {
             if let Some(job) = demo_job(&generation) {
@@ -736,12 +757,14 @@ pub fn start(
     let generation = Arc::new(AtomicU64::new(0));
     let (jobs, rx) = mpsc::channel();
     let (demo, requests) = mpsc::channel();
+    let kiosk = kiosk::Sources::new(dir.clone(), pacer.clone(), backend.clone());
     {
         let tx = tx.clone();
         let generation = generation.clone();
-        thread::spawn(move || follow(tx, generation, jobs, watching));
+        let kiosk = kiosk.clone();
+        thread::spawn(move || follow(tx, generation, jobs, watching, kiosk));
     }
-    thread::spawn(move || run(dir, pacer, tx, generation, rx, requests, backend));
+    thread::spawn(move || run(dir, pacer, tx, generation, rx, requests, backend, kiosk));
     demo
 }
 
