@@ -1,7 +1,7 @@
-# Vigía: overlay y colección (experimento GPUI)
+# Vigía: overlay y colección (GPUI)
 
-Prototipo Linux de la interfaz de TennoScope en GPUI. Es un *spike* para validar
-ventana X11, OCR y precios; no sustituye a TennoScope ni es una versión estable.
+Port nativo para Linux de TennoScope, escrito con GPUI. Este fork sustituye la interfaz
+Tauri por Vigía; reutiliza los crates de `crates/` (núcleo, inventario, mercado, presencia).
 El binario `vigia` es la app principal: abre la colección y ofrece la prueba del
 overlay. La demo reproduce `app/src-tauri/tests/fixtures/reward-screen-es-4p-rescaled.png`,
 una captura de prueba anonimizada incluida en el repositorio, y marca las tarjetas
@@ -54,7 +54,24 @@ Pulsa + o − para cambiar una cantidad. Escribe el nombre en inglés para filtr
 usa las flechas para seleccionar y Esc para limpiar. El historial compara la
 media de los últimos siete días con la de los 23 días anteriores. Los consejos
 son estimaciones. El historial se guarda seis horas. **Actualizar** vuelve a
-leer las cantidades y las cachés. No sincroniza la cuenta del juego.
+leer las cantidades y las cachés.
+
+Al primer arranque se elige el **acceso**, y nada se lee de Warframe hasta confirmarlo:
+
+- **Compañero**: no lee nada del juego. Colección, precios y mercado siguen disponibles.
+- **Overlay**: añade la presencia del proceso, las líneas de recompensa de `EE.log`, el OCR de
+  la pantalla de recompensas y el kiosco de ducados.
+- **Completo**: añade la sincronización del inventario. Lee de la memoria del juego, en solo
+  lectura, el ID de cuenta y un nonce, y con ellos descarga el inventario de
+  `mobile.warframe.com`. Requiere `ptrace_scope` 0 (`sudo sysctl kernel.yama.ptrace_scope=0`).
+
+**Inventario** muestra lo sincronizado con su maestría y valor. **Mercado** vincula una cuenta
+de warframe.market para ver, crear, editar y retirar órdenes y fijar la presencia.
+**Diagnóstico** resume cada subsistema y genera un informe sin datos personales; **Ajustes** y
+**Acerca de** completan la app, con aviso de versiones nuevas.
+
+Solo corre una copia por carpeta de datos: abrir Vigía otra vez trae al frente la ventana que
+ya estaba abierta.
 
 ### Steam y `VIGIA_EE_LOG`
 
@@ -134,7 +151,14 @@ vigia/collection.sqlite3      piezas e historiales de precio en caché
 vigia/collection-prices.json  resumen diario de precios
 vigia/catalog/                catálogo de objetos y reliquias
 vigia/thumbs/                 miniaturas de warframe.market, descargadas una vez
+vigia/settings.json           acceso y ajustes
+vigia/tennoscope.sqlite3      inventario sincronizado y estado del mercado
+vigia/logs/vigia.log          registro de la app; rota a vigia.log.1 al pasar de 1 MiB
+vigia/reports/                informes de Diagnóstico guardados (los cinco últimos)
 ```
+
+`VIGIA_LOG=debug` (o `trace`, `warn`, `error`) cambia el detalle del registro; por defecto es
+`info`. Los avisos y errores también salen por stderr.
 
 Los recortes que se pasan a Tesseract se escriben como PNG temporales en
 `$TMPDIR`; en release se borran y no se conservan como datos de la app. En debug
@@ -150,27 +174,40 @@ se conserva el recorte de una lectura fallida para diagnosticarla.
 - El OCR cubre lenguajes latinos con nombres traducidos en warframe.market
   (`es`, `fr`, `de`, `it`, `pt`, `pl`) y siempre intenta inglés. Cirílico, CJK y
   otros alfabetos no están soportados.
-- La colección es un prototipo: importa y edita piezas Prime; no gestiona
-  reliquias, mods, recursos ni maestría.
+- La colección gestiona piezas Prime; reliquias, mods y recursos solo aparecen en Inventario,
+  y solo si sincronizas con acceso Completo.
 - Los precios son referencias (resumen diario más la venta más barata de
   warframe.market), no órdenes ni garantías. Requieren red para actualizarse.
-- Sin Windows, macOS, Wayland nativo ni actualizador automático. Plataformas, Steam Deck y
+- Sin Windows, macOS ni Wayland nativo. El actualizador avisa de versiones nuevas y las
+  instala desde las releases de GitHub. Plataformas, Steam Deck y
   Wine con escritorio virtual: [`packaging/vigia/README.md`](../../packaging/vigia/README.md#plataformas).
 
 ## Privacidad
 
-- `EE.log` se lee en local; no se sube. El watcher solo sigue las líneas de
-  recompensa.
-- La captura de la ventana de Warframe y el OCR se procesan en la máquina. No se
-  lee memoria del proceso, no se usan credenciales ni se escribe en el juego.
-- Las peticiones de red son al catálogo de reliquias
-  (`raw.githubusercontent.com/WFCD/warframe-items`), al resumen de precios
-  (`relics.run`) y a la API pública de warframe.market (nombres traducidos,
-  órdenes, historial y miniaturas de objetos). Solo se envían rutas de catálogo, *slugs* de objetos y
-  fechas; no hay cuenta, telemetría ni identificadores de usuario.
+Lo que Vigía lee depende del acceso elegido; con **Compañero** no lee nada del juego.
+
+- `EE.log` se lee en local y no se sube; solo se siguen las líneas de recompensa y del kiosco
+  (acceso Overlay o Completo).
+- La captura de la ventana de Warframe y el OCR se procesan en la máquina. No se escribe nada
+  en el juego.
+- Con acceso **Completo** se lee la memoria del proceso, solo para sacar el ID de cuenta y un
+  nonce. Con ellos se descarga el inventario de `mobile.warframe.com` y de ningún otro sitio.
+  Ni el ID ni el nonce se guardan ni aparecen en los informes.
+- Si vinculas warframe.market, el token de la cuenta se guarda en el llavero del sistema; sin
+  servicio de secretos, en `tennoscope.sqlite3`, y Diagnóstico dice cuál de los dos usa.
+  El correo y la contraseña no se guardan.
+- Peticiones de red:
+  - catálogo de objetos (`api.warframestat.us`) y de reliquias (`raw.githubusercontent.com/WFCD`);
+  - resumen de precios (`relics.run`);
+  - API y websocket de warframe.market: nombres, órdenes, historial, miniaturas y, con cuenta,
+    tus órdenes y presencia;
+  - inventario (`mobile.warframe.com`), solo con acceso Completo;
+  - releases de `github.com/Nxssie/tennoscope`, si la comprobación de versiones está activa.
+- No hay telemetría. El informe de Diagnóstico se copia o guarda solo a mano, sin rutas
+  personales, direcciones IP, correos ni secretos.
 
 ## Licencia y autoría
 
 GPL-3.0-only; consulta `LICENSE` en la raíz del repositorio. TennoScope es un
-proyecto original de Deftera186 y sus colaboradores; este *spike* deriva de ese
+proyecto original de Deftera186 y sus colaboradores; Vigía deriva de ese
 código. Proyecto no oficial, no afiliado ni respaldado por Digital Extremes.
