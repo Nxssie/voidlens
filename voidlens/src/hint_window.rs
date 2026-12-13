@@ -192,6 +192,7 @@ mod tests {
         let pluto = Node {
             name: "Outer Terminus (Pluto)".into(),
             faction: Some(crate::nodes::Faction::Corpus),
+            kind: Some("MT_SURVIVAL"),
         };
         let learned = Some(Suggestion {
             slot: 3,

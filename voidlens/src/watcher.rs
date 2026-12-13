@@ -53,6 +53,8 @@ pub enum Message {
     Kiosk(kiosk::Event),
     /// A mission started loading.
     Mission(crate::mission::Mission),
+    /// A node was picked on the star chart, or the pick was cancelled.
+    Selection(crate::mission::Selection),
 }
 pub type Sender = async_channel::Sender<Message>;
 
@@ -192,6 +194,9 @@ impl Tail {
         for line in String::from_utf8_lossy(&lines).lines() {
             if let Some(mission) = crate::mission::parse_load(line) {
                 let _ = tx.send_blocking(Message::Mission(mission));
+            }
+            if let Some(selection) = crate::mission::parse_selection(line) {
+                let _ = tx.send_blocking(Message::Selection(selection));
             }
             for event in self.machine.observe_line(line) {
                 self.observe(event, generation, tx, jobs);

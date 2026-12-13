@@ -15,6 +15,31 @@ use serde::{Deserialize, Serialize};
 use crate::nodes::Faction;
 
 const LOAD_MARKER: &str = "SyncAutoPopulatedConsumables for mission ";
+const SELECT_MARKER: &str = "Set squad mission: ";
+
+/// A node picked on the star chart, before anything loads: the moment a loadout can still change.
+/// The game writes `Net [Info]: Set squad mission: {"difficulty":1,"name":"SolNode405"}`, and the
+/// same line empty when the pick is cancelled.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Selection {
+    Node { location: String, difficulty: f64 },
+    Cleared,
+}
+
+pub fn parse_selection(line: &str) -> Option<Selection> {
+    let rest = line[line.find(SELECT_MARKER)? + SELECT_MARKER.len()..].trim();
+    if rest.is_empty() {
+        return Some(Selection::Cleared);
+    }
+    let value: serde_json::Value = serde_json::from_str(rest).ok()?;
+    Some(Selection::Node {
+        location: value.get("name")?.as_str()?.to_owned(),
+        difficulty: value
+            .get("difficulty")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.),
+    })
+}
 const FILE: &str = "loadout-rules.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,7 +76,7 @@ pub fn parse_load(line: &str) -> Option<Mission> {
 }
 
 /// The mission types the arsenal page lists even before one has been played.
-pub const COMMON: [&str; 14] = [
+pub const COMMON: [&str; 11] = [
     "MT_SURVIVAL",
     "MT_DEFENSE",
     "MT_MOBILE_DEFENSE",
@@ -59,12 +84,9 @@ pub const COMMON: [&str; 14] = [
     "MT_CAPTURE",
     "MT_RESCUE",
     "MT_SABOTAGE",
-    "MT_SPY",
     "MT_INTEL",
     "MT_EXCAVATE",
-    "MT_INTERCEPTION",
-    "MT_DISRUPTION",
-    "MT_ASSASSINATION",
+    "MT_TERRITORY",
     "MT_ARTIFACT",
 ];
 
@@ -177,6 +199,9 @@ pub struct Rules {
     /// Scope key to how often each slot was equipped as such a mission loaded.
     #[serde(default)]
     pub seen: BTreeMap<String, BTreeMap<usize, u32>>,
+    /// What each node was seen to load as, which a pick on the star chart does not say.
+    #[serde(default)]
+    pub node_kinds: BTreeMap<String, String>,
 }
 
 impl Rules {
@@ -192,6 +217,21 @@ impl Rules {
         let temp = dir.join(format!("{FILE}.tmp"));
         std::fs::write(&temp, bytes)?;
         std::fs::rename(temp, dir.join(FILE))
+    }
+
+    /// Remember what a node loads as.
+    pub fn learn_node(&mut self, location: &str, kind: &str) {
+        if !location.is_empty() && kind.starts_with("MT_") {
+            self.node_kinds.insert(location.to_owned(), kind.to_owned());
+        }
+    }
+
+    /// What a picked node will load as: what it was seen to load as, else the table's type.
+    pub fn node_kind(&self, location: &str, table: Option<&'static str>) -> Option<String> {
+        self.node_kinds
+            .get(location)
+            .cloned()
+            .or_else(|| table.map(str::to_owned))
     }
 
     /// Learn from a load: the type alone, and the type against its faction when known.
@@ -309,6 +349,46 @@ mod tests {
             parse_load("Game [Info]: OnStateStarted, mission type=MT_ANY"),
             None
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_pick_on_the_star_chart_names_the_node() {
+        assert_eq!(
+            parse_selection(
+                r#"5188.964 Net [Info]: Set squad mission: {"difficulty":1,"name":"SolNode405"}"#
+            ),
+            Some(Selection::Node {
+                location: "SolNode405".into(),
+                difficulty: 1.
+            })
+        );
+        assert_eq!(
+            parse_selection("5190.156 Net [Info]: Set squad mission: "),
+            Some(Selection::Cleared)
+        );
+        assert_eq!(
+            parse_selection("Script [Info]: ThemedSquadOverlay.lua: ResetSquadMission"),
+            None
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_seen_load_beats_the_table_for_a_node() {
+        let mut rules = Rules::default();
+        assert_eq!(
+            rules
+                .node_kind("SolNode412", Some("MT_TERRITORY"))
+                .as_deref(),
+            Some("MT_TERRITORY")
+        );
+        rules.learn_node("SolNode412", "MT_INTERCEPTION");
+        assert_eq!(
+            rules
+                .node_kind("SolNode412", Some("MT_TERRITORY"))
+                .as_deref(),
+            Some("MT_INTERCEPTION")
+        );
+        assert_eq!(rules.node_kind("SolNode1", None), None);
     }
 
     #[::core::prelude::v1::test]

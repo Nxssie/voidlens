@@ -87,6 +87,39 @@ pub struct Node {
     /// `Outer Terminus (Pluto)`.
     pub name: String,
     pub faction: Option<Faction>,
+    /// The mission code the table's type stands for, when it maps to one.
+    pub kind: Option<&'static str>,
+}
+
+/// The game's mission code for the table's type, as the load line spells it. A best guess: what a
+/// node actually loads as is learned from its load line and wins over this.
+fn kind_code(kind: &str) -> Option<&'static str> {
+    let kind = kind
+        .trim_start_matches("Dark Sector ")
+        .trim_end_matches(" (Archwing)");
+    Some(match kind {
+        "Survival" => "MT_SURVIVAL",
+        "Defense" | "Mirror Defense" => "MT_DEFENSE",
+        "Mobile Defense" => "MT_MOBILE_DEFENSE",
+        "Extermination" => "MT_EXTERMINATION",
+        "Capture" => "MT_CAPTURE",
+        "Rescue" => "MT_RESCUE",
+        "Sabotage" | "Orokin Sabotage" | "Hive Sabotage" => "MT_SABOTAGE",
+        "Spy" => "MT_INTEL",
+        "Excavation" => "MT_EXCAVATE",
+        "Interception" => "MT_TERRITORY",
+        "Disruption" => "MT_ARTIFACT",
+        "Assassination" => "MT_ASSASSINATION",
+        "Hijack" => "MT_RETRIEVAL",
+        "Defection" => "MT_EVACUATION",
+        "Hive" => "MT_HIVE",
+        "Alchemy" => "MT_ALCHEMY",
+        "Void Flood" => "MT_VOID_FLOOD",
+        "Void Cascade" => "MT_VOID_CASCADE",
+        "Void Armageddon" => "MT_VOID_ARMAGEDDON",
+        "Arena" => "MT_ARENA",
+        _ => return None,
+    })
 }
 
 #[derive(Default)]
@@ -106,6 +139,8 @@ impl Nodes {
 struct Entry {
     value: Option<String>,
     enemy: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
 }
 
 pub fn parse(bytes: &[u8]) -> Option<Nodes> {
@@ -118,6 +153,7 @@ pub fn parse(bytes: &[u8]) -> Option<Nodes> {
                 Node {
                     name: entry.value?,
                     faction: entry.enemy.as_deref().and_then(Faction::from_table),
+                    kind: entry.kind.as_deref().and_then(kind_code),
                 },
             ))
         })
@@ -176,6 +212,8 @@ mod tests {
         let node = nodes.get("SolNode72").unwrap();
         assert_eq!(node.name, "Outer Terminus (Pluto)");
         assert_eq!(node.faction, Some(Faction::Corpus));
+        assert_eq!(node.kind, Some("MT_DEFENSE"));
+        assert_eq!(nodes.get("SolNode1").unwrap().kind, None);
         assert_eq!(
             nodes.get("SolNode1").unwrap().faction,
             Some(Faction::Murmur)

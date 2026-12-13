@@ -36,6 +36,8 @@ pub struct Backend {
     pub live: MarketPriceCache,
     /// The arsenal's saved loadouts, from the last sync that carried them.
     pub loadouts: crate::loadouts::Loadouts,
+    /// When `loadouts` was last read from the game, this session.
+    pub loadouts_at: Option<std::time::Instant>,
     /// Which loadout each mission type is played with, learned and pinned.
     pub rules: crate::mission::Rules,
     /// The star chart's node names and factions, once loaded.
@@ -61,6 +63,7 @@ impl Shared {
             synced_pid: None,
             live,
             loadouts: crate::loadouts::load(dir),
+            loadouts_at: None,
             rules: crate::mission::Rules::load(dir),
             nodes: None,
         }))))
@@ -345,6 +348,7 @@ pub fn sync(dir: &Path, shared: &Shared) -> SyncOutcome {
     let mut backend = shared.lock();
     if let Some(loadouts) = loadouts {
         backend.loadouts = loadouts;
+        backend.loadouts_at = Some(std::time::Instant::now());
     }
     let _ = backend
         .core

@@ -8,7 +8,7 @@ use crate::{
     inventory_view::{InventoryView, OpenAccess},
     kiosk_window,
     market_view::MarketView,
-    mission::{Mission, Scope},
+    mission::{Mission, Scope, Selection},
     overlay_window::{self, Overlay},
     reward_set,
     settings::{ALWAYS_OFF, Access},
@@ -123,6 +123,9 @@ pub struct Collection {
     /// The loadout hint over the game, while one is up, and the serial that retires it.
     hint: Option<WindowHandle<HintSlip>>,
     hint_serial: u64,
+    /// Bumped by every star chart pick and mission load, so a slow hint for an older pick is
+    /// dropped.
+    selection_serial: u64,
     /// A support page in place of the register, if one is open.
     screen: Option<Screen>,
     diagnostics: Entity<DiagnosticsView>,
@@ -138,6 +141,41 @@ enum BackendEvent {
 
 /// How often the sync watcher looks for a new game session.
 const SYNC_POLL: Duration = Duration::from_secs(20);
+/// How long a star chart pick must hold before the hint reads the game for it.
+const PICK_SETTLE: Duration = Duration::from_millis(800);
+/// A loadout read this recently still says what is equipped; an older one is read again.
+const LOADOUT_FRESH: Duration = Duration::from_secs(15);
+
+/// Read the equipped loadout again unless it was read within `fresh_for`. At Full access only, and
+/// never alongside another sync. Whether `loadouts.current` can be trusted afterwards.
+fn refresh_loadouts(
+    dir: &std::path::Path,
+    backend: &Shared,
+    syncing: &AtomicBool,
+    events: &async_channel::Sender<BackendEvent>,
+    fresh_for: Duration,
+) -> bool {
+    let (full, recent) = {
+        let backend = backend.lock();
+        (
+            backend.settings.access == Some(Access::Full) && backend.items.is_some(),
+            backend
+                .loadouts_at
+                .is_some_and(|at| !fresh_for.is_zero() && at.elapsed() < fresh_for),
+        )
+    };
+    if recent {
+        return true;
+    }
+    if !full || syncing.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let outcome = backend::sync(dir, backend);
+    syncing.store(false, Ordering::SeqCst);
+    let synced = matches!(outcome, SyncOutcome::Synced { .. });
+    let _ = events.send_blocking(BackendEvent::Synced(outcome));
+    synced
+}
 impl Collection {
     pub fn start(
         dir: PathBuf,
@@ -257,6 +295,7 @@ impl Collection {
             arsenal,
             hint: None,
             hint_serial: 0,
+            selection_serial: 0,
             screen: None,
             diagnostics,
             preferences,
@@ -297,14 +336,16 @@ impl Collection {
         cx.notify()
     }
 
-    /// A mission is loading: read the loadout it loads with, learn from it, and say which loadout
-    /// suits the type when that is not the one equipped.
+    /// A mission is loading: its loadout is set now, so learn from it. The hint came earlier,
+    /// when the node was picked.
     fn on_mission(&mut self, mission: Mission, cx: &mut Context<Self>) {
         log::info!(
             "misión cargando: {} en {:?}",
             mission.kind,
             mission.location
         );
+        self.selection_serial += 1;
+        self.close_hint(cx);
         if !mission.learnable() {
             return;
         }
@@ -315,48 +356,99 @@ impl Collection {
             self.events.clone(),
         );
         let task = cx.background_spawn(async move {
-            let full = {
-                let backend = backend.lock();
-                backend.settings.access == Some(Access::Full) && backend.items.is_some()
-            };
             // The equipped loadout is only known from a fresh inventory. A sync already running
             // will publish one, but not in time to say what this mission loads with.
-            let mut fresh = full && !syncing.swap(true, Ordering::SeqCst);
-            if fresh {
-                let outcome = backend::sync(&dir, &backend);
-                syncing.store(false, Ordering::SeqCst);
-                fresh = matches!(outcome, SyncOutcome::Synced { .. });
-                let _ = events.send_blocking(BackendEvent::Synced(outcome));
-            }
+            let fresh = refresh_loadouts(&dir, &backend, &syncing, &events, Duration::ZERO);
             let mut backend = backend.lock();
-            let node = backend
+            backend.rules.learn_node(&mission.location, &mission.kind);
+            let faction = backend
                 .nodes
                 .as_ref()
                 .and_then(|nodes| nodes.get(&mission.location))
-                .cloned();
-            let scope = Scope::new(&mission.kind, node.as_ref().and_then(|node| node.faction));
-            let suggestion = backend.rules.suggest(scope);
+                .and_then(|node| node.faction);
             let current = if fresh {
                 backend.loadouts.current
             } else {
                 None
             };
             if let Some(slot) = current {
-                backend.rules.record(scope, slot);
-                if let Err(error) = backend.rules.save(&dir) {
-                    log::warn!("No se pudieron guardar las reglas de configuración: {error}");
-                }
+                backend
+                    .rules
+                    .record(Scope::new(&mission.kind, faction), slot);
             }
-            hint_window::hint_for(
-                &mission,
-                node.as_ref(),
-                suggestion,
-                &backend.loadouts,
-                current,
-            )
+            if let Err(error) = backend.rules.save(&dir) {
+                log::warn!("No se pudieron guardar las reglas de configuración: {error}");
+            }
         });
         cx.spawn(async move |this, cx| {
-            let hint = task.await;
+            task.await;
+            let _ = this.update(cx, |v, cx| v.arsenal.update(cx, |_, cx| cx.notify()));
+        })
+        .detach();
+    }
+
+    /// A node was picked on the star chart: once the pick has held a moment, say which loadout
+    /// suits it if that is not the one equipped. A cancelled pick takes the hint down.
+    fn on_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.selection_serial += 1;
+        let serial = self.selection_serial;
+        let Selection::Node {
+            location,
+            difficulty,
+        } = selection
+        else {
+            self.close_hint(cx);
+            return;
+        };
+        log::info!("nodo elegido: {location} (dificultad {difficulty})");
+        let (dir, backend, syncing, events) = (
+            self.dir.clone(),
+            self.backend.clone(),
+            self.syncing.clone(),
+            self.events.clone(),
+        );
+        cx.spawn(async move |this, cx| {
+            // Browsing passes over nodes; only a pick that stays is worth reading the game for.
+            cx.background_executor().timer(PICK_SETTLE).await;
+            let current = |this: &WeakEntity<Self>, cx: &mut AsyncApp| {
+                this.read_with(cx, |v, _| v.selection_serial == serial)
+                    .unwrap_or(false)
+            };
+            if !current(&this, cx) {
+                return;
+            }
+            let hint = cx
+                .background_spawn(async move {
+                    let fresh = refresh_loadouts(&dir, &backend, &syncing, &events, LOADOUT_FRESH);
+                    let backend = backend.lock();
+                    let node = backend
+                        .nodes
+                        .as_ref()
+                        .and_then(|nodes| nodes.get(&location))
+                        .cloned();
+                    let kind = backend
+                        .rules
+                        .node_kind(&location, node.as_ref().and_then(|node| node.kind))?;
+                    let mission = Mission { kind, location };
+                    if !mission.learnable() {
+                        return None;
+                    }
+                    let scope =
+                        Scope::new(&mission.kind, node.as_ref().and_then(|node| node.faction));
+                    let current = if fresh {
+                        backend.loadouts.current
+                    } else {
+                        None
+                    };
+                    hint_window::hint_for(
+                        &mission,
+                        node.as_ref(),
+                        backend.rules.suggest(scope),
+                        &backend.loadouts,
+                        current,
+                    )
+                })
+                .await;
             let _ = this.update(cx, |v, cx| v.arsenal.update(cx, |_, cx| cx.notify()));
             let Some(hint) = hint else { return };
             let Some(game) = cx
@@ -365,7 +457,9 @@ impl Collection {
             else {
                 return;
             };
-            let _ = this.update(cx, |v, cx| v.show_hint(game, hint, cx));
+            if current(&this, cx) {
+                let _ = this.update(cx, |v, cx| v.show_hint(game, hint, cx));
+            }
         })
         .detach();
     }
@@ -486,6 +580,7 @@ impl Collection {
             }
             Message::Status(s) => self.monitor = s,
             Message::Mission(mission) => self.on_mission(mission, cx),
+            Message::Selection(selection) => self.on_selection(selection, cx),
             Message::Kiosk(event) => match self.kiosk.on_event(event, cx) {
                 Some(line) => self.monitor = line,
                 None if !self.kiosk.is_up() && self.overlay.is_none() => {
