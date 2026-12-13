@@ -1,4 +1,5 @@
 mod about_view;
+mod arsenal_view;
 mod backend;
 mod catalog;
 mod chart;
@@ -8,14 +9,17 @@ use gpui::{
 mod collection;
 mod diagnostics_view;
 mod ee_log;
+mod hint_window;
 mod instance;
 mod inventory;
 mod inventory_view;
 mod kiosk;
 mod kiosk_window;
+mod loadouts;
 mod logging;
 mod market;
 mod market_view;
+mod mission;
 mod overlay_window;
 mod pages;
 mod report;

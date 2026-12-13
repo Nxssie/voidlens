@@ -121,6 +121,25 @@ pub fn command(dir: &Path) -> Result<bool> {
             println!("{} precios · {}", p.len(), p.dump_date())
         }
         ["--replay-check"] => crate::check_replay(dir)?,
+        ["--loadouts"] => {
+            let shared = crate::backend::Shared::open(dir)?;
+            crate::backend::install_items(&shared, crate::backend::load_items(dir)?);
+            match crate::backend::sync(dir, &shared) {
+                crate::backend::SyncOutcome::Synced { .. } => {}
+                crate::backend::SyncOutcome::Refused(why) => anyhow::bail!(why),
+                crate::backend::SyncOutcome::Failed(why) => anyhow::bail!(why),
+            }
+            let loadouts = shared.lock().loadouts.clone();
+            for preset in &loadouts.presets {
+                let mark = if loadouts.current == Some(preset.slot) {
+                    "*"
+                } else {
+                    " "
+                };
+                println!("{mark} {} | {}", preset.label(), preset.weapons());
+            }
+            println!("{} configuraciones", loadouts.presets.len());
+        }
         ["--capture-check"] => {
             let mut reader = crate::reward_capture::GameCapture::new();
             let frames = reader.capture_candidates().map_err(anyhow::Error::msg)?;
@@ -138,7 +157,7 @@ pub fn command(dir: &Path) -> Result<bool> {
             )
         }
         ["--help"] => println!(
-            "vigia [--import RUTA_SQLITE | --set NOMBRE CANTIDAD | --catalog | --prices | --capture-check | --replay-check]"
+            "vigia [--import RUTA_SQLITE | --set NOMBRE CANTIDAD | --catalog | --prices | --capture-check | --replay-check | --loadouts]"
         ),
         _ => bail!("Opción desconocida. Usa --help"),
     }

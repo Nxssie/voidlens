@@ -34,6 +34,10 @@ pub struct Backend {
     /// Prices the player asked warframe.market about, shared with the collection view. Its pacer
     /// is the process's one clock for warframe.market requests.
     pub live: MarketPriceCache,
+    /// The arsenal's saved loadouts, from the last sync that carried them.
+    pub loadouts: crate::loadouts::Loadouts,
+    /// Which loadout each mission type is played with, learned and pinned.
+    pub rules: crate::mission::Rules,
 }
 
 #[derive(Clone)]
@@ -54,6 +58,8 @@ impl Shared {
             settings,
             synced_pid: None,
             live,
+            loadouts: crate::loadouts::load(dir),
+            rules: crate::mission::Rules::load(dir),
         }))))
     }
 
@@ -292,7 +298,27 @@ pub fn sync(dir: &Path, shared: &Shared) -> SyncOutcome {
         Ok(transport) => transport,
         Err(error) => return SyncOutcome::Failed(error.to_string()),
     };
+    let (transport, body) = crate::loadouts::Keeping::new(transport);
     let attempt = InventoryAcquirer::new(&procfs, &procfs, transport).acquire(&catalog);
+    let loadouts = body
+        .lock()
+        .ok()
+        .and_then(|mut body| body.take())
+        .and_then(|body| {
+            crate::loadouts::parse(&body, |path| {
+                catalog.resolve(path).map(|item| item.name().to_owned())
+            })
+        });
+    if let Some(loadouts) = &loadouts {
+        if let Err(error) = crate::loadouts::save(dir, loadouts) {
+            log::warn!("No se pudieron guardar las configuraciones: {error}");
+        }
+        log::info!(
+            "loadouts: {} configuraciones, equipada {:?}",
+            loadouts.presets.len(),
+            loadouts.current
+        );
+    }
     let observed = SystemTime::now();
     let meta = SnapshotInstant::from_system_time(observed)
         .ok()
@@ -314,6 +340,9 @@ pub fn sync(dir: &Path, shared: &Shared) -> SyncOutcome {
         .err()
         .map(|failure| explain(failure.to_string()));
     let mut backend = shared.lock();
+    if let Some(loadouts) = loadouts {
+        backend.loadouts = loadouts;
+    }
     let _ = backend
         .core
         .finish_inventory_refresh(attempt.map(|r| (r, meta)), Some((source, fetched)));

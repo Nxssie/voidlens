@@ -51,6 +51,8 @@ pub enum Message {
     Hide(u64),
     /// The Ducat Kiosk overlay, driven by the same log follower.
     Kiosk(kiosk::Event),
+    /// A mission started loading.
+    Mission(crate::mission::Mission),
 }
 pub type Sender = async_channel::Sender<Message>;
 
@@ -188,6 +190,9 @@ impl Tail {
         }
         let lines = self.carry.drain(..complete).collect::<Vec<_>>();
         for line in String::from_utf8_lossy(&lines).lines() {
+            if let Some(mission) = crate::mission::parse_load(line) {
+                let _ = tx.send_blocking(Message::Mission(mission));
+            }
             for event in self.machine.observe_line(line) {
                 self.observe(event, generation, tx, jobs);
             }

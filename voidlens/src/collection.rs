@@ -1,11 +1,14 @@
 use crate::{
     about_view::AboutView,
+    arsenal_view::ArsenalView,
     backend::{self, Shared, SyncOutcome},
     chart,
     diagnostics_view::{DiagnosticsView, Signals},
+    hint_window::{self, HintSlip},
     inventory_view::{InventoryView, OpenAccess},
     kiosk_window,
     market_view::MarketView,
+    mission::Mission,
     overlay_window::{self, Overlay},
     reward_set,
     settings::{ALWAYS_OFF, Access},
@@ -70,6 +73,7 @@ enum Tab {
     Catalog,
     Inventory,
     Market,
+    Arsenal,
 }
 /// The support pages that replace the register under the masthead.
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -114,6 +118,11 @@ pub struct Collection {
     inventory: Entity<InventoryView>,
     /// The MERCADO tab, its own entity so the market's state stays out of this one.
     market: Entity<MarketView>,
+    /// The ARSENAL tab: saved loadouts and which one each mission type is played with.
+    arsenal: Entity<ArsenalView>,
+    /// The loadout hint over the game, while one is up, and the serial that retires it.
+    hint: Option<WindowHandle<HintSlip>>,
+    hint_serial: u64,
     /// A support page in place of the register, if one is open.
     screen: Option<Screen>,
     diagnostics: Entity<DiagnosticsView>,
@@ -198,6 +207,7 @@ impl Collection {
         let database = dir.join("tennoscope.sqlite3");
         let market = cx.new(|cx| MarketView::new(backend.clone(), database, pacer.clone(), cx));
         cx.observe(&market, |_, _, cx| cx.notify()).detach();
+        let arsenal = cx.new(|_| ArsenalView::new(dir.clone(), backend.clone()));
         let auto_check = backend.lock().settings.check_updates;
         let updater = updater::start(auto_check, cx);
         cx.observe(&updater, |_, _, cx| cx.notify()).detach();
@@ -244,6 +254,9 @@ impl Collection {
             marks: HashMap::new(),
             inventory,
             market,
+            arsenal,
+            hint: None,
+            hint_serial: 0,
             screen: None,
             diagnostics,
             preferences,
@@ -280,7 +293,103 @@ impl Collection {
         }
         self.inventory
             .update(cx, |inventory, cx| inventory.refresh(cx));
+        self.arsenal.update(cx, |_, cx| cx.notify());
         cx.notify()
+    }
+
+    /// A mission is loading: read the loadout it loads with, learn from it, and say which loadout
+    /// suits the type when that is not the one equipped.
+    fn on_mission(&mut self, mission: Mission, cx: &mut Context<Self>) {
+        log::info!(
+            "misión cargando: {} en {:?}",
+            mission.kind,
+            mission.location
+        );
+        if !mission.learnable() {
+            return;
+        }
+        let (dir, backend, syncing, events) = (
+            self.dir.clone(),
+            self.backend.clone(),
+            self.syncing.clone(),
+            self.events.clone(),
+        );
+        let task = cx.background_spawn(async move {
+            let full = {
+                let backend = backend.lock();
+                backend.settings.access == Some(Access::Full) && backend.items.is_some()
+            };
+            // The equipped loadout is only known from a fresh inventory. A sync already running
+            // will publish one, but not in time to say what this mission loads with.
+            let mut fresh = full && !syncing.swap(true, Ordering::SeqCst);
+            if fresh {
+                let outcome = backend::sync(&dir, &backend);
+                syncing.store(false, Ordering::SeqCst);
+                fresh = matches!(outcome, SyncOutcome::Synced { .. });
+                let _ = events.send_blocking(BackendEvent::Synced(outcome));
+            }
+            let mut backend = backend.lock();
+            let suggestion = backend.rules.suggest(&mission.kind);
+            let current = if fresh {
+                backend.loadouts.current
+            } else {
+                None
+            };
+            if let Some(slot) = current {
+                backend.rules.record(&mission.kind, slot);
+                if let Err(error) = backend.rules.save(&dir) {
+                    log::warn!("No se pudieron guardar las reglas de configuración: {error}");
+                }
+            }
+            hint_window::hint_for(&mission, suggestion, &backend.loadouts, current)
+        });
+        cx.spawn(async move |this, cx| {
+            let hint = task.await;
+            let _ = this.update(cx, |v, cx| v.arsenal.update(cx, |_, cx| cx.notify()));
+            let Some(hint) = hint else { return };
+            let Some(game) = cx
+                .background_spawn(async { crate::reward_capture::game_rect() })
+                .await
+            else {
+                return;
+            };
+            let _ = this.update(cx, |v, cx| v.show_hint(game, hint, cx));
+        })
+        .detach();
+    }
+
+    fn show_hint(
+        &mut self,
+        game: overlay_window::WindowRect,
+        hint: hint_window::Hint,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_hint(cx);
+        match hint_window::show(cx, game, hint) {
+            Ok(handle) => {
+                self.hint = Some(handle);
+                self.hint_serial += 1;
+                let serial = self.hint_serial;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(10))
+                        .await;
+                    let _ = this.update(cx, |v, cx| {
+                        if v.hint_serial == serial {
+                            v.close_hint(cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            Err(error) => log::warn!("No se pudo abrir la sugerencia de configuración: {error}"),
+        }
+    }
+
+    fn close_hint(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.hint.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
     }
 
     /// One mastery snapshot for every row, so a render never reloads the collection.
@@ -364,6 +473,7 @@ impl Collection {
                 }
             }
             Message::Status(s) => self.monitor = s,
+            Message::Mission(mission) => self.on_mission(mission, cx),
             Message::Kiosk(event) => match self.kiosk.on_event(event, cx) {
                 Some(line) => self.monitor = line,
                 None if !self.kiosk.is_up() && self.overlay.is_none() => {
@@ -498,7 +608,7 @@ impl Collection {
                     Tab::Spare => p.spare() > 0,
                     Tab::Owned => p.quantity > 0,
                     Tab::Catalog => true,
-                    Tab::Inventory | Tab::Market => false,
+                    Tab::Inventory | Tab::Market | Tab::Arsenal => false,
                 }) && p.name.to_lowercase().contains(&self.query)
             })
             .map(|(i, _)| i)
@@ -506,7 +616,7 @@ impl Collection {
     }
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if matches!(self.tab, Tab::Inventory | Tab::Market)
+        if matches!(self.tab, Tab::Inventory | Tab::Market | Tab::Arsenal)
             || key.modifiers.control
             || key.modifiers.alt
             || key.modifiers.platform
@@ -872,12 +982,14 @@ impl Collection {
             ("catalog", "CATÁLOGO", Tab::Catalog),
             ("inventory", "INVENTARIO", Tab::Inventory),
             ("market", "MERCADO", Tab::Market),
+            ("arsenal", "ARSENAL", Tab::Arsenal),
         ]
         .map(|(id, label, tab)| {
             let active = self.screen.is_none() && self.tab == tab;
             let count = match tab {
                 Tab::Inventory => self.inventory.read(cx).total(),
                 Tab::Market => self.market.read(cx).badge(),
+                Tab::Arsenal => self.arsenal.read(cx).count(),
                 tab => self.count(tab),
             };
             div()
@@ -1258,7 +1370,7 @@ impl Collection {
                 Tab::Spare => p.spare() > 0,
                 Tab::Owned => p.quantity > 0,
                 Tab::Catalog => true,
-                Tab::Inventory | Tab::Market => false,
+                Tab::Inventory | Tab::Market | Tab::Arsenal => false,
             })
             .count()
     }
@@ -1517,7 +1629,7 @@ impl Render for Collection {
                 "TU COLECCIÓN",
                 "Piezas Prime registradas en esta máquina. Solo lectura del juego, guardado en local.",
             ),
-            Tab::Catalog | Tab::Inventory | Tab::Market => (
+            Tab::Catalog | Tab::Inventory | Tab::Market | Tab::Arsenal => (
                 "CATÁLOGO PRIME",
                 "Todas las piezas con precio en el resumen del mercado. Usa + para añadir copias aunque empieces sin inventario.",
             ),
@@ -1679,6 +1791,15 @@ impl Render for Collection {
                             )
                         },
                     )
+                    .when(self.screen.is_none() && self.tab == Tab::Arsenal, |sheet| {
+                        sheet.child(
+                            div()
+                                .px(px(32.))
+                                .pt(px(22.))
+                                .pb(px(32.))
+                                .child(self.arsenal.clone()),
+                        )
+                    })
                     .when(self.screen.is_none() && self.tab == Tab::Market, |sheet| {
                         sheet.child(
                             div()
@@ -1691,9 +1812,10 @@ impl Render for Collection {
                     .when(self.screen.is_none(), |sheet| {
                         sheet.child(
                             div()
-                                .when(matches!(self.tab, Tab::Inventory | Tab::Market), |body| {
-                                    body.hidden()
-                                })
+                                .when(
+                                    matches!(self.tab, Tab::Inventory | Tab::Market | Tab::Arsenal),
+                                    |body| body.hidden(),
+                                )
                                 .flex()
                                 .flex_col()
                                 .gap(px(18.))
