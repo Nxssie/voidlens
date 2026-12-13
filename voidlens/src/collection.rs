@@ -1954,16 +1954,17 @@ impl Render for Collection {
                     .when(self.screen.is_none(), |sheet| {
                         sheet.child(
                             div()
-                                .when(
-                                    matches!(self.tab, Tab::Inventory | Tab::Market | Tab::Arsenal),
-                                    |body| body.hidden(),
-                                )
                                 .flex()
                                 .flex_col()
                                 .gap(px(18.))
                                 .px(px(32.))
                                 .pt(px(22.))
                                 .pb(px(32.))
+                                // After `flex`, which would otherwise show it again.
+                                .when(
+                                    matches!(self.tab, Tab::Inventory | Tab::Market | Tab::Arsenal),
+                                    |body| body.hidden(),
+                                )
                                 .child(
                                     div()
                                         .flex()
