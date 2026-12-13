@@ -8,10 +8,12 @@ use gpui::{
 mod collection;
 mod diagnostics_view;
 mod ee_log;
+mod instance;
 mod inventory;
 mod inventory_view;
 mod kiosk;
 mod kiosk_window;
+mod logging;
 mod market;
 mod market_view;
 mod overlay_window;
@@ -83,23 +85,45 @@ fn main() -> anyhow::Result<()> {
     if store::command(&dir)? {
         return Ok(());
     }
+    logging::init(&dir);
+    let knocks = match instance::claim(&dir) {
+        Ok(instance::Claim::First(instance)) => Some(instance.serve()),
+        Ok(instance::Claim::Handed) => {
+            log::info!("Vigía ya estaba abierto: se trae al frente su ventana");
+            return Ok(());
+        }
+        // Without the lock Vigía still runs; it only loses the guard against a second copy.
+        Err(error) => {
+            log::warn!("No se pudo comprobar si Vigía ya estaba abierto: {error}");
+            None
+        }
+    };
     let backend = backend::Shared::open(&dir)?;
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1110.), px(744.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                app_id: Some("vigia".into()),
-                window_min_size: Some(size(px(990.), px(605.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Vigía · Arsenal Prime".into()),
+        let window = cx
+            .open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    app_id: Some("vigia".into()),
+                    window_min_size: Some(size(px(990.), px(605.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Vigía · Arsenal Prime".into()),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| collection::Collection::start(dir, backend, window, cx)),
-        )
-        .expect("No se pudo abrir la colección");
+                },
+                |window, cx| cx.new(|cx| collection::Collection::start(dir, backend, window, cx)),
+            )
+            .expect("No se pudo abrir la colección");
+        if let Some(knocks) = knocks {
+            cx.spawn(async move |cx| {
+                while knocks.recv().await.is_ok() {
+                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                }
+            })
+            .detach();
+        }
     });
     Ok(())
 }

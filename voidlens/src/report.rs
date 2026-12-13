@@ -103,6 +103,8 @@ pub struct Meta {
     pub access: String,
     /// `clave: valor` lines for the settings that change what Vigía reads.
     pub settings: Vec<String>,
+    /// The last warnings and errors of Vigía's own log, from `logging::error_tail`.
+    pub log_tail: Vec<String>,
 }
 
 /// The report as it is copied or saved, already scrubbed.
@@ -149,6 +151,14 @@ pub fn assemble(meta: &Meta, rows: &[Row], stages: &[Stage]) -> String {
             stage.state.word(),
             stage.message
         ));
+    }
+    text.push_str("\nRegistro: últimos avisos y errores\n");
+    if meta.log_tail.is_empty() {
+        text.push_str("(ninguno)\n");
+    }
+    for line in &meta.log_tail {
+        text.push_str(line);
+        text.push('\n');
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let user = std::env::var("USER").ok();
@@ -361,6 +371,7 @@ mod tests {
             timestamp: "2026-12-13 10:00:00 UTC".into(),
             access: "OVERLAY".into(),
             settings: vec!["Suelo de precio: 5 pl".into()],
+            log_tail: vec!["T [WARN] vigia::market: sin red".into()],
         };
         let rows = [Row {
             label: "Lector de EE.log",
@@ -370,6 +381,7 @@ mod tests {
         let text = assemble(&meta, &rows, &[]);
         assert!(text.starts_with("Vigía 0.1.0 ("));
         assert!(text.contains("Acceso: OVERLAY\nSuelo de precio: 5 pl\n"));
+        assert!(text.ends_with("avisos y errores\nT [WARN] vigia::market: sin red\n"));
         assert!(text.contains("Lector de EE.log: LISTO, Escuchando EE.log\n"));
         assert!(text.contains("(sin adquisición en esta sesión)"));
     }

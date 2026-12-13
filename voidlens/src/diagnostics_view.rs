@@ -331,6 +331,7 @@ impl DiagnosticsView {
                 format!("Suelo de precio: {} pl", settings.floor()),
                 format!("Comprobar actualizaciones: {}", yes(settings.check_updates)),
             ],
+            log_tail: crate::logging::error_tail(&self.dir),
         };
         report::assemble(&meta, &self.rows(), &self.stages())
     }
