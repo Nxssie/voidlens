@@ -136,7 +136,7 @@ impl Render for Overlay {
         let top_ducat = leader(
             self.cards
                 .iter()
-                .map(|card| Some(card.ducats).filter(|_| trusted(card))),
+                .map(|card| trusted(card).then_some(card.ducats)),
         );
         div()
             .flex()

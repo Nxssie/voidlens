@@ -60,7 +60,7 @@ fn index(dir: &Path) -> Option<HashMap<String, (String, String)>> {
                     .slug
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-            Some((en.name, (item.slug, en.thumb?))).filter(|_| safe)
+            safe.then_some((en.name, (item.slug, en.thumb?)))
         })
         .collect::<HashMap<_, _>>();
     (!map.is_empty()).then_some(map)
