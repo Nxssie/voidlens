@@ -21,39 +21,45 @@ pub struct PoolSlip {
 
 fn rarity_color(rarity: Rarity) -> u32 {
     match rarity {
-        Rarity::Common => 0xb07a4a,
+        Rarity::Common if current() == Theme::Tenno => 0x774624,
+        Rarity::Uncommon if current() == Theme::Tenno => 0x495568,
+        Rarity::Common => 0xd69565,
         Rarity::Uncommon => 0xb8bec8,
-        Rarity::Rare => GOLD,
+        Rarity::Rare => palette().gold,
     }
 }
 
 impl Render for PoolSlip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let mut slip = div()
+        let mut slip = panel(false)
             .size_full()
             .flex()
             .flex_col()
             .gap(px(2.))
             .px(px(14.))
             .py(px(10.))
-            .bg(rgba(0x0b0c0ee8))
-            .border_1()
-            .border_color(rgb(RULE_CONTROL))
             .child(
                 div()
                     .flex()
                     .justify_between()
-                    .child(register("POOL DE LA SQUAD", 10., PLATINUM_DEEP))
                     .child(register(
-                        format!("MEJOR CARTA ~{}p", relic_plan::plat(self.pool.best_pick)),
+                        "RELIQUIAS DEL ESCUADRÓN",
                         10.,
-                        GOLD,
+                        palette().platinum_deep,
+                    ))
+                    .child(register(
+                        format!(
+                            "MEJOR OPCIÓN ≈ {} pl",
+                            relic_plan::plat(self.pool.best_pick)
+                        ),
+                        10.,
+                        palette().gold,
                     )),
             )
             .child(div().pb(px(4.)).overflow_hidden().child(register(
                 self.pool.relics.join(" · "),
                 8.,
-                PLATINUM_DEEP,
+                palette().platinum_deep,
             )));
         for line in self.pool.lines.iter().take(TOP) {
             slip = slip.child(
@@ -65,34 +71,41 @@ impl Render for PoolSlip {
                     .child(
                         div()
                             .size(px(7.))
+                            .when(current() == Theme::Orokin, |d| d.rounded_full())
                             .flex_none()
                             .bg(rgb(rarity_color(line.rarity))),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .child(mark(line.name.clone(), 13., PLATINUM).truncate()),
+                        div().flex_1().min_w(px(0.)).overflow_hidden().child(
+                            mark(
+                                line.name.replace(" Blueprint", " BP"),
+                                12.,
+                                palette().platinum,
+                            )
+                            .truncate(),
+                        ),
                     )
-                    .child(div().w(px(46.)).flex_none().child(register(
+                    .child(div().w(px(36.)).flex_none().child(register(
                         format!("{:.0}%", line.chance),
                         9.,
-                        PLATINUM_DIM,
+                        palette().platinum_dim,
                     )))
                     .child(
-                        div().w(px(42.)).flex_none().child(register(
+                        div().w(px(50.)).flex_none().child(register(
                             line.platinum
-                                .map_or_else(|| "—".into(), |p| format!("{p}p")),
+                                .map_or_else(|| "—".into(), |p| format!("{p} pl")),
                             11.,
-                            GOLD,
+                            palette().gold,
                         )),
                     )
-                    .child(div().w(px(38.)).flex_none().child(register(
-                        line.ducats.map_or_else(|| "—".into(), |d| format!("{d}d")),
-                        9.,
-                        PLATINUM_DIM,
-                    ))),
+                    .child(
+                        div().w(px(44.)).flex_none().child(register(
+                            line.ducats
+                                .map_or_else(|| "—".into(), |d| format!("{d} duc.")),
+                            9.,
+                            palette().platinum_dim,
+                        )),
+                    ),
             );
         }
         slip

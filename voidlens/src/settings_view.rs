@@ -395,7 +395,7 @@ impl Render for SettingsView {
             ))
             .child(setting(
                 "TEMA",
-                "El tema solo cambia la ventana principal. Los overlays conservan sus colores.",
+                "El tema se aplica al instante a la ventana principal y a los overlays del juego.",
                 self.theme_picker(settings.theme, cx),
             ))
             .child(

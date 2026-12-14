@@ -34,34 +34,40 @@ pub struct HintSlip {
 impl Render for HintSlip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (verdict, color) = match self.hint.matches {
-            Some(true) => ("LA LLEVAS", PLATINUM_DIM),
-            Some(false) => ("NO LA LLEVAS", GOLD),
-            None => ("", PLATINUM_DIM),
+            Some(true) => ("LA LLEVAS", palette().platinum_dim),
+            Some(false) => ("NO LA LLEVAS", palette().gold),
+            None => ("", palette().platinum_dim),
         };
-        div()
+        panel(self.hint.matches == Some(false))
             .size_full()
             .flex()
             .flex_col()
             .justify_center()
             .gap(px(4.))
             .px(px(16.))
-            .bg(rgba(0x0b0c0ee8))
-            .border_1()
-            .border_color(rgb(if self.hint.matches == Some(false) {
-                GOLD_DIM
-            } else {
-                RULE_CONTROL
-            }))
+            .overflow_hidden()
             .child(
                 div()
                     .flex()
                     .justify_between()
-                    .child(register(self.hint.mission.clone(), 10., PLATINUM_DEEP))
-                    .child(register(verdict, 10., color)),
+                    .child(
+                        register(self.hint.mission.clone(), 10., palette().platinum_deep)
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(register(verdict, 10., color).flex_none()),
             )
-            .child(mark(self.hint.suggested.clone(), 17., PLATINUM))
+            .child(
+                mark(self.hint.suggested.clone(), 16., palette().platinum)
+                    .truncate()
+                    .when(current() == Theme::Orokin, |x| x.text_center()),
+            )
             .when(!self.hint.weapons.is_empty(), |slip| {
-                slip.child(register(self.hint.weapons.clone(), 10., PLATINUM_DIM))
+                slip.child(
+                    register(self.hint.weapons.clone(), 10., palette().platinum_dim)
+                        .truncate()
+                        .when(current() == Theme::Orokin, |x| x.text_center()),
+                )
             })
     }
 }

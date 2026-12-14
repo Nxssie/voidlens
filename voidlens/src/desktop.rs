@@ -1,82 +1,8 @@
-//! Main window styling. In-game overlays retain their high-contrast palette.
-pub use crate::settings::Theme;
+//! Main window styling.
 pub use crate::theme::{DUCAT_MARK, PLATINUM_MARK, Rule, cartouche, glyph, ledger_word, rule_for};
+pub use crate::theme::{Theme, apply, current, palette};
 use gpui::{prelude::*, *};
-use std::{
-    cell::Cell,
-    sync::{Arc, LazyLock},
-};
-
-// GPUI renders every desktop view on the app thread. Only the choice is mutable,
-// so drawing a row never needs to take the backend lock.
-thread_local! { static ACTIVE:Cell<Theme>=Cell::default(); }
-pub fn apply(choice: Theme) {
-    ACTIVE.set(choice)
-}
-pub fn current() -> Theme {
-    ACTIVE.get()
-}
-
-pub struct Palette {
-    pub touchstone: u32,
-    pub plate: u32,
-    pub raised: u32,
-    pub well: u32,
-    pub rule: u32,
-    pub rule_control: u32,
-    pub platinum: u32,
-    pub platinum_dim: u32,
-    pub platinum_deep: u32,
-    pub gold: u32,
-    pub gold_dim: u32,
-    pub oxblood: u32,
-}
-pub fn palette() -> &'static Palette {
-    match current() {
-        Theme::Orbiter => &Palette {
-            touchstone: 0x091520,
-            plate: 0x10232d,
-            raised: 0x1b3640,
-            well: 0x071119,
-            rule: 0x304551,
-            rule_control: 0x68848b,
-            platinum: 0xf5f2e6,
-            platinum_dim: 0xc7d4da,
-            platinum_deep: 0xa9bec8,
-            gold: 0xf2d48e,
-            gold_dim: 0xb59c6c,
-            oxblood: 0xef9286,
-        },
-        Theme::Orokin => &Palette {
-            touchstone: 0x080b16,
-            plate: 0x121725,
-            raised: 0x23293b,
-            well: 0x060914,
-            rule: 0x393746,
-            rule_control: 0x887857,
-            platinum: 0xf8efdf,
-            platinum_dim: 0xdccfb7,
-            platinum_deep: 0xb5afaa,
-            gold: 0xf3d494,
-            gold_dim: 0xc4a56a,
-            oxblood: 0xf09c8f,
-        },
-        Theme::Tenno => &Palette {
-            touchstone: 0xe8e7df,
-            plate: 0xdedfd7,
-            raised: 0xc8cfc9,
-            well: 0xf5f4ed,
-            rule: 0xb5bcb4,
-            rule_control: 0x637471,
-            platinum: 0x162426,
-            platinum_dim: 0x30413e,
-            platinum_deep: 0x475853,
-            gold: 0xa8321c,
-            gold_dim: 0x923620,
-            oxblood: 0x94251c,
-        },
-    }
-}
+use std::sync::{Arc, LazyLock};
 
 pub fn backdrop() -> Div {
     static ORBITER: LazyLock<Arc<Image>> = LazyLock::new(|| {

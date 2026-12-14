@@ -3,20 +3,104 @@ use crate::reward_set::Glyph;
 use gpui::{prelude::*, *};
 use std::sync::{Arc, LazyLock};
 
-pub const TOUCHSTONE: u32 = 0x0b0c0e;
-pub const PLATE: u32 = 0x131417;
-pub const RAISED: u32 = 0x1a1c20;
-pub const RULE: u32 = 0x2a2d33;
-pub const RULE_CONTROL: u32 = 0x6b7079;
-pub const PLATINUM: u32 = 0xe8ebef;
-pub const PLATINUM_DIM: u32 = 0x9aa1ab;
-pub const PLATINUM_DEEP: u32 = 0x868d97;
-pub const GOLD: u32 = 0xd8b04a;
-pub const GOLD_DIM: u32 = 0xa8863a;
-pub const OXBLOOD: u32 = 0xdd6f60;
+pub use crate::settings::Theme;
+use std::cell::Cell;
+// GPUI renders all windows on the app thread. Only the choice is mutable,
+// so drawing a row never needs to take the backend lock.
+thread_local! { static ACTIVE:Cell<Theme>=Cell::default(); }
+pub fn apply(choice: Theme) {
+    ACTIVE.set(choice)
+}
+pub fn current() -> Theme {
+    ACTIVE.get()
+}
 
-/// Every label: tracked monospace.
-pub const REGISTER: &str = "DejaVu Sans Mono";
+pub struct Palette {
+    pub touchstone: u32,
+    pub plate: u32,
+    pub raised: u32,
+    pub well: u32,
+    pub rule: u32,
+    pub rule_control: u32,
+    pub platinum: u32,
+    pub platinum_dim: u32,
+    pub platinum_deep: u32,
+    pub gold: u32,
+    pub gold_dim: u32,
+    pub oxblood: u32,
+}
+pub fn palette() -> &'static Palette {
+    match current() {
+        Theme::Orbiter => &Palette {
+            touchstone: 0x091520,
+            plate: 0x10232d,
+            raised: 0x1b3640,
+            well: 0x071119,
+            rule: 0x304551,
+            rule_control: 0x68848b,
+            platinum: 0xf5f2e6,
+            platinum_dim: 0xc7d4da,
+            platinum_deep: 0xa9bec8,
+            gold: 0xf2d48e,
+            gold_dim: 0xb59c6c,
+            oxblood: 0xef9286,
+        },
+        Theme::Orokin => &Palette {
+            touchstone: 0x080b16,
+            plate: 0x121725,
+            raised: 0x23293b,
+            well: 0x060914,
+            rule: 0x393746,
+            rule_control: 0x887857,
+            platinum: 0xf8efdf,
+            platinum_dim: 0xdccfb7,
+            platinum_deep: 0xb5afaa,
+            gold: 0xf3d494,
+            gold_dim: 0xc4a56a,
+            oxblood: 0xf09c8f,
+        },
+        Theme::Tenno => &Palette {
+            touchstone: 0xe8e7df,
+            plate: 0xdedfd7,
+            raised: 0xc8cfc9,
+            well: 0xf5f4ed,
+            rule: 0xb5bcb4,
+            rule_control: 0x637471,
+            platinum: 0x162426,
+            platinum_dim: 0x30413e,
+            platinum_deep: 0x475853,
+            gold: 0xa8321c,
+            gold_dim: 0x923620,
+            oxblood: 0x94251c,
+        },
+    }
+}
+
+/// A quiet backing keeps text readable over both the bright rewards screen and dark missions.
+pub fn panel(emphasis: bool) -> Div {
+    let p = palette();
+    let edge = if emphasis { p.gold } else { p.rule_control };
+    let sheet = div()
+        .text_color(rgb(p.platinum))
+        .bg(Hsla::from(rgb(p.touchstone)).opacity(0.96));
+    match current() {
+        Theme::Orbiter => sheet
+            .border_l_2()
+            .border_color(rgb(edge))
+            .bg(linear_gradient(
+                110.,
+                linear_color_stop(Hsla::from(rgb(p.plate)).opacity(0.98), 0.),
+                linear_color_stop(Hsla::from(rgb(p.well)).opacity(0.94), 1.),
+            )),
+        Theme::Orokin => sheet.border_y_1().border_color(rgb(edge)),
+        Theme::Tenno => {
+            sheet
+                .border_t_2()
+                .border_color(rgb(if emphasis { p.gold } else { p.platinum }))
+        }
+    }
+}
+
 /// Marks and figures: a grotesque set bold in caps.
 pub const MARK: &str = "DejaVu Sans";
 
@@ -63,10 +147,10 @@ pub fn part_art(file: &str) -> Option<Arc<Image>> {
         .map(|(_, image)| image.clone())
 }
 
-/// A tracked monospace label, the register's voice.
+/// Compact labels for the smallest supported reward cards.
 pub fn register(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
     div()
-        .font_family(REGISTER)
+        .font_family("Cantarell")
         .text_size(px(size))
         .line_height(px(size + 3.))
         .font_weight(FontWeight::BOLD)
@@ -75,27 +159,28 @@ pub fn register(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
         .child(text.into())
 }
 
-/// A mark struck at display scale: bold caps.
+/// A short overlay headline.
 pub fn mark(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
     div()
-        .font_family(MARK)
+        .font_family(if current() == Theme::Orokin {
+            "DejaVu Serif"
+        } else {
+            MARK
+        })
         .text_size(px(size))
-        .line_height(px((size * 0.96).round()))
+        .line_height(px(size + 2.))
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(color))
         .child(text.into())
 }
 
-/// A struck hallmark chip: a dark lip along the top edge, as `.hallmark` in the Tauri app.
+/// A single status flag.
 pub fn hallmark(text: impl Into<SharedString>, color: u32, ground: impl Into<Hsla>) -> Div {
     div()
         .flex_none()
-        .px(px(5.))
-        .pt(px(2.))
-        .pb(px(3.))
+        .px(px(3.))
+        .py(px(2.))
         .bg(ground.into())
-        .border_t_1()
-        .border_color(rgba(0x0000006b))
         .child(register(text, 8., color))
 }
 
@@ -158,12 +243,13 @@ pub fn glyph(glyph: Glyph, size: f32, opacity: f32) -> AnyElement {
             .opacity(opacity)
             .into_any_element();
     }
+    let color = Hsla::from(rgb(palette().platinum)).opacity(opacity);
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let scale = f32::from(bounds.size.width) / 24.;
             let at = |x: f32, y: f32| point(px(x * scale), px(y * scale));
-            let color = Hsla::from(rgb(PLATINUM)).opacity(opacity);
+
             if glyph == Glyph::Blueprint {
                 let mut sheet = PathBuilder::stroke(px(1.5));
                 sheet.move_to(at(4., 1.));

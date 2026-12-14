@@ -11,7 +11,7 @@ use crate::{
     kiosk_geometry,
     kiosk_view::{CellChip, KioskView, MasteryStatus},
     overlay_window::{self, WindowRect},
-    theme::{MARK, PLATINUM_DIM, PLATINUM_MARK},
+    theme::{MARK, PLATINUM_MARK, Theme, current, palette},
 };
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
@@ -35,13 +35,6 @@ const MARK_RATIO: f32 = 163.0 / 160.0;
 /// this many consecutive unreadable looks, so isolated misses cost nothing and a dialog over
 /// the pane still fades them within a few ticks.
 const NULL_STREAK_TO_FADE: u32 = 3;
-
-/// The glass plate every chip sits on (`rgb(8 16 26 / 84%)` with a 35% steel hairline), and its
-/// ink. The kiosk is drawn over the game, not over the register's touchstone, so it keeps the
-/// Tauri overlay's own plate instead of the collection window's basalt.
-const GLASS: u32 = 0x08101ad6;
-const GLASS_EDGE: u32 = 0x78b4dc59;
-const INK: u32 = 0xdeecfc;
 
 const UNMASTERED: &str = "SIN DOMINAR";
 const NO_LIVE_INVENTORY: &str = "DOMINIO: SIN INVENTARIO EN VIVO";
@@ -134,13 +127,17 @@ impl KioskWindow {
             .flex_none()
             .px(px(5. * s))
             .py(px(2. * s))
-            .rounded(px(4. * s))
-            .bg(rgba(GLASS))
+            .when(current() == Theme::Orbiter, |chip| chip.rounded(px(4. * s)))
+            .bg(Hsla::from(rgb(palette().touchstone)).opacity(0.94))
             .border_1()
-            .border_color(rgba(GLASS_EDGE))
+            .border_color(rgb(if current() == Theme::Orbiter {
+                palette().rule_control
+            } else {
+                palette().gold
+            }))
             .font_family(MARK)
             .font_weight(FontWeight::BOLD)
-            .text_color(rgb(INK))
+            .text_color(rgb(palette().platinum))
             .whitespace_nowrap()
     }
 
@@ -172,7 +169,7 @@ impl KioskWindow {
             let run = TextRun {
                 len: text.len(),
                 font,
-                color: rgb(INK).into(),
+                color: rgb(palette().platinum).into(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -205,7 +202,7 @@ impl KioskWindow {
             .gap(px(gap))
             .child(Self::text(UNMASTERED, 10. * s))
             .when(show_fraction, |strip| {
-                strip.child(Self::text(fraction, 11. * s).text_color(rgb(PLATINUM_DIM)))
+                strip.child(Self::text(fraction, 11. * s).text_color(rgb(palette().platinum_dim)))
             })
             .when(show_mark, |strip| strip.child(Self::mark(14. * s)))
             .child(Self::text(price, 15. * s))
@@ -272,14 +269,9 @@ impl Render for KioskWindow {
         // The note fades with the chips: an overlay whose numbers have gone unreadable has no
         // standing to claim anything is missing.
         let note = (view.mastery_status == MasteryStatus::Unavailable).then(|| {
-            div()
-                .absolute()
+            Self::plate(s)
                 .left(px(NOTE_LEFT * s))
                 .top(px(NOTE_TOP * s))
-                .font_family(MARK)
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(INK))
-                .whitespace_nowrap()
                 .child(Self::text(NO_LIVE_INVENTORY, 10. * s))
         });
         root.child(
