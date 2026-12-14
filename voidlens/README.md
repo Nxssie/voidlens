@@ -64,6 +64,9 @@ Al primer arranque se elige el **acceso**, y nada se lee de Warframe hasta confi
 - **Completo**: añade la sincronización del inventario. Lee de la memoria del juego, en solo
   lectura, el ID de cuenta y un nonce, y con ellos descarga el inventario de
   `mobile.warframe.com`. Requiere `ptrace_scope` 0 (`sudo sysctl kernel.yama.ptrace_scope=0`).
+  Se lee una sola vez por sesión del juego, al detectar el proceso, y cuando pulsas
+  **Sincronizar**. Elegir un nodo, cargar una misión o terminarla no vuelve a leer el juego: las
+  recompensas de la sesión aparecen en la siguiente sesión o con una sincronización manual.
 
 **Inventario** muestra lo sincronizado con su maestría y valor. **Mercado** vincula una cuenta
 de warframe.market para ver, crear, editar y retirar órdenes y fijar la presencia.
@@ -71,9 +74,10 @@ de warframe.market para ver, crear, editar y retirar órdenes y fijar la presenc
 **Acerca de** completan la app, con aviso de versiones nuevas.
 
 **Arsenal** lista tus configuraciones guardadas (se leen del inventario al sincronizar) y cuál
-usas en cada tipo de misión, solo y contra cada facción. Void Lens lo aprende de la configuración que
-llevas al cargar cada misión, y puedes fijar una a mano. Al cargar una misión, una franja sobre
-el juego que deja pasar los clics te dice cuál toca si no la llevas. Void Lens nunca cambia tu
+usas en cada tipo de misión, solo y contra cada facción. La fijas a mano; las reglas aprendidas
+en versiones anteriores se conservan, pero ya no se aprenden nuevas porque el juego se lee una vez
+por sesión y al cargar una misión no se sabe qué llevas. Al elegir un nodo, una franja sobre el
+juego que deja pasar los clics te dice cuál toca si no llevas la equipada al sincronizar. Void Lens nunca cambia tu
 configuración. Los nombres y facciones de los nodos salen de la tabla `solNodes.json` de WFCD.
 
 **Reliquias** valora cada reliquia del inventario: lo que paga de media en platino y en ducados,

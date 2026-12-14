@@ -189,7 +189,7 @@ impl Render for ArsenalView {
                 .justify_between()
                 .child(mark("POR TIPO DE MISIÓN", 24., palette().platinum))
                 .child(div().max_w(px(380.)).child(prose(
-                    "Aprendida: la que llevabas en las misiones de ese tipo, y contra cada facción. La regla de la facción va antes que la del tipo. Fíjala con las flechas; AUTO vuelve a lo aprendido.",
+                    "Fíjala con las flechas. La regla de la facción va antes que la del tipo. AUTO vuelve a lo aprendido en versiones anteriores, si lo hay; ya no se aprende de cada misión.",
                 ))),
         );
         let mut table = div()
