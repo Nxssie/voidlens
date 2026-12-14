@@ -406,14 +406,25 @@ impl PlanSort {
 }
 
 pub fn sort(rows: &mut [PlanRow], by: PlanSort) {
+    sort_then(rows, by, None)
+}
+
+/// Sort by `by`, settle its ties by `then` when given, and the rest by name. Count first and
+/// platinum second answers which relics to open first: the ones held most, the richest of those.
+pub fn sort_then(rows: &mut [PlanRow], by: PlanSort, then: Option<PlanSort>) {
     let name = |a: &PlanRow, b: &PlanRow| {
         (a.era, &a.name, a.refinement).cmp(&(b.era, &b.name, b.refinement))
     };
-    rows.sort_by(|a, b| match by {
-        PlanSort::Platinum => b.platinum.total_cmp(&a.platinum).then(name(a, b)),
-        PlanSort::Ducats => b.ducats.total_cmp(&a.ducats).then(name(a, b)),
-        PlanSort::Count => b.count.cmp(&a.count).then(name(a, b)),
+    let key = |sort: PlanSort, a: &PlanRow, b: &PlanRow| match sort {
+        PlanSort::Platinum => b.platinum.total_cmp(&a.platinum),
+        PlanSort::Ducats => b.ducats.total_cmp(&a.ducats),
+        PlanSort::Count => b.count.cmp(&a.count),
         PlanSort::Name => name(a, b),
+    };
+    rows.sort_by(|a, b| {
+        key(by, a, b)
+            .then_with(|| then.map_or(std::cmp::Ordering::Equal, |then| key(then, a, b)))
+            .then_with(|| name(a, b))
     });
 }
 
@@ -760,5 +771,15 @@ mod tests {
         assert_eq!(rows[0].name, "Lith S14");
         sort(&mut rows, PlanSort::Count);
         assert_eq!(rows[0].name, "Axi B6");
+    }
+
+    #[test]
+    fn a_second_order_settles_the_first_one_s_ties() {
+        let table = table();
+        let mut rows = plan(&table, &[(S14.into(), 2), (B6.into(), 2)], &Prices);
+        sort_then(&mut rows, PlanSort::Count, Some(PlanSort::Platinum));
+        assert!(rows[0].platinum >= rows[1].platinum);
+        sort_then(&mut rows, PlanSort::Count, Some(PlanSort::Name));
+        assert_eq!(rows[0].name, "Lith S14");
     }
 }

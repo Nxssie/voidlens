@@ -22,6 +22,8 @@ pub struct RelicsView {
     rows: Vec<PlanRow>,
     owned: HashMap<String, u32>,
     sort: PlanSort,
+    /// The order that settles the first one's ties, if any.
+    then: Option<PlanSort>,
     era: Option<Era>,
     vaulted_only: bool,
     page: usize,
@@ -76,6 +78,7 @@ impl RelicsView {
             rows: Vec::new(),
             owned: HashMap::new(),
             sort: PlanSort::default(),
+            then: None,
             era: None,
             vaulted_only: false,
             page: 0,
@@ -108,7 +111,7 @@ impl RelicsView {
                 v.table = loaded.table;
                 v.rows = loaded.rows;
                 v.owned = loaded.owned;
-                relic_plan::sort(&mut v.rows, v.sort);
+                relic_plan::sort_then(&mut v.rows, v.sort, v.then);
                 cx.notify();
             });
         })
@@ -131,10 +134,12 @@ impl RelicsView {
             .collect()
     }
 
-    fn set_sort(&mut self, sort: PlanSort, cx: &mut Context<Self>) {
+    fn set_sort(&mut self, sort: PlanSort, then: Option<PlanSort>, cx: &mut Context<Self>) {
         self.sort = sort;
+        // A second order equal to the first adds nothing.
+        self.then = then.filter(|then| *then != sort);
         self.page = 0;
-        relic_plan::sort(&mut self.rows, sort);
+        relic_plan::sort_then(&mut self.rows, self.sort, self.then);
         cx.notify()
     }
 
@@ -489,7 +494,33 @@ impl Render for RelicsView {
                     sort.label(),
                     self.sort == sort,
                 )
-                .on_click(cx.listener(move |v, _, _, cx| v.set_sort(sort, cx))),
+                .on_click(cx.listener(move |v, _, _, cx| v.set_sort(sort, v.then, cx))),
+            );
+        }
+        // Ties under the first order, settled by a second: count, then platinum, says which relics
+        // to open first. Name already breaks the last ties, so it is not offered here.
+        sorts = sorts.child(
+            register("LUEGO", 8., palette().platinum_deep)
+                .ml(px(10.))
+                .mr(px(4.)),
+        );
+        for then in [None]
+            .into_iter()
+            .chain(
+                PlanSort::ALL
+                    .into_iter()
+                    .filter(|s| *s != PlanSort::Name)
+                    .map(Some),
+            )
+            .filter(|then| *then != Some(self.sort))
+        {
+            sorts = sorts.child(
+                chip(
+                    SharedString::from(format!("then-{}", then.map_or("none", PlanSort::label))),
+                    then.map_or("—", PlanSort::label),
+                    self.then == then,
+                )
+                .on_click(cx.listener(move |v, _, _, cx| v.set_sort(v.sort, then, cx))),
             );
         }
         sheet = sheet.child(
