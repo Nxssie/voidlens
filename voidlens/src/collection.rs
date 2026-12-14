@@ -929,32 +929,43 @@ impl Collection {
             (Column::Ducats, "Ducados", 62.),
             (Column::Quantity, "Cantidad", 76.),
         ] {
-            let arrow = match self.sort {
-                (c, true) if c == column => " ↓",
-                (c, false) if c == column => " ↑",
-                _ => "",
-            };
+            let active = self.sort.0 == column;
+            // Keep the label anchored when the sort indicator moves between columns.
             row = row.child(
-                register(
-                    format!("{label}{arrow}"),
-                    11.,
-                    if arrow.is_empty() {
-                        palette().platinum_dim
-                    } else {
+                div()
+                    .id(label)
+                    .flex_none()
+                    .w(px(width))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .font_family(REGISTER)
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .whitespace_nowrap()
+                    .text_color(rgb(if active {
                         palette().gold
-                    },
-                )
-                .id(label)
-                .w(px(width))
-                .text_right()
-                .cursor_pointer()
-                .hover(|x| x.text_color(rgb(palette().gold)))
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.sort = (column, v.sort.0 != column || !v.sort.1);
-                    v.page = 0;
-                    v.selected = 0;
-                    v.inspect(cx);
-                })),
+                    } else {
+                        palette().platinum_dim
+                    }))
+                    .child(label)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(12.))
+                            .text_center()
+                            .when(active, |slot| {
+                                slot.child(if self.sort.1 { "↓" } else { "↑" })
+                            }),
+                    )
+                    .cursor_pointer()
+                    .hover(|x| x.text_color(rgb(palette().gold)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.sort = (column, v.sort.0 != column || !v.sort.1);
+                        v.page = 0;
+                        v.selected = 0;
+                        v.inspect(cx);
+                    })),
             );
         }
         row
@@ -1969,7 +1980,9 @@ impl Collection {
                     .max_w_full()
                     .truncate(),
                 )
-                .child(marks.max_w_full().min_h(px(30.)))
+                // Component, sale advice and mastery each take 15 px, with two 2 px gaps.
+                // Keep the next row still when new advice arrives or the grid is sorted.
+                .child(marks.max_w_full().min_h(px(49.)))
                 .child(register(
                     format!(
                         "{} pl  ·  {} duc.",
