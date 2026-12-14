@@ -107,11 +107,12 @@ pub fn stamp(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Statefu
         .text_color(rgb(palette().platinum))
         .whitespace_nowrap()
         .child(text.into())
+        // GPUI does not carry a hover text colour down to the label, so a gold fill left light
+        // text on gold. The hover lifts the plate and lights the edge; the label keeps its ink.
         .hover(|style| {
             style
-                .bg(rgb(palette().gold))
+                .bg(rgb(palette().raised))
                 .border_color(rgb(palette().gold))
-                .text_color(rgb(palette().touchstone))
         })
 }
 
