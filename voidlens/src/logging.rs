@@ -116,7 +116,9 @@ pub fn init(data: &Path) {
     log::set_max_level(own.max(LevelFilter::Warn));
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        log::error!(target: "voidlens::panic", "{info}");
+        // The stack names the caller: a panic inside GPUI says nothing about who reached it.
+        let stack = std::backtrace::Backtrace::force_capture();
+        log::error!(target: "voidlens::panic", "{info}\n{stack}");
         log::logger().flush();
         default(info);
     }));

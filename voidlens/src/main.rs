@@ -4,11 +4,13 @@ mod backend;
 mod catalog;
 mod chart;
 use gpui::{
-    App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    App, AppContext, Application, Bounds, TitlebarOptions, WindowBackgroundAppearance,
+    WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
 mod collection;
 mod diagnostics_view;
 mod ee_log;
+mod frame;
 mod hint_window;
 mod instance;
 mod inventory;
@@ -121,6 +123,9 @@ fn main() -> anyhow::Result<()> {
                         title: Some(WINDOW_TITLE.into()),
                         ..Default::default()
                     }),
+                    // Void Lens draws its own title strip and border; see `frame`.
+                    window_decorations: Some(WindowDecorations::Client),
+                    window_background: WindowBackgroundAppearance::Transparent,
                     ..Default::default()
                 },
                 |window, cx| {
@@ -128,7 +133,9 @@ fn main() -> anyhow::Result<()> {
                     // X11 window managers decode the UTF-8 title as Latin-1 ("VigÃ­a"). Setting it
                     // again also writes _NET_WM_NAME (UTF8_STRING), which is the property they read.
                     window.set_window_title(WINDOW_TITLE);
-                    cx.new(|cx| collection::Collection::start(dir, backend, window, cx))
+                    let content =
+                        cx.new(|cx| collection::Collection::start(dir, backend, window, cx));
+                    cx.new(|_| frame::Frame::new(WINDOW_TITLE, content))
                 },
             )
             .expect("No se pudo abrir la colección");
