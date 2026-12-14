@@ -278,7 +278,16 @@ impl Collection {
             }
         })
         .detach();
-        cx.on_release(|_, cx| cx.quit()).detach();
+        // The collection goes when its window does. A close from the window manager runs inside
+        // GPUI's X11 event handler, which still holds the client's state, and quitting from there
+        // borrows it again ("RefCell already borrowed"). Quit on the next turn of the loop instead.
+        cx.on_release(|_, cx| {
+            cx.spawn(async |cx| {
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        })
+        .detach();
         let inventory = cx.new(|cx| InventoryView::new(dir.clone(), backend.clone(), cx));
         cx.subscribe(&inventory, |v, _, _: &OpenAccess, cx| {
             v.proposed = Some(Access::Full);
