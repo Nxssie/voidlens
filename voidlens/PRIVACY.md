@@ -69,7 +69,8 @@ En reposo, sin la presencia de warframe.market activada, Void Lens no mantiene c
 
 ## Qué guarda en disco
 
-Todo en `${XDG_DATA_HOME:-~/.local/share}/voidlens`. La lista completa de archivos está en el
+Todo en `${XDG_DATA_HOME:-~/.local/share}/voidlens`. Void Lens deja la carpeta con permisos
+`700` en cada arranque, así que otros usuarios del equipo no pueden entrar en ella. La lista completa de archivos está en el
 [README](README.md#datos-y-caché).
 
 - **Inventario sincronizado** y un historial de sincronizaciones (fecha, origen y número de

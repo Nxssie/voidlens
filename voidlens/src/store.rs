@@ -48,8 +48,17 @@ fn db(dir: &Path) -> Result<Connection> {
 }
 pub fn init(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
+    restrict(dir)?;
     db(dir)?.execute_batch("CREATE TABLE IF NOT EXISTS parts(name TEXT PRIMARY KEY, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 0 AND 4294967295));")?;
     Ok(())
+}
+/// The folder holds the synced inventory, loadouts, the log and possibly the warframe.market token:
+/// only the player's user may enter it. Applied on every start, so a folder an older build made
+/// with the default mode is tightened too.
+fn restrict(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("No se pudieron restringir los permisos de {}", dir.display()))
 }
 pub fn parts(dir: &Path) -> Result<Vec<(String, u32)>> {
     let db = db(dir)?;
@@ -313,6 +322,17 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn init_closes_the_folder_to_other_users() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("voidlens");
+        fs::create_dir_all(&dir)?;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+        init(&dir)?;
+        assert_eq!(fs::metadata(&dir)?.permissions().mode() & 0o777, 0o700);
+        Ok(())
+    }
     #[test]
     fn import_is_optional_idempotent_and_preserves_edits() -> Result<()> {
         let tmp = tempfile::tempdir()?;
