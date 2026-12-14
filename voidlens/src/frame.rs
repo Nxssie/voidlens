@@ -10,6 +10,8 @@ use gpui::{prelude::*, *};
 const EDGE: f32 = 8.;
 const STRIP: f32 = 34.;
 const BUTTON: f32 = 46.;
+/// Corner rounding while the window floats; a side tiled against the screen stays square.
+const RADIUS: f32 = 10.;
 
 pub struct Frame {
     title: SharedString,
@@ -63,7 +65,7 @@ enum Control {
 }
 
 /// The three window controls, drawn as strokes in the register's colours rather than icons.
-fn control(kind: Control, zoomed: bool) -> impl IntoElement {
+fn control(kind: Control, zoomed: bool, corner: Pixels) -> impl IntoElement {
     let glyph = match kind {
         Control::Minimize => div().w(px(10.)).h(px(1.)).bg(rgb(PLATINUM_DIM)),
         Control::Zoom if zoomed => div()
@@ -100,6 +102,8 @@ fn control(kind: Control, zoomed: bool) -> impl IntoElement {
         .items_center()
         .justify_center()
         .cursor(CursorStyle::Arrow)
+        // The close button sits in the rounded corner, so its hover fill follows it.
+        .when(matches!(kind, Control::Close), |div| div.rounded_tr(corner))
         .hover(move |style| match kind {
             Control::Close => style.bg(rgb(OXBLOOD)),
             _ => style.bg(rgb(RAISED)),
@@ -123,6 +127,21 @@ impl Render for Frame {
         let floating = !tiling.is_tiled();
         window.set_client_inset(if floating { edge } else { px(0.) });
         let zoomed = window.is_maximized();
+        let round = |square: bool| {
+            if square || !floating {
+                px(0.)
+            } else {
+                px(RADIUS)
+            }
+        };
+        let (top_left, top_right) = (
+            round(tiling.top || tiling.left),
+            round(tiling.top || tiling.right),
+        );
+        let (bottom_left, bottom_right) = (
+            round(tiling.bottom || tiling.left),
+            round(tiling.bottom || tiling.right),
+        );
 
         let strip = div()
             .id("frame-strip")
@@ -131,6 +150,8 @@ impl Render for Frame {
             .flex()
             .items_center()
             .bg(rgb(TOUCHSTONE))
+            .rounded_tl(top_left)
+            .rounded_tr(top_right)
             .border_b_1()
             .border_color(rgb(RULE))
             .on_mouse_down(MouseButton::Left, |event, window, _| {
@@ -153,9 +174,9 @@ impl Render for Frame {
                     .child(div().size(px(6.)).bg(rgb(GOLD)))
                     .child(register(self.title.to_uppercase(), 10., PLATINUM_DIM)),
             )
-            .child(control(Control::Minimize, zoomed))
-            .child(control(Control::Zoom, zoomed))
-            .child(control(Control::Close, zoomed));
+            .child(control(Control::Minimize, zoomed, top_right))
+            .child(control(Control::Zoom, zoomed, top_right))
+            .child(control(Control::Close, zoomed, top_right));
 
         let body = div()
             .size_full()
@@ -163,6 +184,10 @@ impl Render for Frame {
             .flex_col()
             .overflow_hidden()
             .bg(rgb(TOUCHSTONE))
+            .rounded_tl(top_left)
+            .rounded_tr(top_right)
+            .rounded_bl(bottom_left)
+            .rounded_br(bottom_right)
             .cursor(CursorStyle::Arrow)
             // Inside the frame the pointer belongs to the content, not to the resize band.
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
@@ -185,6 +210,9 @@ impl Render for Frame {
                     .flex_1()
                     .min_h_0()
                     .relative()
+                    // Clipping is square, so the content stops short of the rounded bottom
+                    // corners and the body's own fill draws them.
+                    .mb(bottom_left.max(bottom_right))
                     .child(self.content.clone()),
             );
 
