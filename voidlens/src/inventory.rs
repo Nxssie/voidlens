@@ -320,9 +320,9 @@ pub fn select<R: Row>(rows: &[R], filters: &Filters) -> Vec<usize> {
     kept
 }
 
-/// The number of pages for a count of rows, never fewer than one.
-pub fn pages(count: usize) -> usize {
-    count.div_ceil(PAGE).max(1)
+/// The number of pages for a count of rows at a page size, never fewer than one.
+pub fn pages(count: usize, size: usize) -> usize {
+    count.div_ceil(size.max(1)).max(1)
 }
 
 #[cfg(test)]
@@ -581,7 +581,7 @@ mod tests {
             },
         );
         assert_eq!(platinum, [0, 1]);
-        assert_eq!(pages(0), 1);
-        assert_eq!(pages(PAGE + 1), 2);
+        assert_eq!(pages(0, PAGE), 1);
+        assert_eq!(pages(PAGE + 1, PAGE), 2);
     }
 }

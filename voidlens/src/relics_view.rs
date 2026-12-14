@@ -25,6 +25,8 @@ pub struct RelicsView {
     era: Option<Era>,
     vaulted_only: bool,
     page: usize,
+    /// Rows per page, fitted to the window height at each render.
+    page_size: usize,
     open: Option<String>,
     loading: bool,
     loaded: bool,
@@ -77,6 +79,7 @@ impl RelicsView {
             era: None,
             vaulted_only: false,
             page: 0,
+            page_size: PAGE,
             open: None,
             loading: false,
             loaded: false,
@@ -384,7 +387,14 @@ impl RelicsView {
 }
 
 impl Render for RelicsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Masthead, title, filters, table head and pager; a row stands 37 px.
+        let height = f32::from(window.viewport_size().height) - 500.;
+        let rows = ((height.max(0.) / 37.).floor() as usize).clamp(10, 60);
+        if rows != self.page_size {
+            self.page = self.page * self.page_size / rows;
+            self.page_size = rows;
+        }
         let mut sheet = div().flex().flex_col().gap(px(18.)).child(
             div()
                 .flex()
@@ -492,7 +502,7 @@ impl Render for RelicsView {
                 .child(sorts),
         );
         let visible = self.visible();
-        let pages = visible.len().div_ceil(PAGE).max(1);
+        let pages = visible.len().div_ceil(self.page_size).max(1);
         let page = self.page.min(pages - 1);
         let mut table = div()
             .flex()
@@ -503,8 +513,8 @@ impl Render for RelicsView {
             .child(heading_row());
         let shown = visible
             .iter()
-            .skip(page * PAGE)
-            .take(PAGE)
+            .skip(page * self.page_size)
+            .take(self.page_size)
             .map(|row| (*row).clone())
             .collect::<Vec<_>>();
         let count = visible.len();
@@ -522,8 +532,8 @@ impl Render for RelicsView {
                     .child(register(
                         format!(
                             "{}–{} DE {count}",
-                            page * PAGE + 1,
-                            (page * PAGE + PAGE).min(count)
+                            page * self.page_size + 1,
+                            (page * self.page_size + self.page_size).min(count)
                         ),
                         9.,
                         palette().platinum_deep,

@@ -32,6 +32,7 @@ use std::{
 };
 use warframe_acquisition::{PriceHistoryHttp, RequestPacer, SellAdvice, SellVerdict, advise};
 use warframe_domain::MasteryMark;
+/// Pieces per page before the first render measures the window.
 const PAGE: usize = 8;
 
 fn navigation_tab(id: &'static str, active: bool) -> Stateful<Div> {
@@ -131,6 +132,9 @@ pub struct Collection {
     dir: PathBuf,
     parts: Vec<Part>,
     page: usize,
+    /// Pieces per page and per grid row, fitted to the window at each render.
+    page_size: usize,
+    grid_columns: usize,
     selected: usize,
     tab: Tab,
     sort: (Column, bool),
@@ -190,8 +194,6 @@ enum BackendEvent {
     Synced(SyncOutcome),
 }
 
-/// The widest the masthead and pages grow. Past it a wide window gains margins, not gaps.
-const CONTENT_MAX: f32 = 1760.;
 /// How often the sync watcher looks for a new game session.
 const SYNC_POLL: Duration = Duration::from_secs(20);
 /// How long the squad's relics must stop loading before the pool goes up, and how long it stays.
@@ -334,6 +336,8 @@ impl Collection {
             dir,
             parts: vec![],
             page: 0,
+            page_size: PAGE,
+            grid_columns: 4,
             selected: 0,
             tab: Tab::Spare,
             sort: (Column::Price, true),
@@ -941,7 +945,7 @@ impl Collection {
                 } else {
                     self.selected.saturating_sub(1)
                 };
-                self.page = self.selected / PAGE;
+                self.page = self.selected / self.page_size;
                 self.inspect(cx);
                 return;
             }
@@ -968,6 +972,37 @@ impl Collection {
             });
         })
         .detach();
+    }
+    /// Fit the register to the window: as many rows as the height leaves room for, and in the
+    /// grid and the carousel as many pieces across as the width does. The selection keeps its
+    /// page when the size changes.
+    fn fit_page(&mut self, viewport: Size<Pixels>) {
+        let width = f32::from(viewport.width) - 64.;
+        // Masthead, search, sort line, pager, price line and the figures band.
+        let height = f32::from(viewport.height) - 470.;
+        let fit = |space: f32, step: f32, low: usize, high: usize| {
+            ((space / step).floor().max(0.) as usize).clamp(low, high)
+        };
+        let (columns, size) = match current() {
+            // A list beside the detail card: one row per piece.
+            Theme::Orbiter => (1, fit(height, 59., 6, 40)),
+            // A grid beside the detail card.
+            Theme::Tenno => {
+                let columns = fit(width - 270., 250., 3, 12);
+                // A tile with its stepper stands about 212 px; the grid opens 90 px lower.
+                (columns, columns * fit(height - 90., 212., 2, 10))
+            }
+            // One carousel row under the showcase.
+            Theme::Orokin => {
+                let columns = fit(width, 215., 6, 16);
+                (columns, columns)
+            }
+        };
+        if (columns, size) != (self.grid_columns, self.page_size) {
+            self.grid_columns = columns;
+            self.page_size = size;
+            self.page = self.selected / size;
+        }
     }
     fn inspect(&mut self, cx: &mut Context<Self>) {
         cx.notify();
@@ -997,12 +1032,14 @@ impl Collection {
             part.quantity = q
         }
         let visible = self.visible();
-        self.page = self.page.min(visible.len().saturating_sub(1) / PAGE);
+        self.page = self
+            .page
+            .min(visible.len().saturating_sub(1) / self.page_size);
         self.selected = visible
             .iter()
             .position(|&i| i == index)
-            .unwrap_or(self.page * PAGE);
-        self.page = self.selected / PAGE;
+            .unwrap_or(self.page * self.page_size);
+        self.page = self.selected / self.page_size;
         self.inspect(cx)
     }
 }
@@ -1378,7 +1415,6 @@ impl Collection {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(CONTENT_MAX))
                     .flex()
                     .items_center()
                     .gap(px(16.))
@@ -1484,7 +1520,6 @@ impl Collection {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(CONTENT_MAX))
                     .flex()
                     .gap(px(14.))
                     .px(px(25.))
@@ -2034,15 +2069,16 @@ impl Collection {
 }
 
 impl Render for Collection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fit_page(window.viewport_size());
         let visible = self.visible();
         let count = visible.len();
-        let pages = count.div_ceil(PAGE).max(1);
+        let pages = count.div_ceil(self.page_size).max(1);
         let shown = visible
             .iter()
             .copied()
-            .skip(self.page * PAGE)
-            .take(PAGE)
+            .skip(self.page * self.page_size)
+            .take(self.page_size)
             .collect::<Vec<_>>();
         self.request_thumbs(&shown);
 
@@ -2082,8 +2118,12 @@ impl Render for Collection {
                 v.inspect(cx)
             }));
 
-        let first = if count == 0 { 0 } else { self.page * PAGE + 1 };
-        let last = (self.page * PAGE + PAGE).min(count);
+        let first = if count == 0 {
+            0
+        } else {
+            self.page * self.page_size + 1
+        };
+        let last = (self.page * self.page_size + self.page_size).min(count);
         let register_line = div()
             .flex()
             .items_center()
@@ -2120,13 +2160,13 @@ impl Render for Collection {
             let mut rows = div().flex().flex_col();
             let columns = match current() {
                 Theme::Orbiter => 1,
-                Theme::Orokin => PAGE,
-                Theme::Tenno => 4,
+                Theme::Orokin => self.page_size,
+                Theme::Tenno => self.grid_columns,
             };
             for (row, chunk) in shown.chunks(columns).enumerate() {
                 let mut strip = div().flex().w_full();
                 for (col, &index) in chunk.iter().enumerate() {
-                    let pos = self.page * PAGE + row * columns + col;
+                    let pos = self.page * self.page_size + row * columns + col;
                     strip = strip.child(
                         div()
                             .w(relative(1. / columns as f32))
@@ -2150,7 +2190,7 @@ impl Render for Collection {
                 .child(
                     stamp("prev", "← ANTERIOR").on_click(cx.listener(|v, _, _, cx| {
                         v.page = v.page.saturating_sub(1);
-                        v.selected = v.page * PAGE;
+                        v.selected = v.page * v.page_size;
                         v.inspect(cx)
                     })),
                 )
@@ -2162,7 +2202,7 @@ impl Render for Collection {
                 .child(
                     stamp("next", "SIGUIENTE →").on_click(cx.listener(move |v, _, _, cx| {
                         v.page = (v.page + 1).min(pages - 1);
-                        v.selected = v.page * PAGE;
+                        v.selected = v.page * v.page_size;
                         v.inspect(cx)
                     })),
                 ),
@@ -2188,6 +2228,38 @@ impl Render for Collection {
                 div().child(prose("Selecciona una pieza para ver su historial.")),
                 div(),
             )
+        };
+        // Selling straight from the piece: the market's own form, opened on its tab.
+        let sell = visible
+            .get(self.selected)
+            .map(|&i| self.parts[i].name.clone())
+            .and_then(|name| {
+                let listed = self.market.read(cx).listing(&name)?;
+                Some((name, listed))
+            });
+        let detail = match sell {
+            Some((name, listed)) => detail.child(
+                div().mt(px(12.)).flex().justify_center().child(
+                    stamp(
+                        "sell-piece",
+                        if listed {
+                            "EDITAR PUBLICACIÓN"
+                        } else {
+                            "PUBLICAR EN WARFRAME.MARKET"
+                        },
+                    )
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        v.screen = None;
+                        v.tab = Tab::Market;
+                        v.market.update(cx, |market, cx| {
+                            market.shown(cx);
+                            market.sell(&name, window, cx)
+                        });
+                        cx.notify()
+                    })),
+                ),
+            ),
+            None => detail,
         };
         let body = div().flex().gap(px(18.)).items_start();
         let body = match current() {
@@ -2242,7 +2314,6 @@ impl Render for Collection {
                             sheet.child(
                                 div()
                                     .w_full()
-                                    .max_w(px(CONTENT_MAX))
                                     .px(px(32.))
                                     .pt(px(22.))
                                     .pb(px(32.))
@@ -2254,7 +2325,6 @@ impl Render for Collection {
                         sheet.child(
                             div()
                                 .w_full()
-                                .max_w(px(CONTENT_MAX))
                                 .px(px(32.))
                                 .pt(px(22.))
                                 .pb(px(32.))
@@ -2265,7 +2335,6 @@ impl Render for Collection {
                         sheet.child(
                             div()
                                 .w_full()
-                                .max_w(px(CONTENT_MAX))
                                 .px(px(32.))
                                 .pt(px(22.))
                                 .pb(px(32.))
@@ -2276,7 +2345,6 @@ impl Render for Collection {
                         sheet.child(
                             div()
                                 .w_full()
-                                .max_w(px(CONTENT_MAX))
                                 .px(px(32.))
                                 .pt(px(22.))
                                 .pb(px(32.))
@@ -2287,7 +2355,6 @@ impl Render for Collection {
                         sheet.child(
                             div()
                                 .w_full()
-                                .max_w(px(CONTENT_MAX))
                                 .flex()
                                 .flex_col()
                                 .gap(px(14.))
@@ -2311,7 +2378,6 @@ impl Render for Collection {
                         sheet.child(
                             div()
                                 .w_full()
-                                .max_w(px(CONTENT_MAX))
                                 .px(px(32.))
                                 .pt(px(22.))
                                 .pb(px(32.))

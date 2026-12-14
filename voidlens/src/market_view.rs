@@ -140,6 +140,38 @@ impl MarketView {
         }
     }
 
+    /// Whether a piece of the collection can be sold from here, and whether it is already listed:
+    /// `None` when the account is not linked, access is not Full or the piece is not listable.
+    pub fn listing(&self, name: &str) -> Option<bool> {
+        let row = self.listable_row(name)?;
+        Some(market::listed_order_for(&self.snapshot.account.orders, &row.id).is_some())
+    }
+
+    /// Open the sell form for a piece of the collection, or the edit of its listing.
+    pub fn sell(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row_id) = self.listable_row(name).map(|row| row.id.clone()) {
+            self.error = None;
+            self.open_form(
+                Form::New {
+                    row_id: Some(row_id),
+                },
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn listable_row(&self, name: &str) -> Option<&HeldRow> {
+        let account = &self.snapshot.account;
+        if account.link != LinkState::Linked {
+            return None;
+        }
+        self.snapshot
+            .rows
+            .iter()
+            .find(|row| row.name.eq_ignore_ascii_case(name) && account.listable.contains(&row.id))
+    }
+
     /// The tab was opened: re-read what the core holds, which the access level may have changed,
     /// without asking the network anything.
     pub fn shown(&mut self, cx: &mut Context<Self>) {

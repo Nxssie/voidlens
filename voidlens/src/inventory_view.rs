@@ -43,6 +43,9 @@ pub struct InventoryView {
     selection: Vec<usize>,
     filters: Filters,
     page: usize,
+    /// Rows per page and cards per row, fitted to the window at each render.
+    page_size: usize,
+    columns: usize,
     price_date: Option<String>,
     pricing: Option<PricingProgress>,
     pricing_line: Option<String>,
@@ -109,6 +112,8 @@ impl InventoryView {
             selection: Vec::new(),
             filters: Filters::default(),
             page: 0,
+            page_size: PAGE,
+            columns: 3,
             price_date: None,
             pricing: None,
             pricing_line: None,
@@ -216,7 +221,7 @@ impl InventoryView {
         self.selection = inventory::select(&self.items, &self.effective());
         self.page = self
             .page
-            .min(inventory::pages(self.selection.len()).saturating_sub(1));
+            .min(inventory::pages(self.selection.len(), self.page_size).saturating_sub(1));
     }
 
     fn set_filters(&mut self, change: impl FnOnce(&mut Filters), cx: &mut Context<Self>) {
@@ -238,9 +243,24 @@ impl InventoryView {
         cx.notify()
     }
 
+    /// Cards across from the width, rows from the height left under the filters.
+    fn fit_page(&mut self, viewport: Size<Pixels>) {
+        let width = f32::from(viewport.width) - 64.;
+        // Masthead, title, figures, filters and pager; a card with its tags stands 86 px.
+        let height = f32::from(viewport.height) - 640.;
+        let columns = ((width / 500.).floor() as usize).clamp(2, 6);
+        let rows = ((height.max(0.) / 86.).floor() as usize).clamp(3, 20);
+        if (columns, columns * rows) != (self.columns, self.page_size) {
+            let first = self.page * self.page_size;
+            self.columns = columns;
+            self.page_size = columns * rows;
+            self.page = first / self.page_size;
+        }
+    }
+
     fn shown(&self) -> &[usize] {
-        let start = (self.page * PAGE).min(self.selection.len());
-        let end = (start + PAGE).min(self.selection.len());
+        let start = (self.page * self.page_size).min(self.selection.len());
+        let end = (start + self.page_size).min(self.selection.len());
         &self.selection[start..end]
     }
 
@@ -283,7 +303,10 @@ impl InventoryView {
         let query = &mut self.filters.query;
         match key.key.as_str() {
             "left" => self.page = self.page.saturating_sub(1),
-            "right" => self.page = (self.page + 1).min(inventory::pages(self.selection.len()) - 1),
+            "right" => {
+                self.page =
+                    (self.page + 1).min(inventory::pages(self.selection.len(), self.page_size) - 1)
+            }
             "escape" => query.clear(),
             "backspace" => {
                 query.pop();
@@ -681,8 +704,12 @@ impl InventoryView {
         );
 
         let count = self.selection.len();
-        let first = if count == 0 { 0 } else { self.page * PAGE + 1 };
-        let last = (self.page * PAGE + PAGE).min(count);
+        let first = if count == 0 {
+            0
+        } else {
+            self.page * self.page_size + 1
+        };
+        let last = (self.page * self.page_size + self.page_size).min(count);
         let priceable = self.priceable_ids().len();
         let separator = || div().w(px(1.)).h(px(12.)).bg(rgb(palette().rule));
         let mut status = div()
@@ -969,7 +996,8 @@ impl InventoryView {
 }
 
 impl Render for InventoryView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fit_page(window.viewport_size());
         self.request_thumbs();
         let verified = self.verified();
         let (title, aside) = if verified || self.items.is_empty() {
@@ -1021,17 +1049,17 @@ impl Render for InventoryView {
             .gap(px(1.))
             .p(px(1.))
             .bg(rgb(palette().rule));
-        for line in shown.chunks(3) {
+        for line in shown.chunks(self.columns) {
             let mut row = div().flex().gap(px(1.));
             for &index in line {
                 row = row.child(self.entry(index));
             }
-            for _ in line.len()..3 {
+            for _ in line.len()..self.columns {
                 row = row.child(div().flex_1().bg(rgb(palette().touchstone)));
             }
             grid = grid.child(row);
         }
-        let pages = inventory::pages(self.selection.len());
+        let pages = inventory::pages(self.selection.len(), self.page_size);
         sheet.child(grid).child(
             div()
                 .flex()
