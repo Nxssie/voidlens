@@ -30,8 +30,13 @@ use std::{
     },
     time::Duration,
 };
-use warframe_acquisition::{PriceHistoryHttp, RequestPacer, SellAdvice, SellVerdict, advise};
+use warframe_acquisition::{
+    MARKET_MIN_GAP, MarketPriceSource, PriceHistoryHttp, PriceLookup, RequestPacer, SellAdvice,
+    SellVerdict, WarframeMarketHttp, advise,
+};
 use warframe_domain::{Category, MasteryMark};
+/// How long a picked row's cheapest seller stands before picking it again asks once more.
+const LOWEST_FRESH: Duration = Duration::from_secs(5 * 60);
 /// Pieces per page before the first render measures the window.
 const PAGE: usize = 8;
 
@@ -92,6 +97,9 @@ struct Part {
     equipped: Option<u32>,
     /// The inventory id warframe.market can be asked about, for rows that have one.
     priceable: Option<String>,
+    /// The cheapest in-game seller when the row was last picked: `Some(None)` when nobody is
+    /// selling, `None` until asked.
+    lowest: Option<Option<u32>>,
 }
 impl Part {
     /// Copies beyond the one kept. Resource stacks and relics are counted, not duplicated: a
@@ -118,6 +126,7 @@ impl Part {
 }
 enum Update {
     Rows(Vec<Part>, String),
+    Lowest(String, Option<u32>),
     History(String, Option<bool>, Result<Option<SellAdvice>, String>),
     PriceError(String),
     Error(String),
@@ -866,6 +875,11 @@ impl Collection {
                             v.inspect(cx);
                         }
                         Update::PriceError(error) => v.prices = error,
+                        Update::Lowest(name, lowest) => {
+                            for row in v.parts.iter_mut().filter(|p| p.name == name) {
+                                row.lowest = Some(lowest);
+                            }
+                        }
                         Update::History(name, vaulted, result) => {
                             if let Some(row) = v.parts.iter_mut().find(|p| p.name == name) {
                                 row.failed = result.is_err();
@@ -930,10 +944,12 @@ impl Collection {
                 rank,
                 equipped: Row::equipped(item),
                 priceable: item.priceable().then(|| item.id().to_owned()),
+                lowest: old.as_ref().and_then(|o| o.lowest),
             });
         }
         self.parts = parts;
-        cx.notify();
+        // The rejoin can move the selection onto another row; that row is the one now picked.
+        self.inspect(cx);
     }
 
     /// The INVENTARIO switch and the category chips above the register.
@@ -1355,13 +1371,16 @@ impl Collection {
             return;
         };
         let row = &mut self.parts[i];
-        if !row.requested
-            && row.advice.is_none()
-            && let Some(sender) = &self.requests
-        {
+        let Some(sender) = &self.requests else {
+            return;
+        };
+        if !row.requested && row.advice.is_none() {
             row.requested = sender.send((row.name.clone(), row.price)).is_ok();
             row.loading = row.requested;
             row.failed = !row.requested;
+        } else {
+            // Picked again: the worker asks for the cheapest seller, unless it did recently.
+            let _ = sender.send((row.name.clone(), row.price));
         }
     }
     fn change(&mut self, index: usize, inc: bool, cx: &mut Context<Self>) {
@@ -1428,6 +1447,7 @@ fn load(
                 rank: None,
                 equipped: None,
                 priceable: None,
+                lowest: None,
             }
         })
         .collect();
@@ -1447,19 +1467,52 @@ fn load(
     if let Err(e) = prices {
         let _ = tx.send_blocking(Update::PriceError(e.to_string()));
     }
-    let http = PriceHistoryHttp::new(pacer)
+    let http = PriceHistoryHttp::new(pacer.clone())
         .map_err(|_| anyhow::anyhow!("No se pudo consultar el historial"))?;
     let mut index = crate::catalog::cached_relics(&dir);
     let mut finished = std::collections::HashSet::new();
     let mut pending = requests.into_iter();
-    while let Some((name, price)) = chosen
+    // A picked row also asks warframe.market for its cheapest in-game seller, through the pacer
+    // every other market request shares, and at most once per row every few minutes.
+    let market = WarframeMarketHttp::new();
+    let mut asked: HashMap<String, std::time::Instant> = HashMap::new();
+    while let Some((name, mut price, picked)) = chosen
         .try_recv()
         .ok()
-        .or_else(|| pending.next())
-        .or_else(|| chosen.recv().ok())
+        .map(|(n, p)| (n, p, true))
+        .or_else(|| pending.next().map(|(n, p)| (n, p, false)))
+        .or_else(|| chosen.recv().ok().map(|(n, p)| (n, p, true)))
     {
         if tx.is_closed() {
             break;
+        }
+        let fresh = asked
+            .get(&name)
+            .is_some_and(|at| at.elapsed() < LOWEST_FRESH);
+        if picked
+            && !fresh
+            && let Some(market) = &market
+        {
+            pacer.take_slot(MARKET_MIN_GAP);
+            let lowest = match market.lowest_sell(&name) {
+                PriceLookup::Priced(p) => Some(Some(p)),
+                PriceLookup::NoSellers => Some(None),
+                PriceLookup::Unavailable | PriceLookup::Oversize => None,
+            };
+            if let Some(lowest) = lowest {
+                asked.insert(name.clone(), std::time::Instant::now());
+                if tx
+                    .send_blocking(Update::Lowest(name.clone(), lowest))
+                    .is_err()
+                {
+                    break;
+                }
+                // The verdict weighs the price a sale would get now, not the daily summary.
+                if let Some(live) = lowest {
+                    price = Some(live);
+                    finished.remove(&name);
+                }
+            }
         }
         if finished.contains(&name) {
             continue;
@@ -2627,6 +2680,7 @@ impl Render for Collection {
                 p.loading,
                 p.failed,
                 p.vaulted,
+                p.lowest,
             )
         } else {
             (

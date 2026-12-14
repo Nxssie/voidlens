@@ -29,6 +29,7 @@ pub fn detail(
     loading: bool,
     failed: bool,
     vaulted: Option<bool>,
+    lowest: Option<Option<u32>>,
 ) -> (Div, Div) {
     let price = price.filter(|price| *price > 0);
     let reference = price.or_else(|| advice.map(|advice| advice.current));
@@ -83,7 +84,7 @@ pub fn detail(
         .gap(px(10.))
         .min_w_0()
         .child(chart)
-        .child(recommendation(advice, loading, failed))
+        .child(recommendation(advice, loading, failed, lowest))
         .child(footer(vaulted, loading));
     if orokin {
         let hero = div()
@@ -365,7 +366,14 @@ fn chart_legend(min: u32, max: u32, reference: Option<u32>) -> Div {
         )
 }
 
-fn recommendation(advice: Option<&SellAdvice>, loading: bool, failed: bool) -> Div {
+/// The verdict, its reason and, once asked, the cheapest seller in the game right now: the price
+/// to match to sell at once. `lowest` is `Some(None)` when nobody in the game is selling.
+fn recommendation(
+    advice: Option<&SellAdvice>,
+    loading: bool,
+    failed: bool,
+    lowest: Option<Option<u32>>,
+) -> Div {
     let (title, color, body) = match advice {
         Some(advice) => (
             advice_title(advice.verdict),
@@ -418,7 +426,44 @@ fn recommendation(advice: Option<&SellAdvice>, loading: bool, failed: bool) -> D
                 .text_color(rgb(palette().platinum_dim))
                 .line_height(relative(1.35))
                 .child(body),
-        );
+        )
+        .when_some(lowest, |block, lowest| {
+            block.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .border_1()
+                    .border_color(rgb(palette().rule_control))
+                    .child(
+                        div()
+                            .font_family(REGISTER)
+                            .text_size(px(12.))
+                            .text_color(rgb(palette().platinum_dim))
+                            .child(match lowest {
+                                Some(_) => "Venta más baja ahora, en el juego",
+                                None => "Nadie lo vende ahora en el juego",
+                            }),
+                    )
+                    .when_some(lowest, |row, price| {
+                        row.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .child(theme::mark(price.to_string(), 18., palette().gold))
+                                .child(
+                                    gpui::img(theme::PLATINUM_MARK.clone())
+                                        .size(px(16.))
+                                        .object_fit(gpui::ObjectFit::Contain),
+                                ),
+                        )
+                    }),
+            )
+        });
     if let Some(advice) = advice {
         block = block.child(stats(advice));
     }
