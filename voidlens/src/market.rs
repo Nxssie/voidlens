@@ -1,4 +1,4 @@
-//! The linked warframe.market account, as Vigía holds it: the credential, the item table, the
+//! The linked warframe.market account, as Void Lens holds it: the credential, the item table, the
 //! presence socket and the order writes, joined to `app-core` the way TennoScope's Tauri commands
 //! joined them (`app/src-tauri/src/lib.rs` and `market_account.rs`).
 //!
@@ -38,7 +38,7 @@ pub const fn failure_message(error: MarketError) -> &'static str {
         MarketError::SigninUnavailable => {
             "El inicio de sesión desde la app no está disponible; vincula pegando un token"
         }
-        MarketError::Malformed => "warframe.market envió una respuesta que Vigía no entiende",
+        MarketError::Malformed => "warframe.market envió una respuesta que Void Lens no entiende",
         MarketError::CredentialUnavailable => "No se pudo guardar la credencial en esta máquina",
     }
 }
@@ -50,7 +50,7 @@ pub const ORDER_NOT_A_SELL: &str = "Solo se pueden editar órdenes de venta";
 pub const ORDER_EXCEEDS_HOLDING: &str = "Es más de lo que tiene tu colección";
 pub const ITEM_NOT_OWNED: &str = "Tu colección no tiene esa pieza";
 pub const ITEM_NOT_LISTABLE: &str =
-    "Esa pieza no se puede publicar desde Vigía: warframe.market pide datos que no se conocen";
+    "Esa pieza no se puede publicar desde Void Lens: warframe.market pide datos que no se conocen";
 pub const NEEDS_FULL: &str =
     "Los cambios que dependen de tu inventario necesitan el acceso Completo";
 pub const NOT_LINKED: &str = "No hay ninguna cuenta de warframe.market vinculada";

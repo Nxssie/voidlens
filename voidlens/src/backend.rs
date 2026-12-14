@@ -1,4 +1,4 @@
-//! TennoScope's own backend, `app-core`, under Vigía's window: the synced inventory, mastery,
+//! TennoScope's own backend, `app-core`, under Void Lens's window: the synced inventory, mastery,
 //! the item catalogue and the access level that decides what may touch the game.
 //!
 //! The Tauri app wired the same crates through its commands; here one `Backend` sits behind a
@@ -370,7 +370,7 @@ pub fn sync(dir: &Path, shared: &Shared) -> SyncOutcome {
     }
 }
 
-/// The parts Vigía's register counts: Prime parts and Prime blueprints.
+/// The parts Void Lens's register counts: Prime parts and Prime blueprints.
 fn is_prime_part(category: Category, name: &str) -> bool {
     category == Category::PrimePart || (category == Category::Blueprint && name.contains(" Prime "))
 }

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// How far Vigía may reach into the running game, as TennoScope's three access levels.
+/// How far Void Lens may reach into the running game, as TennoScope's three access levels.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
@@ -24,7 +24,7 @@ pub const ALWAYS_OFF: [&str; 5] = [
     "Escribir archivos del juego",
     "Entrada automatizada",
     "Redirigir tráfico",
-    "Telemetría de Vigía",
+    "Telemetría de Void Lens",
 ];
 
 impl Access {
@@ -88,11 +88,11 @@ pub struct Settings {
     /// Parts quoted below this many platinum are left out of the sellable value. 0 is no floor.
     #[serde(default)]
     pub price_floor: u32,
-    /// `EE.log` chosen by hand, for a Warframe outside the usual Steam prefixes. `VIGIA_EE_LOG`
+    /// `EE.log` chosen by hand, for a Warframe outside the usual Steam prefixes. `VOIDLENS_EE_LOG`
     /// still wins for one launch; `None` detects it.
     #[serde(default)]
     pub ee_log: Option<PathBuf>,
-    /// Look for a newer Vigía release once per launch. Downloads only when asked.
+    /// Look for a newer Void Lens release once per launch. Downloads only when asked.
     #[serde(default = "checks_updates")]
     pub check_updates: bool,
     /// As a fissure loads, show the squad's relic rewards over the game for a few seconds.

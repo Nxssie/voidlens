@@ -1,7 +1,7 @@
 //! Self-update from the fork's GitHub releases.
 //!
-//! The contract with the packaging work: a release tagged `vigia-v<semver>` carries
-//! `vigia-x86_64-linux.tar.gz` with the `vigia` binary inside, and `vigia-x86_64-linux.tar.gz.sha256`
+//! The contract with the packaging work: a release tagged `voidlens-v<semver>` carries
+//! `voidlens-x86_64-linux.tar.gz` with the `voidlens` binary inside, and `voidlens-x86_64-linux.tar.gz.sha256`
 //! with its SHA-256. A newer release is offered, downloaded only when asked, checked against that
 //! sum and swapped over the running binary with one rename in its own folder.
 
@@ -21,8 +21,8 @@ use std::{
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 pub const REPOSITORY: &str = "Nxssie/tennoscope";
-pub const TAG_PREFIX: &str = "vigia-v";
-pub const ASSET: &str = "vigia-x86_64-linux.tar.gz";
+pub const TAG_PREFIX: &str = "voidlens-v";
+pub const ASSET: &str = "voidlens-x86_64-linux.tar.gz";
 pub const RELEASES_PAGE: &str = "https://github.com/Nxssie/tennoscope/releases";
 
 /// A dotted version with an optional pre-release, as semver orders them: `1.2.0-rc.1 < 1.2.0`.
@@ -141,7 +141,7 @@ pub struct Offer {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// The repository has no `vigia-v*` release at all.
+    /// The repository has no `voidlens-v*` release at all.
     NoReleases,
     /// The newest release is not newer than this build.
     UpToDate(Version),
@@ -205,7 +205,7 @@ pub fn verify(bytes: &[u8], expected: &str) -> Result<()> {
     Ok(())
 }
 
-/// The `vigia` executable out of the release archive, wherever in it the packaging put it.
+/// The `voidlens` executable out of the release archive, wherever in it the packaging put it.
 pub fn extract_binary(archive: &[u8]) -> Result<Vec<u8>> {
     let mut tar = tar::Archive::new(GzDecoder::new(archive));
     for entry in tar.entries().context("Archivo de la versión dañado")? {
@@ -214,26 +214,26 @@ pub fn extract_binary(archive: &[u8]) -> Result<Vec<u8>> {
             && entry
                 .path()
                 .ok()
-                .and_then(|path| path.file_name().map(|name| name == "vigia"))
+                .and_then(|path| path.file_name().map(|name| name == "voidlens"))
                 .unwrap_or(false);
         if is_binary {
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes)?;
             ensure!(
                 bytes.starts_with(b"\x7fELF"),
-                "El archivo `vigia` de la versión no es un ejecutable"
+                "El archivo `voidlens` de la versión no es un ejecutable"
             );
             return Ok(bytes);
         }
     }
-    bail!("La versión no contiene el ejecutable `vigia`")
+    bail!("La versión no contiene el ejecutable `voidlens`")
 }
 
 /// Swap `target` for `bytes` with one rename in the same folder, so the binary on disk is always
 /// either the old one or the new one. The running process keeps its own copy until it restarts.
 pub fn replace(target: &Path, bytes: &[u8]) -> Result<()> {
     let folder = target.parent().context("El ejecutable no tiene carpeta")?;
-    let staged = folder.join(format!(".vigia-update-{}", std::process::id()));
+    let staged = folder.join(format!(".voidlens-update-{}", std::process::id()));
     let written = (|| -> std::io::Result<()> {
         let mut file = fs::File::create(&staged)?;
         file.write_all(bytes)?;
@@ -255,7 +255,7 @@ pub fn replace(target: &Path, bytes: &[u8]) -> Result<()> {
 
 fn client() -> Result<reqwest::blocking::Client> {
     Ok(reqwest::blocking::Client::builder()
-        .user_agent(concat!("vigia-updater/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("voidlens-updater/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(60))
         .build()?)
 }
@@ -397,7 +397,7 @@ impl Updater {
         match std::process::Command::new(&exe).spawn() {
             Ok(_) => cx.quit(),
             Err(error) => self.set(
-                Phase::Failed(format!("No se pudo reiniciar Vigía: {error}")),
+                Phase::Failed(format!("No se pudo reiniciar Void Lens: {error}")),
                 cx,
             ),
         }
@@ -450,7 +450,7 @@ mod tests {
         assert!(v("1.0.0-1") < v("1.0.0-beta"));
         assert_eq!(v("v1.2.3+build.5"), v("1.2.3"));
         assert_eq!(v("1.2.3-rc.1").to_string(), "1.2.3-rc.1");
-        assert_eq!(Version::from_tag("vigia-v0.2.0"), Some(v("0.2.0")));
+        assert_eq!(Version::from_tag("voidlens-v0.2.0"), Some(v("0.2.0")));
         for bad in ["1.2", "1.2.3.4", "x.1.2", "1.2.3-", ""] {
             assert_eq!(Version::parse(bad), None, "{bad}");
         }
@@ -458,25 +458,25 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_vigia_release_with_both_assets_is_offered() {
+    fn the_newest_voidlens_release_with_both_assets_is_offered() {
         let current = v("0.1.0");
-        let both = [ASSET, "vigia-x86_64-linux.tar.gz.sha256"];
+        let both = [ASSET, "voidlens-x86_64-linux.tar.gz.sha256"];
         assert_eq!(verdict(&[], &current), Verdict::NoReleases);
         assert_eq!(
             verdict(&[release("v3.0.0", &both)], &current),
             Verdict::NoReleases,
-            "upstream TennoScope tags are not Vigía releases"
+            "upstream TennoScope tags are not Void Lens releases"
         );
         assert_eq!(
-            verdict(&[release("vigia-v0.1.0", &both)], &current),
+            verdict(&[release("voidlens-v0.1.0", &both)], &current),
             Verdict::UpToDate(v("0.1.0"))
         );
-        let mut draft = release("vigia-v9.0.0", &both);
+        let mut draft = release("voidlens-v9.0.0", &both);
         draft.draft = true;
         let Verdict::Newer(offer) = verdict(
             &[
-                release("vigia-v0.2.0", &both),
-                release("vigia-v0.3.0-rc.1", &both),
+                release("voidlens-v0.2.0", &both),
+                release("voidlens-v0.3.0-rc.1", &both),
                 draft,
             ],
             &current,
@@ -484,17 +484,17 @@ mod tests {
             panic!("a newer release should be offered");
         };
         assert_eq!(offer.version, v("0.3.0-rc.1"));
-        assert!(offer.archive.ends_with("/vigia-x86_64-linux.tar.gz"));
+        assert!(offer.archive.ends_with("/voidlens-x86_64-linux.tar.gz"));
         assert!(offer.checksum.ends_with(".tar.gz.sha256"));
         assert!(matches!(
-            verdict(&[release("vigia-v0.2.0", &[ASSET])], &current),
+            verdict(&[release("voidlens-v0.2.0", &[ASSET])], &current),
             Verdict::Incomplete(..)
         ));
     }
 
     #[test]
     fn checksums_parse_and_verify() {
-        let hex = sha256_hex(b"vigia");
+        let hex = sha256_hex(b"voidlens");
         assert_eq!(hex.len(), 64);
         let sums = format!("{}  {ASSET}\n", hex.to_uppercase());
         assert_eq!(parse_checksum(&sums, ASSET), Some(hex.clone()));
@@ -508,8 +508,8 @@ mod tests {
         );
         assert_eq!(parse_checksum(&format!("{hex}  other.tar.gz"), ASSET), None);
         assert_eq!(parse_checksum("not a sum", ASSET), None);
-        assert!(verify(b"vigia", &hex).is_ok());
-        assert!(verify(b"vigia!", &hex).is_err());
+        assert!(verify(b"voidlens", &hex).is_ok());
+        assert!(verify(b"voidlens!", &hex).is_err());
         assert_eq!(
             sha256_hex(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -533,15 +533,15 @@ mod tests {
 
     #[test]
     fn the_binary_comes_out_of_the_archive_and_replaces_the_target() {
-        let elf: &[u8] = b"\x7fELFnew vigia";
-        let bytes = archive(&[("vigia/README.md", b"hola"), ("vigia/vigia", elf)]);
+        let elf: &[u8] = b"\x7fELFnew voidlens";
+        let bytes = archive(&[("voidlens/README.md", b"hola"), ("voidlens/voidlens", elf)]);
         assert_eq!(extract_binary(&bytes).unwrap(), elf);
-        assert!(extract_binary(&archive(&[("vigia", b"#!/bin/sh")])).is_err());
+        assert!(extract_binary(&archive(&[("voidlens", b"#!/bin/sh")])).is_err());
         assert!(extract_binary(&archive(&[("other", elf)])).is_err());
         assert!(extract_binary(b"not gzip").is_err());
 
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("vigia");
+        let target = dir.path().join("voidlens");
         fs::write(&target, b"old").unwrap();
         replace(&target, elf).unwrap();
         assert_eq!(fs::read(&target).unwrap(), elf);
@@ -552,6 +552,6 @@ mod tests {
             1,
             "no staged file left"
         );
-        assert!(replace(&dir.path().join("missing/vigia"), elf).is_err());
+        assert!(replace(&dir.path().join("missing/voidlens"), elf).is_err());
     }
 }

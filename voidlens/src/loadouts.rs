@@ -1,6 +1,6 @@
 //! The arsenal's saved loadouts, read from the same inventory a Full sync downloads: each
 //! `LoadOutPresets.NORMAL` preset with its name and the warframe and weapons it holds, and which
-//! one is equipped now. Read only: Vigía never changes a loadout, it only suggests one.
+//! one is equipped now. Read only: Void Lens never changes a loadout, it only suggests one.
 
 use std::{
     collections::HashMap,

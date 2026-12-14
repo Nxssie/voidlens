@@ -1,4 +1,4 @@
-//! Where Warframe's `EE.log` is: `VIGIA_EE_LOG` for one launch, the path saved in Ajustes, or the
+//! Where Warframe's `EE.log` is: `VOIDLENS_EE_LOG` for one launch, the path saved in Ajustes, or the
 //! usual Steam prefixes. The log follower reads it once when it starts, so a change in Ajustes
 //! takes effect on the next launch.
 
@@ -30,7 +30,7 @@ pub enum Source {
 impl Source {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Environment => "variable VIGIA_EE_LOG",
+            Self::Environment => "variable VOIDLENS_EE_LOG",
             Self::Setting => "ruta de Ajustes",
             Self::Detected => "detección automática",
         }
@@ -40,7 +40,7 @@ impl Source {
 /// The path this launch follows, and why. Same order as the follower: environment, then the saved
 /// path, then the Steam prefixes.
 pub fn resolved() -> (PathBuf, Source) {
-    if let Some(path) = std::env::var_os("VIGIA_EE_LOG") {
+    if let Some(path) = std::env::var_os("VOIDLENS_EE_LOG") {
         return (path.into(), Source::Environment);
     }
     if let Some(path) = configured() {

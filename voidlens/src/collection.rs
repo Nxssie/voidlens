@@ -1297,7 +1297,7 @@ impl Collection {
                             .flex()
                             .items_end()
                             .gap(px(12.))
-                            .child(mark("VIGÍA", 20., PLATINUM))
+                            .child(mark("VOID LENS", 20., PLATINUM))
                             .child(register("REGISTRO LOCAL DE TASACIÓN", 9., PLATINUM_DEEP)),
                     )
                     .child(
@@ -1542,9 +1542,9 @@ impl Collection {
                     .gap(px(18.))
                     .py(px(44.))
                     .child(register("ACCESO A WARFRAME", 9., GOLD))
-                    .child(mark("¿QUÉ PUEDE OBSERVAR VIGÍA?", 32., PLATINUM))
+                    .child(mark("¿QUÉ PUEDE OBSERVAR VOID LENS?", 32., PLATINUM))
                     .child(prose(
-                        "Elige hasta dónde llega Vigía antes de que observe el juego. Puedes cambiarlo cuando quieras, y bajar de nivel retira al momento lo que el nuevo ya no permite.",
+                        "Elige hasta dónde llega Void Lens antes de que observe el juego. Puedes cambiarlo cuando quieras, y bajar de nivel retira al momento lo que el nuevo ya no permite.",
                     ))
                     .child(div().flex().gap(px(2.)).children(stops))
                     .child(
@@ -1934,7 +1934,7 @@ impl Render for Collection {
                 if !self.query.is_empty() {
                     "Sin coincidencias. Pulsa Esc para limpiar el filtro."
                 } else if self.parts.is_empty() {
-                    "Importa una colección o añade piezas con vigia --set."
+                    "Importa una colección o añade piezas con voidlens --set."
                 } else {
                     "Sin piezas en esta vista. Abre Catálogo y usa + para añadir copias."
                 },

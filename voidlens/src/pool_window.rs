@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-const CLASS: &str = "vigia-pool";
+const CLASS: &str = "voidlens-pool";
 const WIDTH: f32 = 440.;
 const TOP: usize = 5;
 const LINE: f32 = 26.;

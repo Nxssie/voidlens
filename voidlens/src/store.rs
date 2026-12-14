@@ -21,7 +21,27 @@ pub fn data_dir() -> Result<PathBuf> {
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))
         .context("Falta HOME")?;
-    Ok(base.join("vigia"))
+    let dir = base.join("voidlens");
+    adopt_legacy(&base.join("vigia"), &dir);
+    Ok(dir)
+}
+
+/// The app was called Vigía before. Its folder moves over whole on the first start under the new
+/// name, so settings, the collection, caches and reports carry on; the old log keeps its history.
+fn adopt_legacy(old: &Path, dir: &Path) {
+    if dir.exists() || !old.is_dir() {
+        return;
+    }
+    if fs::rename(old, dir).is_err() {
+        return;
+    }
+    let logs = dir.join("logs");
+    for (from, to) in [
+        ("vigia.log", "voidlens.log"),
+        ("vigia.log.1", "voidlens.log.1"),
+    ] {
+        let _ = fs::rename(logs.join(from), logs.join(to));
+    }
 }
 fn db(dir: &Path) -> Result<Connection> {
     Ok(Connection::open(dir.join("collection.sqlite3"))?)
@@ -158,7 +178,7 @@ pub fn command(dir: &Path) -> Result<bool> {
             )
         }
         ["--help"] => println!(
-            "vigia [--import RUTA_SQLITE | --set NOMBRE CANTIDAD | --catalog | --prices | --capture-check | --replay-check | --loadouts | --relics]"
+            "voidlens [--import RUTA_SQLITE | --set NOMBRE CANTIDAD | --catalog | --prices | --capture-check | --replay-check | --loadouts | --relics]"
         ),
         _ => bail!("Opción desconocida. Usa --help"),
     }
@@ -273,6 +293,25 @@ fn relics_check(dir: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_old_vigia_folder_moves_over_once() {
+        let base = std::env::temp_dir().join(format!("voidlens-adopt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (old, dir) = (base.join("vigia"), base.join("voidlens"));
+        fs::create_dir_all(old.join("logs")).unwrap();
+        fs::write(old.join("settings.json"), "{}").unwrap();
+        fs::write(old.join("logs/vigia.log"), "x").unwrap();
+        adopt_legacy(&old, &dir);
+        assert!(!old.exists());
+        assert!(dir.join("settings.json").exists());
+        assert!(dir.join("logs/voidlens.log").exists());
+        // A second start finds the new folder and leaves a reappeared old one alone.
+        fs::create_dir_all(&old).unwrap();
+        adopt_legacy(&old, &dir);
+        assert!(old.exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     use super::*;
     #[test]
     fn import_is_optional_idempotent_and_preserves_edits() -> Result<()> {

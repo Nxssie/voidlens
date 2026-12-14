@@ -339,7 +339,7 @@ fn join_price(
 }
 
 /// Whether strips may be drawn, and from which snapshot. Only live facts back a strip: a saved
-/// collection proves mastery, never a missing part. Below Full access Vigía never reads the
+/// collection proves mastery, never a missing part. Below Full access Void Lens never reads the
 /// inventory, which is the player's choice and not missing data, so the overlay stays silent
 /// about mastery instead of noting an absence the player asked for (the Tauri app's equivalent
 /// was its mastery-marks preference being off).

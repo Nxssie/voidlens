@@ -1,0 +1,162 @@
+name: Void Lens release
+
+# Releases are cut by hand: push an annotated `voidlens-vX.Y.Z` tag. See RELEASING-VOIDLENS.md.
+#
+# Contract with Void Lens's updater -- do not rename without changing it there too:
+#   tag    voidlens-vX.Y.Z  (a `-rcN` style suffix marks a prerelease)
+#   asset  voidlens-x86_64-linux.tar.gz
+#   asset  voidlens-x86_64-linux.tar.gz.sha256  (`sha256sum` format: "<hex>  voidlens-x86_64-linux.tar.gz")
+# The tarball holds one directory, voidlens-x86_64-linux/, with voidlens, voidlens.desktop, voidlens.png,
+# LICENSE and README.md.
+on:
+  push:
+    tags: ["voidlens-v*"]
+
+permissions:
+  contents: read
+
+# Never cancel a release half way; a second push of the same tag waits for the first.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build voidlens (x86_64 Linux)
+    # 22.04 rather than ubuntu-latest: the binary needs the glibc it was linked against, and 2.35 is
+    # old enough for every distribution we document (SteamOS 3, Debian 12, Ubuntu 22.04, Arch).
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: The tag names the crate version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          tag=${TAG#voidlens-v}
+          base=${tag%%-*}
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' experiments/gpui-overlay/Cargo.toml | head -1)
+          if ! [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "tag $TAG is not voidlens-vX.Y.Z[-suffix]" >&2
+            exit 1
+          fi
+          # A prerelease tag (voidlens-v0.2.0-rc1) builds from crate version 0.2.0 or 0.2.0-rc1.
+          if [ "$tag" != "$version" ] && [ "$base" != "$version" ]; then
+            echo "tag $TAG does not name experiments/gpui-overlay version $version" >&2
+            exit 1
+          fi
+          echo "version=$tag" >>"$GITHUB_OUTPUT"
+          if [ "$tag" != "$base" ]; then
+            echo "prerelease=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >>"$GITHUB_OUTPUT"
+          fi
+          echo "building Void Lens $tag (crate $version)"
+
+      # GPUI's build and link dependencies from the Void Lens README, plus tesseract for the reward
+      # reader tests and dpkg-dev for dpkg-shlibdeps in build-deb.sh.
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential pkg-config clang libclang-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
+            libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers \
+            dpkg-dev tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa
+
+      # No toolchain action: rust-toolchain.toml at the repository root pins the channel and rustup
+      # installs it on the first cargo call.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: experiments/gpui-overlay -> target
+          shared-key: voidlens-release
+          # Caches saved on a tag are only readable from that tag: not worth the upload.
+          save-if: false
+
+      - name: Test
+        working-directory: experiments/gpui-overlay
+        run: cargo test --locked
+
+      - name: Build
+        working-directory: experiments/gpui-overlay
+        run: cargo build --locked --release --bin voidlens
+
+      # A binary that needs a newer glibc than the floor above would install fine and then refuse
+      # to start on an older system. Fail here instead.
+      - name: glibc floor is 2.35
+        run: |
+          newest=$(objdump -T experiments/gpui-overlay/target/release/voidlens \
+            | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)
+          echo "newest GLIBC symbol: $newest"
+          [ "$(printf '%s\n2.35\n' "$newest" | sort -V | tail -1)" = "2.35" ]
+
+      - name: Package
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          packaging/voidlens/make-tarball.sh experiments/gpui-overlay/target/release/voidlens dist
+          packaging/voidlens/build-deb.sh --binary experiments/gpui-overlay/target/release/voidlens --out dist
+
+      - name: Check the packaged artifacts
+        run: |
+          cd dist
+          sha256sum --check voidlens-x86_64-linux.tar.gz.sha256
+          tar -tzf voidlens-x86_64-linux.tar.gz | sort >contents.txt
+          cat contents.txt
+          diff -u - contents.txt <<'EOF'
+          voidlens-x86_64-linux/
+          voidlens-x86_64-linux/LICENSE
+          voidlens-x86_64-linux/README.md
+          voidlens-x86_64-linux/voidlens
+          voidlens-x86_64-linux/voidlens.desktop
+          voidlens-x86_64-linux/voidlens.png
+          EOF
+          rm contents.txt
+          dpkg-deb --info voidlens_*_amd64.deb
+          dpkg-deb --contents voidlens_*_amd64.deb
+          # --help runs before any window opens; it only needs a writable data directory.
+          tar -xzf voidlens-x86_64-linux.tar.gz -C "$RUNNER_TEMP"
+          XDG_DATA_HOME="$RUNNER_TEMP/xdg" "$RUNNER_TEMP/voidlens-x86_64-linux/voidlens" --help
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voidlens-release
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Draft the GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: voidlens-release
+          path: dist
+
+      # A draft, as with TennoScope: nothing is public until a maintainer has checked it and
+      # pressed Publish (RELEASING-VOIDLENS.md). Re-running the workflow replaces the assets.
+      - name: Create or update the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          files=(dist/voidlens-x86_64-linux.tar.gz dist/voidlens-x86_64-linux.tar.gz.sha256 dist/voidlens_*_amd64.deb)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            flags=(--draft --verify-tag --title "Void Lens $VERSION" --generate-notes)
+            if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+            gh release create "$TAG" "${files[@]}" "${flags[@]}" --repo "$GITHUB_REPOSITORY"
+          fi

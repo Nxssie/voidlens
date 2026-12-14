@@ -566,7 +566,7 @@ impl MarketView {
                         "Lista tus órdenes de venta y las compara con tu inventario sincronizado: avisa de las que ya no puedes cubrir y de las que superan lo que tienes.",
                     ))
                     .child(prose(
-                        "Publica, edita y retira órdenes, y fija tu estado en el mercado. Es opcional: Vigía funciona igual sin cuenta.",
+                        "Publica, edita y retira órdenes, y fija tu estado en el mercado. Es opcional: Void Lens funciona igual sin cuenta.",
                     ))
                     .child(prose(
                         "La credencial se guarda en el llavero del sistema si hay uno disponible, y si no, en la base de datos local.",
@@ -666,7 +666,7 @@ impl MarketView {
                 presence_word(presence.wanted)
             )
         } else if presence.wanted.is_some() {
-            "Se mantiene mientras Vigía esté abierto.".into()
+            "Se mantiene mientras Void Lens esté abierto.".into()
         } else {
             "Desconectado no anuncia nada a warframe.market.".into()
         };

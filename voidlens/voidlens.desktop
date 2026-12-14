@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Vigía
+Name=Void Lens
 GenericName=Overlay de Warframe
 Comment=Prototipo de overlay de recompensas y colección
-Exec=vigia
-Icon=vigia
+Exec=voidlens
+Icon=voidlens
 Terminal=false
 Categories=Game;
-Keywords=Warframe;Overlay;Prime;Vigia;
+Keywords=Warframe;Overlay;Prime;VoidLens;

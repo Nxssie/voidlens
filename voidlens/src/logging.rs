@@ -1,6 +1,6 @@
-//! Vigía's own log: `logs/vigia.log` under the data folder, one line per record, rotated to
-//! `vigia.log.1` past 1 MiB at startup. Warnings and errors also go to stderr. `VIGIA_LOG`
-//! (`error`, `warn`, `info`, `debug`, `trace`) sets the level for Vigía's crates; other crates,
+//! Void Lens's own log: `logs/voidlens.log` under the data folder, one line per record, rotated to
+//! `voidlens.log.1` past 1 MiB at startup. Warnings and errors also go to stderr. `VOIDLENS_LOG`
+//! (`error`, `warn`, `info`, `debug`, `trace`) sets the level for Void Lens's crates; other crates,
 //! gpui included, only log warnings and errors. The Diagnóstico report carries the last warnings
 //! and errors, scrubbed with the rest of the report.
 
@@ -13,15 +13,15 @@ use std::{
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
-const FILE: &str = "vigia.log";
+const FILE: &str = "voidlens.log";
 const ROTATE_AT: u64 = 1024 * 1024;
 /// The report reads at most this much of the end of the log.
 const TAIL_WINDOW: usize = 256 * 1024;
 /// And keeps at most this many warning and error lines.
 const TAIL_LINES: usize = 20;
-/// Crates whose info and debug records are Vigía's own.
+/// Crates whose info and debug records are Void Lens's own.
 const OWN: [&str; 6] = [
-    "vigia",
+    "voidlens",
     "app_core",
     "local_store",
     "warframe_acquisition",
@@ -80,7 +80,7 @@ impl Log for Logger {
     }
 }
 
-/// `2026-12-13 10:00:00 UTC [WARN] vigia::market: message`, newlines in the message folded so a
+/// `2026-12-13 10:00:00 UTC [WARN] voidlens::market: message`, newlines in the message folded so a
 /// record stays one line.
 fn line(stamp: &str, level: Level, target: &str, message: &str) -> String {
     format!(
@@ -100,12 +100,12 @@ fn level_from(value: Option<&str>) -> LevelFilter {
 pub fn init(data: &Path) {
     let Ok(file) = open(&dir(data)) else {
         eprintln!(
-            "Vigía: no se pudo abrir el registro en {}",
+            "Void Lens: no se pudo abrir el registro en {}",
             dir(data).display()
         );
         return;
     };
-    let own = level_from(std::env::var("VIGIA_LOG").ok().as_deref());
+    let own = level_from(std::env::var("VOIDLENS_LOG").ok().as_deref());
     let logger = Logger {
         file: Mutex::new(file),
         own,
@@ -116,11 +116,11 @@ pub fn init(data: &Path) {
     log::set_max_level(own.max(LevelFilter::Warn));
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        log::error!(target: "vigia::panic", "{info}");
+        log::error!(target: "voidlens::panic", "{info}");
         log::logger().flush();
         default(info);
     }));
-    log::info!("Vigía {} arrancado", crate::updater::CURRENT);
+    log::info!("Void Lens {} arrancado", crate::updater::CURRENT);
 }
 
 fn open(logs: &Path) -> std::io::Result<File> {
@@ -172,7 +172,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("vigia-log-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("voidlens-log-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -180,8 +180,8 @@ mod tests {
     #[::core::prelude::v1::test]
     fn a_record_is_one_line() {
         assert_eq!(
-            line("T", Level::Warn, "vigia::market", "uno\ndos"),
-            "T [WARN] vigia::market: uno ⏎ dos\n"
+            line("T", Level::Warn, "voidlens::market", "uno\ndos"),
+            "T [WARN] voidlens::market: uno ⏎ dos\n"
         );
     }
 
@@ -201,7 +201,7 @@ mod tests {
         };
         let at =
             |level, target| logger.wanted(&Metadata::builder().level(level).target(target).build());
-        assert!(at(Level::Debug, "vigia::kiosk"));
+        assert!(at(Level::Debug, "voidlens::kiosk"));
         assert!(at(Level::Info, "warframe_market::client"));
         assert!(!at(Level::Info, "gpui::window"));
         assert!(at(Level::Warn, "gpui::window"));
@@ -216,7 +216,7 @@ mod tests {
         fs::write(logs.join(FILE), vec![b'x'; ROTATE_AT as usize + 1]).unwrap();
         drop(open(&logs).unwrap());
         assert_eq!(fs::metadata(logs.join(FILE)).unwrap().len(), 0);
-        assert!(logs.join("vigia.log.1").exists());
+        assert!(logs.join("voidlens.log.1").exists());
         let _ = fs::remove_dir_all(data);
     }
 
@@ -226,19 +226,19 @@ mod tests {
         fs::create_dir_all(dir(&data)).unwrap();
         fs::write(
             dir(&data).join(FILE),
-            "1 [INFO] vigia: arrancado\n\
-             2 [WARN] vigia::market: sin red\n\
-             3 [WARN] vigia::market: sin red\n\
-             4 [ERROR] vigia::backend: fallo\n\
-             5 [WARN] vigia::market: sin red\n",
+            "1 [INFO] voidlens: arrancado\n\
+             2 [WARN] voidlens::market: sin red\n\
+             3 [WARN] voidlens::market: sin red\n\
+             4 [ERROR] voidlens::backend: fallo\n\
+             5 [WARN] voidlens::market: sin red\n",
         )
         .unwrap();
         assert_eq!(
             error_tail(&data),
             [
-                "2 [WARN] vigia::market: sin red",
-                "4 [ERROR] vigia::backend: fallo",
-                "5 [WARN] vigia::market: sin red",
+                "2 [WARN] voidlens::market: sin red",
+                "4 [ERROR] voidlens::backend: fallo",
+                "5 [WARN] voidlens::market: sin red",
             ]
         );
         assert!(error_tail(&scratch("none")).is_empty());

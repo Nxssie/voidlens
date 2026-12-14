@@ -18,7 +18,7 @@ use std::{cell::Cell, rc::Rc};
 use warframe_domain::KioskMastery;
 
 /// The X11 class the click-through setup looks the window up by.
-const CLASS: &str = "vigia-kiosk";
+const CLASS: &str = "voidlens-kiosk";
 
 /// The grid pane's clip edges in design pixels (193 and 983, measured on a live frame): a row
 /// sliding out of the pane slides out of the overlay too, instead of painting over the header.

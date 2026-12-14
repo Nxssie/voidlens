@@ -919,7 +919,7 @@ impl InventoryView {
                 "El inventario completo (warframes, armas, compañeros, piezas, reliquias, recursos, planos, mods y arcanos) llega al sincronizar con el juego abierto. Solo el acceso Completo lo hace: lee de la memoria del juego, sin escribir nada, el ID de cuenta y un nonce, y pide el inventario a mobile.warframe.com.",
             ))
             .child(if full {
-                prose("El acceso Completo está en vigor. Abre Warframe y pulsa SINCRONIZAR en la cabecera, o espera a que Vigía lo detecte.")
+                prose("El acceso Completo está en vigor. Abre Warframe y pulsa SINCRONIZAR en la cabecera, o espera a que Void Lens lo detecte.")
                     .into_any_element()
             } else {
                 div()

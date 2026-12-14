@@ -78,7 +78,7 @@ mod reward_source {
     }
 }
 
-const WINDOW_TITLE: &str = "Vigía";
+const WINDOW_TITLE: &str = "Void Lens";
 
 fn main() -> anyhow::Result<()> {
     // GPUI chooses the platform at startup. Keep Wayland enabled for other processes.
@@ -99,12 +99,12 @@ fn main() -> anyhow::Result<()> {
     let knocks = match instance::claim(&dir) {
         Ok(instance::Claim::First(instance)) => Some(instance.serve()),
         Ok(instance::Claim::Handed) => {
-            log::info!("Vigía ya estaba abierto: se trae al frente su ventana");
+            log::info!("Void Lens ya estaba abierto: se trae al frente su ventana");
             return Ok(());
         }
-        // Without the lock Vigía still runs; it only loses the guard against a second copy.
+        // Without the lock Void Lens still runs; it only loses the guard against a second copy.
         Err(error) => {
-            log::warn!("No se pudo comprobar si Vigía ya estaba abierto: {error}");
+            log::warn!("No se pudo comprobar si Void Lens ya estaba abierto: {error}");
             None
         }
     };
@@ -115,7 +115,7 @@ fn main() -> anyhow::Result<()> {
             .open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    app_id: Some("vigia".into()),
+                    app_id: Some("voidlens".into()),
                     window_min_size: Some(size(px(990.), px(605.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some(WINDOW_TITLE.into()),

@@ -11,7 +11,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-const CLASS: &str = "vigia-hint";
+const CLASS: &str = "voidlens-hint";
 const WIDTH: f32 = 560.;
 const HEIGHT: f32 = 74.;
 

@@ -101,16 +101,16 @@ pub struct Meta {
     pub version: String,
     pub timestamp: String,
     pub access: String,
-    /// `clave: valor` lines for the settings that change what Vigía reads.
+    /// `clave: valor` lines for the settings that change what Void Lens reads.
     pub settings: Vec<String>,
-    /// The last warnings and errors of Vigía's own log, from `logging::error_tail`.
+    /// The last warnings and errors of Void Lens's own log, from `logging::error_tail`.
     pub log_tail: Vec<String>,
 }
 
 /// The report as it is copied or saved, already scrubbed.
 pub fn assemble(meta: &Meta, rows: &[Row], stages: &[Stage]) -> String {
     let mut text = format!(
-        "Vigía {} ({}/{}), {}\n",
+        "Void Lens {} ({}/{}), {}\n",
         meta.version,
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -371,7 +371,7 @@ mod tests {
             timestamp: "2026-12-13 10:00:00 UTC".into(),
             access: "OVERLAY".into(),
             settings: vec!["Suelo de precio: 5 pl".into()],
-            log_tail: vec!["T [WARN] vigia::market: sin red".into()],
+            log_tail: vec!["T [WARN] voidlens::market: sin red".into()],
         };
         let rows = [Row {
             label: "Lector de EE.log",
@@ -379,9 +379,9 @@ mod tests {
             message: "Escuchando EE.log".into(),
         }];
         let text = assemble(&meta, &rows, &[]);
-        assert!(text.starts_with("Vigía 0.1.0 ("));
+        assert!(text.starts_with("Void Lens 0.1.0 ("));
         assert!(text.contains("Acceso: OVERLAY\nSuelo de precio: 5 pl\n"));
-        assert!(text.ends_with("avisos y errores\nT [WARN] vigia::market: sin red\n"));
+        assert!(text.ends_with("avisos y errores\nT [WARN] voidlens::market: sin red\n"));
         assert!(text.contains("Lector de EE.log: LISTO, Escuchando EE.log\n"));
         assert!(text.contains("(sin adquisición en esta sesión)"));
     }

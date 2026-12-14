@@ -1,8 +1,8 @@
-# Vigía: overlay y colección (GPUI)
+# Void Lens: overlay y colección (GPUI)
 
 Port nativo para Linux de TennoScope, escrito con GPUI. Este fork sustituye la interfaz
-Tauri por Vigía; reutiliza los crates de `crates/` (núcleo, inventario, mercado, presencia).
-El binario `vigia` es la app principal: abre la colección y ofrece la prueba del
+Tauri por Void Lens; reutiliza los crates de `crates/` (núcleo, inventario, mercado, presencia).
+El binario `voidlens` es la app principal: abre la colección y ofrece la prueba del
 overlay. La demo reproduce `app/src-tauri/tests/fixtures/reward-screen-es-4p-rescaled.png`,
 una captura de prueba anonimizada incluida en el repositorio, y marca las tarjetas
 como `PRUEBA`. El overlay real aparece al detectar la pantalla de recompensas en
@@ -71,9 +71,9 @@ de warframe.market para ver, crear, editar y retirar órdenes y fijar la presenc
 **Acerca de** completan la app, con aviso de versiones nuevas.
 
 **Arsenal** lista tus configuraciones guardadas (se leen del inventario al sincronizar) y cuál
-usas en cada tipo de misión, solo y contra cada facción. Vigía lo aprende de la configuración que
+usas en cada tipo de misión, solo y contra cada facción. Void Lens lo aprende de la configuración que
 llevas al cargar cada misión, y puedes fijar una a mano. Al cargar una misión, una franja sobre
-el juego que deja pasar los clics te dice cuál toca si no la llevas. Vigía nunca cambia tu
+el juego que deja pasar los clics te dice cuál toca si no la llevas. Void Lens nunca cambia tu
 configuración. Los nombres y facciones de los nodos salen de la tabla `solNodes.json` de WFCD.
 
 **Reliquias** valora cada reliquia del inventario: lo que paga de media en platino y en ducados,
@@ -81,13 +81,13 @@ su mejor recompensa, lo que ganaría de media refinada a radiante y lo que vale 
 probabilidades salen de la tabla de reliquias de WFCD y los precios de la misma tabla diaria que
 el inventario. Al cargar una fisura, el **pool de la squad** (se apaga en Ajustes) enseña unos
 segundos sobre el juego las cinco mejores recompensas de las reliquias que ha cargado la squad,
-con la probabilidad de que salga cada una y lo que vale de media la mejor carta. `vigia --relics`
+con la probabilidad de que salga cada una y lo que vale de media la mejor carta. `voidlens --relics`
 imprime lo mismo en la terminal.
 
-Solo corre una copia por carpeta de datos: abrir Vigía otra vez trae al frente la ventana que
+Solo corre una copia por carpeta de datos: abrir Void Lens otra vez trae al frente la ventana que
 ya estaba abierta.
 
-### Steam y `VIGIA_EE_LOG`
+### Steam y `VOIDLENS_EE_LOG`
 
 El watcher busca `EE.log` en las rutas habituales de Steam y en la de Flatpak:
 
@@ -100,7 +100,7 @@ El watcher busca `EE.log` en las rutas habituales de Steam y en la de Flatpak:
 Para otra biblioteca de Steam o un prefijo de Wine distinto:
 
 ```sh
-VIGIA_EE_LOG=/ruta/a/EE.log cargo run --locked
+VOIDLENS_EE_LOG=/ruta/a/EE.log cargo run --locked
 ```
 
 La variable solo cambia la ruta del log; no activa ni configura la captura.
@@ -108,13 +108,13 @@ La variable solo cambia la ruta del log; no activa ni configura la captura.
 ### Comandos
 
 ```sh
-vigia --help
-vigia --capture-check
-vigia --replay-check
-vigia --prices
-vigia --catalog
-vigia --import /ruta/inventory.sqlite3
-vigia --set "Ash Prime Neuroptics" 2
+voidlens --help
+voidlens --capture-check
+voidlens --replay-check
+voidlens --prices
+voidlens --catalog
+voidlens --import /ruta/inventory.sqlite3
+voidlens --set "Ash Prime Neuroptics" 2
 ```
 
 - `--replay-check` recorre la prueba de OCR y precios sin abrir ventanas.
@@ -139,10 +139,10 @@ Los del kiosco necesitan una build optimizada; en debug quedan ignorados.
 
 ### Paquetes
 
-Cada release `vigia-vX.Y.Z` publica `vigia-x86_64-linux.tar.gz` (con su `.sha256`) y un `.deb`.
-Hay PKGBUILD para Arch y CachyOS (`vigia` y `vigia-bin`). Instrucciones y dependencias en
-[`packaging/vigia/README.md`](../../packaging/vigia/README.md); cómo publicar una versión en
-[`RELEASING-VIGIA.md`](../../RELEASING-VIGIA.md).
+Cada release `voidlens-vX.Y.Z` publica `voidlens-x86_64-linux.tar.gz` (con su `.sha256`) y un `.deb`.
+Hay PKGBUILD para Arch y CachyOS (`voidlens` y `voidlens-bin`). Instrucciones y dependencias en
+[`packaging/voidlens/README.md`](../../packaging/voidlens/README.md); cómo publicar una versión en
+[`RELEASING-VOIDLENS.md`](../../RELEASING-VOIDLENS.md).
 
 ### Instalación local opcional
 
@@ -155,9 +155,9 @@ El script no usa `sudo` y solo instala estos tres archivos, sin tocar TennoScope
 ni sus datos:
 
 ```text
-~/.local/bin/vigia
-${XDG_DATA_HOME:-~/.local/share}/applications/vigia.desktop
-${XDG_DATA_HOME:-~/.local/share}/icons/hicolor/128x128/apps/vigia.png
+~/.local/bin/voidlens
+${XDG_DATA_HOME:-~/.local/share}/applications/voidlens.desktop
+${XDG_DATA_HOME:-~/.local/share}/icons/hicolor/128x128/apps/voidlens.png
 ```
 
 El icono procede de `app/src-tauri/icons/128x128.png`. El lanzador se instala con
@@ -166,24 +166,24 @@ la ruta absoluta del binario. Si KDE no lo muestra aún, cierra sesión o ejecut
 
 ## Datos y caché
 
-La aplicación usa `${XDG_DATA_HOME:-~/.local/share}/vigia` (si `XDG_DATA_HOME` es
+La aplicación usa `${XDG_DATA_HOME:-~/.local/share}/voidlens` (si `XDG_DATA_HOME` es
 relativa, se ignora):
 
 ```text
-vigia/collection.sqlite3      piezas e historiales de precio en caché
-vigia/collection-prices.json  resumen diario de precios
-vigia/catalog/                catálogo de objetos y reliquias
-vigia/thumbs/                 miniaturas de warframe.market, descargadas una vez
-vigia/settings.json           acceso y ajustes
-vigia/tennoscope.sqlite3      inventario sincronizado y estado del mercado
-vigia/logs/vigia.log          registro de la app; rota a vigia.log.1 al pasar de 1 MiB
-vigia/reports/                informes de Diagnóstico guardados (los cinco últimos)
-vigia/loadouts.json           configuraciones del arsenal de la última sincronización
-vigia/loadout-rules.json      configuración aprendida y fijada por tipo de misión y facción
-vigia/catalog/sol-nodes.json  nodos del mapa estelar con su facción (se renueva cada semana)
+voidlens/collection.sqlite3      piezas e historiales de precio en caché
+voidlens/collection-prices.json  resumen diario de precios
+voidlens/catalog/                catálogo de objetos y reliquias
+voidlens/thumbs/                 miniaturas de warframe.market, descargadas una vez
+voidlens/settings.json           acceso y ajustes
+voidlens/tennoscope.sqlite3      inventario sincronizado y estado del mercado
+voidlens/logs/voidlens.log          registro de la app; rota a voidlens.log.1 al pasar de 1 MiB
+voidlens/reports/                informes de Diagnóstico guardados (los cinco últimos)
+voidlens/loadouts.json           configuraciones del arsenal de la última sincronización
+voidlens/loadout-rules.json      configuración aprendida y fijada por tipo de misión y facción
+voidlens/catalog/sol-nodes.json  nodos del mapa estelar con su facción (se renueva cada semana)
 ```
 
-`VIGIA_LOG=debug` (o `trace`, `warn`, `error`) cambia el detalle del registro; por defecto es
+`VOIDLENS_LOG=debug` (o `trace`, `warn`, `error`) cambia el detalle del registro; por defecto es
 `info`. Los avisos y errores también salen por stderr.
 
 Los recortes que se pasan a Tesseract se escriben como PNG temporales en
@@ -206,11 +206,11 @@ se conserva el recorte de una lectura fallida para diagnosticarla.
   warframe.market), no órdenes ni garantías. Requieren red para actualizarse.
 - Sin Windows, macOS ni Wayland nativo. El actualizador avisa de versiones nuevas y las
   instala desde las releases de GitHub. Plataformas, Steam Deck y
-  Wine con escritorio virtual: [`packaging/vigia/README.md`](../../packaging/vigia/README.md#plataformas).
+  Wine con escritorio virtual: [`packaging/voidlens/README.md`](../../packaging/voidlens/README.md#plataformas).
 
 ## Privacidad
 
-Lo que Vigía lee depende del acceso elegido; con **Compañero** no lee nada del juego.
+Lo que Void Lens lee depende del acceso elegido; con **Compañero** no lee nada del juego.
 
 - `EE.log` se lee en local y no se sube; solo se siguen las líneas de recompensa y del kiosco
   (acceso Overlay o Completo).
@@ -235,5 +235,5 @@ Lo que Vigía lee depende del acceso elegido; con **Compañero** no lee nada del
 ## Licencia y autoría
 
 GPL-3.0-only; consulta `LICENSE` en la raíz del repositorio. TennoScope es un
-proyecto original de Deftera186 y sus colaboradores; Vigía deriva de ese
+proyecto original de Deftera186 y sus colaboradores; Void Lens deriva de ese
 código. Proyecto no oficial, no afiliado ni respaldado por Digital Extremes.

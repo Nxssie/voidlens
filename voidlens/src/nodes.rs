@@ -173,7 +173,7 @@ pub fn load(dir: &Path) -> Option<Nodes> {
         return Some(nodes);
     }
     let downloaded = reqwest::blocking::Client::builder()
-        .user_agent(concat!("vigia/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("voidlens/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(20))
         .build()
         .ok()

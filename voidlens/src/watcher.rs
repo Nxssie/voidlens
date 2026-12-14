@@ -1212,7 +1212,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Vigía catalogue, Tesseract and the Spanish model"]
+    #[ignore = "needs the Void Lens catalogue, Tesseract and the Spanish model"]
     fn four_relics_select_the_right_cards_from_the_full_catalogue() {
         let dir = crate::store::data_dir().unwrap();
         let data = catalog::load(&dir, &RequestPacer::new()).unwrap();

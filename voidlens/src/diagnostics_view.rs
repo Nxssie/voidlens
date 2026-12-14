@@ -435,11 +435,11 @@ impl Render for DiagnosticsView {
             .child(pages::head(
                 "DIAGNÓSTICO",
                 if faults == 0 {
-                    "Lo que cada parte de Vigía dice ahora mismo. Ningún subsistema informa de fallos."
+                    "Lo que cada parte de Void Lens dice ahora mismo. Ningún subsistema informa de fallos."
                         .to_owned()
                 } else {
                     format!(
-                        "Lo que cada parte de Vigía dice ahora mismo. {faults} con incidencias: el informe de abajo las recoge."
+                        "Lo que cada parte de Void Lens dice ahora mismo. {faults} con incidencias: el informe de abajo las recoge."
                     )
                 },
             ))

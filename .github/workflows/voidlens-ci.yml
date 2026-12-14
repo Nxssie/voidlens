@@ -1,0 +1,59 @@
+name: Void Lens CI
+
+# Manual only: run it from the Actions tab or with `gh workflow run voidlens-ci.yml`.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  voidlens:
+    name: Void Lens
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: experiments/gpui-overlay
+    steps:
+      - uses: actions/checkout@v5
+
+      # Keep in step with voidlens-release.yml. tesseract runs the reward reader tests that are not
+      # marked #[ignore]; dpkg-dev gives build-deb.sh its dpkg-shlibdeps.
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential pkg-config clang libclang-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
+            libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers \
+            dpkg-dev tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: experiments/gpui-overlay -> target
+          shared-key: voidlens
+
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --bin voidlens
+
+      # The packaging scripts run on every tag; exercise them here against the debug binary so a
+      # broken script is found before a release, not during one.
+      - name: Packaging scripts
+        working-directory: .
+        run: |
+          for script in packaging/voidlens/*.sh experiments/gpui-overlay/install-local.sh; do
+            bash -n "$script"
+          done
+          packaging/voidlens/make-tarball.sh experiments/gpui-overlay/target/debug/voidlens "$RUNNER_TEMP/dist"
+          (cd "$RUNNER_TEMP/dist" && sha256sum --check voidlens-x86_64-linux.tar.gz.sha256)
+          packaging/voidlens/build-deb.sh --binary experiments/gpui-overlay/target/debug/voidlens --out "$RUNNER_TEMP/dist"
+          dpkg-deb --info "$RUNNER_TEMP"/dist/voidlens_*_amd64.deb

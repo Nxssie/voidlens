@@ -24,7 +24,7 @@ const MAX_BYTES: u64 = 512 * 1024;
 const WFCD_IMAGES: &str = "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/img/";
 /// WFCD's art is full-size, not a 128 px thumbnail.
 const MAX_URL_BYTES: u64 = 2 * 1024 * 1024;
-const USER_AGENT: &str = concat!("vigia/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("voidlens/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Deserialize)]
 struct Items {

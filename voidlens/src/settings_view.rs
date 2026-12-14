@@ -83,15 +83,15 @@ impl SettingsView {
         if self.saved_note.as_ref().is_none_or(|(_, c)| *c != OXBLOOD) {
             self.saved_note = Some(match (&path, exists) {
                 (None, _) => (
-                    "Ruta borrada: se usará la detección automática al reiniciar Vigía.".into(),
+                    "Ruta borrada: se usará la detección automática al reiniciar Void Lens.".into(),
                     PLATINUM,
                 ),
                 (Some(_), true) => (
-                    "Ruta guardada. Se aplica al reiniciar Vigía.".into(),
+                    "Ruta guardada. Se aplica al reiniciar Void Lens.".into(),
                     PLATINUM,
                 ),
                 (Some(_), false) => (
-                    "Ruta guardada, pero ese archivo no existe todavía. Se aplica al reiniciar Vigía."
+                    "Ruta guardada, pero ese archivo no existe todavía. Se aplica al reiniciar Void Lens."
                         .into(),
                     GOLD,
                 ),
@@ -183,7 +183,7 @@ impl SettingsView {
             ),
             Phase::NoReleases => ("Sin versiones publicadas.".to_owned(), PLATINUM_DIM),
             Phase::UpToDate(version) => (
-                format!("Vigía está al día. Última versión publicada: {version}."),
+                format!("Void Lens está al día. Última versión publicada: {version}."),
                 PLATINUM,
             ),
             Phase::Incomplete(version, _) => (
@@ -210,7 +210,7 @@ impl SettingsView {
                 GOLD,
             ),
             Phase::Installed(version) => (
-                format!("Vigía {version} instalado y verificado. Reinicia para usarlo."),
+                format!("Void Lens {version} instalado y verificado. Reinicia para usarlo."),
                 GOLD,
             ),
             Phase::Failed(error) => (format!("No se pudo actualizar · {error}"), OXBLOOD),
@@ -240,7 +240,7 @@ impl SettingsView {
         if matches!(phase, Phase::Installed(_)) {
             let updater = updater.clone();
             actions = actions.child(
-                stamp("restart", "REINICIAR VIGÍA")
+                stamp("restart", "REINICIAR VOID LENS")
                     .on_click(move |_, _, cx| updater.update(cx, |u, cx| u.restart(cx))),
             );
         }
@@ -334,7 +334,7 @@ impl Render for SettingsView {
                     "NIVEL DE ACCESO",
                     match access {
                         Some(access) => format!("{} · {}", access.name(), access.boundary()),
-                        None => "Sin confirmar: Vigía no observa el juego hasta que elijas un nivel."
+                        None => "Sin confirmar: Void Lens no observa el juego hasta que elijas un nivel."
                             .to_owned(),
                     },
                     stamp("change-access", "CAMBIAR ACCESO").on_click(
@@ -369,7 +369,7 @@ impl Render for SettingsView {
             .child(
                 section("III", "REGISTRO DEL JUEGO")
                     .child(prose(
-                        "Vigía busca EE.log en las rutas habituales de Steam. Si tu Warframe está en otra biblioteca o en otro lanzador, escribe aquí la ruta completa. La variable VIGIA_EE_LOG, si existe, tiene prioridad.",
+                        "Void Lens busca EE.log en las rutas habituales de Steam. Si tu Warframe está en otra biblioteca o en otro lanzador, escribe aquí la ruta completa. La variable VOIDLENS_EE_LOG, si existe, tiene prioridad.",
                     ))
                     .child(
                         div()
@@ -409,7 +409,7 @@ impl Render for SettingsView {
                 section("IV", "ACTUALIZACIONES")
                     .child(setting(
                         "COMPROBAR AL ABRIR",
-                        "Consulta las versiones publicadas de Vigía en GitHub una vez por sesión. Nunca descarga sin preguntar.",
+                        "Consulta las versiones publicadas de Void Lens en GitHub una vez por sesión. Nunca descarga sin preguntar.",
                         switch("auto-update", settings.check_updates).on_click(cx.listener(
                             |v, _, _, cx| v.update(cx, |s| s.check_updates = !s.check_updates),
                         )),

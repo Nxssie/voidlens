@@ -1,0 +1,50 @@
+# Maintainer: Nxssie <https://github.com/Nxssie/tennoscope/issues>
+#
+# Reempaqueta el tarball de la release `voidlens-v${pkgver}`: se instala en segundos y sin toolchain.
+# Para compilar desde el tag, usa ../PKGBUILD (voidlens).
+pkgname=voidlens-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Warframe relic reward overlay and Prime collection (X11/XWayland, binary release)'
+arch=('x86_64')
+url='https://github.com/Nxssie/tennoscope'
+license=('GPL-3.0-only')
+# Mismas dependencias que el paquete compilado; ver ../PKGBUILD.
+depends=('gcc-libs' 'glibc' 'hicolor-icon-theme' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11'
+         'tesseract' 'tesseract-data-eng' 'vulkan-icd-loader')
+optdepends=(
+  'tesseract-data-spa: leer las tarjetas con el cliente en español'
+  'vulkan-driver: renderizado por GPU (mesa ya lo aporta en la mayoría de equipos)'
+)
+provides=('voidlens')
+conflicts=('voidlens')
+# El nombre del asset no lleva versión (es un contrato con el actualizador); se renombra aquí para
+# que la caché de fuentes de makepkg no mezcle versiones.
+_asset=voidlens-x86_64-linux.tar.gz
+source=("voidlens-${pkgver}-x86_64-linux.tar.gz::${url}/releases/download/voidlens-v${pkgver}/${_asset}"
+        "voidlens-${pkgver}-x86_64-linux.tar.gz.sha256::${url}/releases/download/voidlens-v${pkgver}/${_asset}.sha256")
+# Se fijan con packaging/voidlens/update-pkgbuild-sums.sh cuando la release es pública. Mientras
+# valgan SKIP, prepare() sigue comprobando el tarball contra el .sha256 publicado en la release.
+sha256sums=('SKIP'
+            'SKIP')
+# El binario ya viene sin símbolos.
+options=('!strip' '!debug')
+
+prepare() {
+  # El .sha256 nombra el asset original; se compara solo el hash.
+  local expected actual
+  expected="$(cut -d' ' -f1 "voidlens-${pkgver}-x86_64-linux.tar.gz.sha256")"
+  actual="$(sha256sum "voidlens-${pkgver}-x86_64-linux.tar.gz" | cut -d' ' -f1)"
+  if [ "${expected}" != "${actual}" ]; then
+    echo "sha256 del tarball (${actual}) no coincide con el publicado (${expected})" >&2
+    return 1
+  fi
+}
+
+package() {
+  cd "${srcdir}/voidlens-x86_64-linux"
+  install -Dm755 voidlens "${pkgdir}/usr/bin/voidlens"
+  install -Dm644 voidlens.desktop "${pkgdir}/usr/share/applications/voidlens.desktop"
+  install -Dm644 voidlens.png "${pkgdir}/usr/share/icons/hicolor/128x128/apps/voidlens.png"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

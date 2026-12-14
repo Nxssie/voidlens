@@ -13,7 +13,7 @@ use x11rb::{connection::Connection, protocol::xproto::AtomEnum};
 
 /// The X11 class the reward overlay is looked up by: the kiosk overlay is the same kind of
 /// window from the same process, and the two may be up at once.
-const CLASS: &str = "vigia-reward";
+const CLASS: &str = "voidlens-reward";
 
 /// Make this process's popup of X11 class `class` click-through and lift it over the game.
 pub(crate) fn click_through(

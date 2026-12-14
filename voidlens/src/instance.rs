@@ -1,4 +1,4 @@
-//! One Vigía per data folder. The first instance holds an exclusive `flock` on `instance.lock`
+//! One Void Lens per data folder. The first instance holds an exclusive `flock` on `instance.lock`
 //! and listens on a socket; a second one finds the lock taken, asks the first to raise its window
 //! and exits. Two instances would draw two overlays over the game, each over the other.
 //!
@@ -21,12 +21,12 @@ use sha2::{Digest, Sha256};
 const LOCK: &str = "instance.lock";
 const SHOW: &[u8] = b"show\n";
 
-/// `$XDG_RUNTIME_DIR/vigia-<16 hex of the data folder>.sock`, or the data folder itself when
+/// `$XDG_RUNTIME_DIR/voidlens-<16 hex of the data folder>.sock`, or the data folder itself when
 /// there is no runtime folder.
 fn socket(data: &Path) -> PathBuf {
     let hash = Sha256::digest(data.as_os_str().as_encoded_bytes());
     let name = format!(
-        "vigia-{}.sock",
+        "voidlens-{}.sock",
         hash[..8]
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -68,7 +68,7 @@ pub fn claim(data: &Path) -> io::Result<Claim> {
         // The other instance may still be starting and not listen yet; it raises its own
         // window anyway, so a failed knock is not worth more than a log line.
         if let Err(error) = knock(data) {
-            log::warn!("Otra instancia de Vigía tiene el candado y no responde: {error}");
+            log::warn!("Otra instancia de Void Lens tiene el candado y no responde: {error}");
         }
         return Ok(Claim::Handed);
     }
@@ -98,7 +98,7 @@ impl Instance {
     pub fn serve(self) -> async_channel::Receiver<()> {
         let (tx, rx) = async_channel::unbounded();
         std::thread::Builder::new()
-            .name("vigia-instance".into())
+            .name("voidlens-instance".into())
             .spawn(move || {
                 let Self { _lock, listener } = self;
                 let Some(listener) = listener else {
@@ -130,7 +130,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn a_second_claim_raises_the_first() {
-        let data = std::env::temp_dir().join(format!("vigia-instance-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("voidlens-instance-{}", std::process::id()));
         let _ = fs::remove_dir_all(&data);
         fs::create_dir_all(&data).unwrap();
         // A socket left by a crash does not stop the next start.
