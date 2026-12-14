@@ -234,12 +234,11 @@ impl Render for TextField {
         let focused = self.focus.is_focused(window);
         let (before, after) = self.state.display(self.masked);
         let empty = self.state.text().is_empty();
-        let caret =
-            div()
-                .flex_none()
-                .w(px(1.5))
-                .h(px(15.))
-                .bg(rgb(if focused { GOLD } else { WELL }));
+        let caret = div().flex_none().w(px(1.5)).h(px(15.)).bg(rgb(if focused {
+            palette().gold
+        } else {
+            palette().well
+        }));
         div()
             .id("text-field")
             .track_focus(&self.focus)
@@ -258,17 +257,21 @@ impl Render for TextField {
             .px(px(12.))
             .overflow_hidden()
             .cursor_text()
-            .bg(rgb(WELL))
+            .bg(rgb(palette().well))
             .border_1()
-            .border_color(rgb(if focused { PLATINUM_DIM } else { RULE_CONTROL }))
+            .border_color(rgb(if focused {
+                palette().platinum_dim
+            } else {
+                palette().rule_control
+            }))
             .text_size(px(13.))
-            .text_color(rgb(PLATINUM))
+            .text_color(rgb(palette().platinum))
             .whitespace_nowrap()
             .map(|field| {
                 if empty {
-                    field
-                        .child(caret)
-                        .child(register(self.placeholder.clone(), 9., PLATINUM_DEEP).ml(px(6.)))
+                    field.child(caret).child(
+                        register(self.placeholder.clone(), 9., palette().platinum_deep).ml(px(6.)),
+                    )
                 } else {
                     field
                         .child(div().flex_none().child(before))

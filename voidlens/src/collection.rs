@@ -42,8 +42,12 @@ fn navigation_tab(id: &'static str, active: bool) -> Stateful<Div> {
         .px(px(7.))
         .py(px(12.))
         .border_b_1()
-        .border_color(rgb(if active { GOLD } else { TOUCHSTONE }))
-        .hover(|t| t.bg(rgb(PLATE)))
+        .border_color(rgb(if active {
+            palette().gold
+        } else {
+            palette().touchstone
+        }))
+        .hover(|t| t.bg(rgb(palette().plate)))
         .when(active, |tab| {
             tab.bg(linear_gradient(
                 180.,
@@ -51,7 +55,7 @@ fn navigation_tab(id: &'static str, active: bool) -> Stateful<Div> {
                 linear_color_stop(rgba(0xe4c78c14), 1.),
             ))
             .child(
-                register("◆", 10., GOLD)
+                register("◆", 10., palette().gold)
                     .absolute()
                     .bottom(px(-6.))
                     .left(relative(0.46)),
@@ -86,10 +90,10 @@ impl Part {
     /// The verdict as a struck mark: label, ink and ground.
     fn verdict(&self) -> Option<(&'static str, u32, u32)> {
         match self.advice.as_ref().map(|a| a.verdict) {
-            Some(SellVerdict::SellNow) => Some(("VENDER", TOUCHSTONE, GOLD)),
-            Some(SellVerdict::Hold) => Some(("ESPERAR", TOUCHSTONE, PLATINUM)),
+            Some(SellVerdict::SellNow) => Some(("VENDER", palette().touchstone, palette().gold)),
+            Some(SellVerdict::Hold) => Some(("ESPERAR", palette().touchstone, palette().platinum)),
             Some(SellVerdict::Neutral) => None,
-            None if self.loading => Some(("TASANDO…", PLATINUM_DEEP, PLATE)),
+            None if self.loading => Some(("TASANDO…", palette().platinum_deep, palette().plate)),
             None => None,
         }
     }
@@ -907,7 +911,19 @@ impl Collection {
             .gap(px(14.))
             .px(px(10.))
             .h(px(30.))
-            .child(register("Pieza", 12., PLATINUM_DIM).flex_1().pl(px(66.)));
+            .child(
+                register(
+                    if current() == Theme::Orbiter {
+                        "Pieza"
+                    } else {
+                        "Ordenar por"
+                    },
+                    12.,
+                    palette().platinum_dim,
+                )
+                .flex_1()
+                .when(current() == Theme::Orbiter, |label| label.pl(px(66.))),
+            );
         for (column, label, width) in [
             (Column::Price, "Platino", 78.),
             (Column::Ducats, "Ducados", 62.),
@@ -922,13 +938,17 @@ impl Collection {
                 register(
                     format!("{label}{arrow}"),
                     11.,
-                    if arrow.is_empty() { PLATINUM_DIM } else { GOLD },
+                    if arrow.is_empty() {
+                        palette().platinum_dim
+                    } else {
+                        palette().gold
+                    },
                 )
                 .id(label)
                 .w(px(width))
                 .text_right()
                 .cursor_pointer()
-                .hover(|x| x.text_color(rgb(GOLD)))
+                .hover(|x| x.text_color(rgb(palette().gold)))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.sort = (column, v.sort.0 != column || !v.sort.1);
                     v.page = 0;
@@ -1202,7 +1222,7 @@ pub(crate) fn prose(text: &'static str) -> Div {
     div()
         .text_size(px(12.))
         .line_height(px(19.))
-        .text_color(rgb(PLATINUM_DIM))
+        .text_color(rgb(palette().platinum_dim))
         .child(text)
 }
 
@@ -1238,15 +1258,17 @@ pub(crate) fn band_cell(
         .py(px(13.))
         .pr(px(14.))
         .when(!first, |cell| {
-            cell.pl(px(20.)).border_l_1().border_color(rgb(RULE))
+            cell.pl(px(20.))
+                .border_l_1()
+                .border_color(rgb(palette().rule))
         })
         .child(figure_row)
-        .child(register(label, 9., PLATINUM_DIM).mt(px(4.)))
+        .child(register(label, 9., palette().platinum_dim).mt(px(4.)))
         .child(
             div()
                 .text_size(px(11.))
                 .line_height(px(15.))
-                .text_color(rgb(PLATINUM_DEEP))
+                .text_color(rgb(palette().platinum_deep))
                 .child(note),
         )
 }
@@ -1271,7 +1293,7 @@ pub(crate) fn magnifier() -> impl IntoElement {
             lens.line_to(point(px(13.), px(13.)));
             lens.translate(o);
             if let Ok(path) = lens.build() {
-                window.paint_path(path, rgb(PLATINUM_DEEP));
+                window.paint_path(path, rgb(palette().platinum_deep));
             }
         },
     )
@@ -1293,21 +1315,21 @@ impl Collection {
     fn assay_state(&self) -> (u32, &'static str) {
         let text = self.monitor.as_str();
         if self.overlay.is_some() || self.kiosk.is_up() {
-            (GOLD, "LECTURA EN PANTALLA")
+            (palette().gold, "LECTURA EN PANTALLA")
         } else if text.contains("no disponible")
             || text.contains("sin conexión")
             || text.starts_with("No ")
             || text.contains("Se cerró")
         {
-            (OXBLOOD, "INCIDENCIA")
+            (palette().oxblood, "INCIDENCIA")
         } else if text.starts_with("Lector apagado") {
-            (PLATINUM_DEEP, "LECTOR APAGADO")
+            (palette().platinum_deep, "LECTOR APAGADO")
         } else if text.starts_with("Escuchando") {
-            (PLATINUM, "LECTOR LISTO")
+            (palette().platinum, "LECTOR LISTO")
         } else if text.starts_with("Esperando") || text.contains("espera") {
-            (PLATINUM_DEEP, "EN ESPERA")
+            (palette().platinum_deep, "EN ESPERA")
         } else {
-            (GOLD, "TRABAJANDO")
+            (palette().gold, "TRABAJANDO")
         }
     }
 
@@ -1339,12 +1361,20 @@ impl Collection {
                         .child(register(
                             label,
                             13.,
-                            if active { GOLD } else { PLATINUM_DIM },
+                            if active {
+                                palette().gold
+                            } else {
+                                palette().platinum_dim
+                            },
                         ))
                         .child(register(
                             count.to_string(),
                             9.,
-                            if active { GOLD } else { PLATINUM_DEEP },
+                            if active {
+                                palette().gold
+                            } else {
+                                palette().platinum_deep
+                            },
                         )),
                 )
                 .on_click(cx.listener(move |v, _, window, cx| {
@@ -1377,9 +1407,9 @@ impl Collection {
         div()
             .flex()
             .flex_col()
-            .bg(rgb(TOUCHSTONE))
+            .bg(rgb(palette().touchstone))
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(palette().rule))
             .child(
                 div()
                     .flex()
@@ -1409,34 +1439,34 @@ impl Collection {
                                             .flex()
                                             .flex_col()
                                             .min_w_0()
-                                            .child(register(state, 9., PLATINUM))
+                                            .child(register(state, 9., palette().platinum))
                                             .child(
                                                 div()
                                                     .max_w(px(240.))
                                                     .truncate()
                                                     .text_size(px(11.))
-                                                    .text_color(rgb(PLATINUM_DEEP))
+                                                    .text_color(rgb(palette().platinum_deep))
                                                     .child(self.monitor.clone()),
                                             ),
                                     ),
                             )
-                            .child(div().w(px(1.)).h(px(26.)).bg(rgb(RULE)))
+                            .child(div().w(px(1.)).h(px(26.)).bg(rgb(palette().rule)))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
                                     .min_w_0()
-                                    .child(register("INVENTARIO", 9., PLATINUM))
+                                    .child(register("INVENTARIO", 9., palette().platinum))
                                     .child(
                                         div()
                                             .max_w(px(220.))
                                             .truncate()
                                             .text_size(px(11.))
-                                            .text_color(rgb(PLATINUM_DEEP))
+                                            .text_color(rgb(palette().platinum_deep))
                                             .child(self.sync_line.clone()),
                                     ),
                             )
-                            .child(div().w(px(1.)).h(px(26.)).bg(rgb(RULE)))
+                            .child(div().w(px(1.)).h(px(26.)).bg(rgb(palette().rule)))
                             .child(
                                 stamp(
                                     "access",
@@ -1516,10 +1546,14 @@ impl Collection {
                         .child(register(
                             label,
                             13.,
-                            if active { GOLD } else { PLATINUM_DIM },
+                            if active {
+                                palette().gold
+                            } else {
+                                palette().platinum_dim
+                            },
                         ))
                         .when(update && screen == Screen::Settings, |tab| {
-                            tab.child(div().size(px(6.)).bg(rgb(GOLD)))
+                            tab.child(div().size(px(6.)).bg(rgb(palette().gold)))
                         }),
                 )
                 .on_click(cx.listener(move |v, _, _, cx| {
@@ -1561,9 +1595,17 @@ impl Collection {
                 .gap(px(6.))
                 .p(px(14.))
                 .cursor_pointer()
-                .bg(rgb(if selected { RAISED } else { TOUCHSTONE }))
+                .bg(rgb(if selected {
+                    palette().raised
+                } else {
+                    palette().touchstone
+                }))
                 .border_t_2()
-                .border_color(rgb(if included { PLATINUM } else { RULE }))
+                .border_color(rgb(if included {
+                    palette().platinum
+                } else {
+                    palette().rule
+                }))
                 .child(
                     div()
                         .flex()
@@ -1571,13 +1613,21 @@ impl Collection {
                         .child(mark(
                             access.name(),
                             16.,
-                            if included { PLATINUM } else { PLATINUM_DIM },
+                            if included {
+                                palette().platinum
+                            } else {
+                                palette().platinum_dim
+                            },
                         ))
                         .when(effective == Some(access), |row| {
-                            row.child(hallmark("EN VIGOR", TOUCHSTONE, rgb(PLATINUM)))
+                            row.child(hallmark(
+                                "EN VIGOR",
+                                palette().touchstone,
+                                rgb(palette().platinum),
+                            ))
                         }),
                 )
-                .child(register(access.boundary(), 8., PLATINUM_DEEP))
+                .child(register(access.boundary(), 8., palette().platinum_deep))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.proposed = Some(access);
                     cx.notify()
@@ -1601,7 +1651,7 @@ impl Collection {
                             div()
                                 .text_size(px(12.))
                                 .line_height(px(17.))
-                                .text_color(rgb(PLATINUM_DIM))
+                                .text_color(rgb(palette().platinum_dim))
                                 .child(item),
                         )
                 }))
@@ -1614,7 +1664,7 @@ impl Collection {
             .left_0()
             .size_full()
             .overflow_y_scroll()
-            .bg(rgba(0x0b0c0ef5))
+            .bg(Hsla::from(rgb(palette().touchstone)).opacity(0.98))
             .flex()
             .justify_center()
             .child(
@@ -1624,8 +1674,8 @@ impl Collection {
                     .flex_col()
                     .gap(px(18.))
                     .py(px(44.))
-                    .child(register("ACCESO A WARFRAME", 9., GOLD))
-                    .child(mark("¿QUÉ PUEDE OBSERVAR VOID LENS?", 32., PLATINUM))
+                    .child(register("ACCESO A WARFRAME", 9., palette().gold))
+                    .child(mark("¿QUÉ PUEDE OBSERVAR VOID LENS?", 32., palette().platinum))
                     .child(prose(
                         "Elige hasta dónde llega Void Lens antes de que observe el juego. Puedes cambiarlo cuando quieras, y bajar de nivel retira al momento lo que el nuevo ya no permite.",
                     ))
@@ -1644,9 +1694,9 @@ impl Collection {
                                     .child(register(
                                         format!("LO QUE PERMITE {}", proposed.name()),
                                         9.,
-                                        PLATINUM,
+                                        palette().platinum,
                                     ))
-                                    .child(list(grants.collect(), PLATINUM)),
+                                    .child(list(grants.collect(), palette().platinum)),
                             )
                             .child(
                                 div()
@@ -1657,9 +1707,9 @@ impl Collection {
                                     .child(register(
                                         "SIEMPRE PROHIBIDO, EN CUALQUIER NIVEL",
                                         9.,
-                                        OXBLOOD,
+                                        palette().oxblood,
                                     ))
-                                    .child(list(ALWAYS_OFF.to_vec(), OXBLOOD)),
+                                    .child(list(ALWAYS_OFF.to_vec(), palette().oxblood)),
                             ),
                     )
                     .child(
@@ -1731,10 +1781,10 @@ impl Collection {
             .flex()
             .border_t_1()
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(palette().rule))
             .child(band_cell(
                 thousands(owned as u64),
-                PLATINUM,
+                palette().platinum,
                 None,
                 "PIEZAS EN COLECCIÓN",
                 format!("{} copias en total", thousands(copies)),
@@ -1742,7 +1792,7 @@ impl Collection {
             ))
             .child(band_cell(
                 thousands(spare),
-                PLATINUM,
+                palette().platinum,
                 None,
                 "COPIAS DE SOBRA",
                 format!("{spare_parts} piezas con duplicados"),
@@ -1750,7 +1800,7 @@ impl Collection {
             ))
             .child(band_cell(
                 thousands(worth),
-                PLATINUM,
+                palette().platinum,
                 Some((PLATINUM_MARK.clone(), 23.)),
                 "VALOR DE LOS DUPLICADOS",
                 if under_floor > 0 {
@@ -1765,7 +1815,7 @@ impl Collection {
             .when(!hide_ducats, |band| {
                 band.child(band_cell(
                     thousands(ducats),
-                    GOLD,
+                    palette().gold,
                     Some((DUCAT_MARK.clone(), 18.)),
                     "DUCADOS EN JUEGO",
                     "Los duplicados al precio de Baro Ki'Teer".to_owned(),
@@ -1778,13 +1828,30 @@ impl Collection {
         let part = &self.parts[index];
         let selected = self.selected == pos;
         let held = part.quantity > 0;
+        let tile = current() != Theme::Orbiter;
+        let highlighted = selected && !tile;
+        let ink = if highlighted {
+            palette().touchstone
+        } else {
+            palette().platinum
+        };
+        let secondary = if highlighted {
+            palette().plate
+        } else {
+            palette().platinum_dim
+        };
+        let size = match current() {
+            Theme::Tenno => 76.,
+            Theme::Orokin => 63.,
+            Theme::Orbiter => 46.,
+        };
         let well = match self.thumbs.get(&part.name) {
             Some(thumb) => img(thumb.clone())
-                .size(px(44.))
+                .size(px(size))
                 .object_fit(ObjectFit::Contain)
                 .when(!held, |img| img.grayscale(true).opacity(0.55))
                 .into_any_element(),
-            None => theme::glyph(reward_set::glyph_for(&part.name), 28., 0.35),
+            None => theme::glyph(reward_set::glyph_for(&part.name), size * 0.68, 0.55),
         };
         let (subject, component) = part.name.split_once(" Prime ").map_or_else(
             || (part.name.clone(), None),
@@ -1795,8 +1862,13 @@ impl Collection {
             .items_center()
             .gap(px(6.))
             .overflow_hidden()
+            .when(tile, |row| row.flex_col().gap(px(2.)))
             .when_some(component, |row, text| {
-                row.child(register(text, 12., PLATINUM_DIM))
+                row.child(
+                    register(text, 12., if tile && selected { ink } else { secondary })
+                        .max_w_full()
+                        .truncate(),
+                )
             });
         if part.spare() > 0
             && let Some((label, ink, ground)) = part.verdict()
@@ -1807,10 +1879,12 @@ impl Collection {
             && let Some(word) = ledger_word(mark)
         {
             let (ink, ground) = match rule_for(mark) {
-                Rule::Double => (TOUCHSTONE, rgb(PLATINUM)),
-                Rule::Single => (PLATINUM, rgb(RAISED)),
-                Rule::None if matches!(mark, MasteryMark::Mastered) => (GOLD, rgb(RAISED)),
-                Rule::None => (PLATINUM_DEEP, rgb(PLATE)),
+                Rule::Double => (palette().touchstone, rgb(palette().platinum)),
+                Rule::Single => (palette().platinum, rgb(palette().raised)),
+                Rule::None if matches!(mark, MasteryMark::Mastered) => {
+                    (palette().gold, rgb(palette().raised))
+                }
+                Rule::None => (palette().platinum_deep, rgb(palette().plate)),
             };
             marks = marks.child(hallmark(word, ink, ground));
         }
@@ -1823,7 +1897,7 @@ impl Collection {
         for inc in [false, true] {
             if inc {
                 stepper = stepper.child(
-                    mark(part.quantity.to_string(), 14., PLATINUM)
+                    mark(part.quantity.to_string(), 14., ink)
                         .w(px(26.))
                         .text_center(),
                 );
@@ -1835,37 +1909,88 @@ impl Collection {
                     .px(px(7.))
                     .py(px(3.))
                     .border_1()
-                    .border_color(rgb(RULE))
-                    .hover(|s| s.bg(rgb(RAISED)).border_color(rgb(RULE_CONTROL)))
-                    .child(register(if inc { "+" } else { "−" }, 11., PLATINUM_DIM))
+                    .border_color(rgb(palette().rule))
+                    .hover(move |s| {
+                        s.bg(rgb(if highlighted {
+                            palette().gold
+                        } else {
+                            palette().raised
+                        }))
+                        .border_color(rgb(palette().rule_control))
+                    })
+                    .child(register(if inc { "+" } else { "−" }, 11., secondary))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         cx.stop_propagation();
                         v.change(index, inc, cx)
                     })),
             );
         }
-        div()
+        let item = div()
             .id(("part", index))
             .flex()
             .items_center()
-            .gap(px(14.))
-            .h(px(58.))
-            .px(px(10.))
-            .border_l_2()
-            .border_color(rgb(if selected { GOLD } else { TOUCHSTONE }))
             .cursor_pointer()
-            .when(selected, |x| {
-                x.bg(linear_gradient(
-                    90.,
-                    linear_color_stop(rgba(0xe4c78c30), 0.),
-                    linear_color_stop(rgba(0xe4c78c05), 1.),
-                ))
-            })
-            .when(!selected, |x| x.hover(|x| x.bg(rgb(PLATE))))
+            .when(!selected, |x| x.hover(|x| x.bg(rgb(palette().plate))))
             .on_click(cx.listener(move |v, _, _, cx| {
                 v.selected = pos;
                 v.inspect(cx)
-            }))
+            }));
+        if tile {
+            let tenno = current() == Theme::Tenno;
+            return item
+                .flex_col()
+                .justify_center()
+                .w_full()
+                .h_full()
+                .py(px(6.))
+                .gap(px(3.))
+                .when(tenno, |x| x.border_1().border_color(rgb(palette().rule)))
+                .when(selected && tenno, |x| x.bg(rgb(0xe95940)))
+                .when(selected && !tenno, |x| {
+                    x.border_t_1()
+                        .border_color(rgb(palette().gold))
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(rgba(0xe4c78c42), 0.),
+                            linear_color_stop(rgba(0xe4c78c00), 1.),
+                        ))
+                })
+                .child(well)
+                .child(
+                    mark(
+                        subject,
+                        13.,
+                        if selected && !tenno {
+                            palette().gold
+                        } else {
+                            ink
+                        },
+                    )
+                    .max_w_full()
+                    .truncate(),
+                )
+                .child(marks.max_w_full().min_h(px(30.)))
+                .child(register(
+                    format!(
+                        "{} pl  ·  {} duc.",
+                        part.price.map_or("—".into(), |v| v.to_string()),
+                        part.ducats.map_or("—".into(), |v| v.to_string())
+                    ),
+                    11.,
+                    if selected { ink } else { secondary },
+                ))
+                .child(stepper);
+        }
+        item.gap(px(14.))
+            .h(px(58.))
+            .px(px(10.))
+            .when(selected, |x| {
+                x.bg(linear_gradient(
+                    100.,
+                    linear_color_stop(rgb(0xffe9aa), 0.),
+                    linear_color_stop(rgb(0xdaba74), 1.),
+                ))
+            })
             .child(
                 div()
                     .flex_none()
@@ -1883,18 +2008,8 @@ impl Collection {
                     .flex_col()
                     .gap(px(3.))
                     .child(
-                        mark(
-                            subject,
-                            15.,
-                            if selected {
-                                GOLD
-                            } else if held {
-                                PLATINUM
-                            } else {
-                                PLATINUM_DIM
-                            },
-                        )
-                        .truncate(),
+                        mark(subject, 15., if selected || held { ink } else { secondary })
+                            .truncate(),
                     )
                     .child(marks),
             )
@@ -1915,8 +2030,8 @@ impl Collection {
                             .opacity(if part.price.is_some() { 1. } else { 0.5 }),
                     )
                     .child(match part.price {
-                        Some(price) => mark(price.to_string(), 16., PLATINUM),
-                        None => mark("—", 16., PLATINUM_DEEP),
+                        Some(price) => mark(price.to_string(), 16., ink),
+                        None => mark("—", 16., secondary),
                     }),
             )
             .child(
@@ -1936,8 +2051,12 @@ impl Collection {
                             .opacity(if part.ducats.is_some() { 1. } else { 0.5 }),
                     )
                     .child(match part.ducats {
-                        Some(ducats) => mark(ducats.to_string(), 14., GOLD),
-                        None => mark("—", 14., PLATINUM_DEEP),
+                        Some(ducats) => mark(
+                            ducats.to_string(),
+                            14.,
+                            if selected { ink } else { palette().gold },
+                        ),
+                        None => mark("—", 14., secondary),
                     }),
             )
             .child(stepper)
@@ -1967,11 +2086,11 @@ impl Render for Collection {
             .gap(px(10.))
             .px(px(14.))
             .border_b_1()
-            .border_color(rgb(RULE_CONTROL))
+            .border_color(rgb(palette().rule_control))
             .cursor_pointer()
             .child(magnifier())
             .child(if self.query.is_empty() {
-                register("Buscar pieza o conjunto", 14., PLATINUM_DIM)
+                register("Buscar pieza o conjunto", 14., palette().platinum_dim)
             } else {
                 div()
                     .flex()
@@ -1980,10 +2099,10 @@ impl Render for Collection {
                     .child(
                         div()
                             .text_size(px(13.))
-                            .text_color(rgb(PLATINUM))
+                            .text_color(rgb(palette().platinum))
                             .child(self.query.clone()),
                     )
-                    .child(register("ESC PARA LIMPIAR ×", 8., PLATINUM_DEEP))
+                    .child(register("ESC PARA LIMPIAR ×", 8., palette().platinum_deep))
             })
             .on_click(cx.listener(|v, _, w, cx| {
                 w.focus(&v.focus);
@@ -2001,13 +2120,13 @@ impl Render for Collection {
             .gap(px(14.))
             .pb(px(12.))
             .border_b_1()
-            .border_color(rgb(RULE))
-            .child(register(self.prices.clone(), 9., PLATINUM_DEEP))
-            .child(div().w(px(1.)).h(px(12.)).bg(rgb(RULE)))
+            .border_color(rgb(palette().rule))
+            .child(register(self.prices.clone(), 9., palette().platinum_deep))
+            .child(div().w(px(1.)).h(px(12.)).bg(rgb(palette().rule)))
             .child(register(
                 format!("{first}–{last} DE {count}"),
                 9.,
-                PLATINUM_DEEP,
+                palette().platinum_deep,
             ));
 
         let mut list = div()
@@ -2029,12 +2148,26 @@ impl Render for Collection {
             )));
         } else {
             let mut rows = div().flex().flex_col();
-            for (offset, &index) in shown.iter().enumerate() {
-                rows = rows.child(div().border_b_1().border_color(rgb(RULE)).child(self.entry(
-                    index,
-                    self.page * PAGE + offset,
-                    cx,
-                )));
+            let columns = match current() {
+                Theme::Orbiter => 1,
+                Theme::Orokin => PAGE,
+                Theme::Tenno => 4,
+            };
+            for (row, chunk) in shown.chunks(columns).enumerate() {
+                let mut strip = div().flex().w_full();
+                for (col, &index) in chunk.iter().enumerate() {
+                    let pos = self.page * PAGE + row * columns + col;
+                    strip = strip.child(
+                        div()
+                            .w(relative(1. / columns as f32))
+                            .min_w_0()
+                            .when(columns == 1, |x| {
+                                x.border_b_1().border_color(rgb(palette().rule))
+                            })
+                            .child(self.entry(index, pos, cx)),
+                    );
+                }
+                rows = rows.child(strip);
             }
             list = list.child(rows);
         }
@@ -2054,7 +2187,7 @@ impl Render for Collection {
                 .child(register(
                     format!("PÁGINA {} / {pages}", self.page + 1),
                     9.,
-                    PLATINUM_DEEP,
+                    palette().platinum_deep,
                 ))
                 .child(
                     stamp("next", "SIGUIENTE →").on_click(cx.listener(move |v, _, _, cx| {
@@ -2065,7 +2198,7 @@ impl Render for Collection {
                 ),
         );
 
-        let detail = if let Some(&i) = visible.get(self.selected) {
+        let (detail, analysis) = if let Some(&i) = visible.get(self.selected) {
             let p = &self.parts[i];
             chart::detail(
                 chart::Portrait {
@@ -2081,9 +2214,20 @@ impl Render for Collection {
                 p.vaulted,
             )
         } else {
-            div()
-                .w(px(324.))
-                .child(prose("Selecciona una pieza para ver su historial."))
+            (
+                div().child(prose("Selecciona una pieza para ver su historial.")),
+                div(),
+            )
+        };
+        let body = div().flex().gap(px(18.)).items_start();
+        let body = match current() {
+            Theme::Orbiter => body.child(list).child(detail),
+            Theme::Tenno => body.child(detail).child(list),
+            Theme::Orokin => body
+                .flex_col()
+                .child(detail.w_full())
+                .child(list.flex_none().w_full())
+                .child(analysis.w_full()),
         };
 
         let support: Option<AnyView> = self.screen.map(|screen| match screen {
@@ -2103,9 +2247,13 @@ impl Render for Collection {
             .on_key_down(cx.listener(Self::key))
             .size_full()
             .relative()
-            .bg(rgb(TOUCHSTONE))
-            .text_color(rgb(PLATINUM))
+            .bg(rgb(palette().touchstone))
+            .text_color(rgb(palette().platinum))
             .font_family(MARK)
+            .when(
+                self.screen.is_none() && matches!(self.tab, Tab::Spare | Tab::Owned | Tab::Catalog),
+                |root| root.child(backdrop()),
+            )
             .child(
                 div()
                     .id("sheet")
@@ -2171,14 +2319,7 @@ impl Render for Collection {
                                     ),
                                     |body| body.hidden(),
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_start()
-                                        .gap(px(24.))
-                                        .child(list)
-                                        .child(detail),
-                                )
+                                .child(body)
                                 .child(register_line)
                                 .child(self.band()),
                         )

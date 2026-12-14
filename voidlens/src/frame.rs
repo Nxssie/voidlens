@@ -67,13 +67,13 @@ enum Control {
 /// The three window controls, drawn as strokes in the register's colours rather than icons.
 fn control(kind: Control, zoomed: bool, corner: Pixels) -> impl IntoElement {
     let glyph = match kind {
-        Control::Minimize => div().w(px(10.)).h(px(1.)).bg(rgb(PLATINUM_DIM)),
+        Control::Minimize => div().w(px(10.)).h(px(1.)).bg(rgb(palette().platinum_dim)),
         Control::Zoom if zoomed => div()
             .size(px(9.))
             .border_1()
-            .border_color(rgb(PLATINUM_DIM))
+            .border_color(rgb(palette().platinum_dim))
             .shadow(vec![BoxShadow {
-                color: rgb(PLATINUM_DIM).into(),
+                color: rgb(palette().platinum_dim).into(),
                 blur_radius: px(0.),
                 spread_radius: px(0.),
                 offset: point(px(2.), px(-2.)),
@@ -81,12 +81,12 @@ fn control(kind: Control, zoomed: bool, corner: Pixels) -> impl IntoElement {
         Control::Zoom => div()
             .size(px(10.))
             .border_1()
-            .border_color(rgb(PLATINUM_DIM)),
+            .border_color(rgb(palette().platinum_dim)),
         Control::Close => div()
             .text_size(px(15.))
             .line_height(px(15.))
             .font_family(REGISTER)
-            .text_color(rgb(PLATINUM_DIM))
+            .text_color(rgb(palette().platinum_dim))
             .child("×"),
     };
     let id = match kind {
@@ -105,8 +105,8 @@ fn control(kind: Control, zoomed: bool, corner: Pixels) -> impl IntoElement {
         // The close button sits in the rounded corner, so its hover fill follows it.
         .when(matches!(kind, Control::Close), |div| div.rounded_tr(corner))
         .hover(move |style| match kind {
-            Control::Close => style.bg(rgb(OXBLOOD)),
-            _ => style.bg(rgb(RAISED)),
+            Control::Close => style.bg(rgb(palette().oxblood)),
+            _ => style.bg(rgb(palette().raised)),
         })
         // The strip under the buttons starts a move on press; a control keeps its own press.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -149,11 +149,11 @@ impl Render for Frame {
             .flex_none()
             .flex()
             .items_center()
-            .bg(rgb(TOUCHSTONE))
+            .bg(rgb(palette().touchstone))
             .rounded_tl(top_left)
             .rounded_tr(top_right)
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(palette().rule))
             .on_mouse_down(MouseButton::Left, |event, window, _| {
                 if event.click_count == 2 {
                     window.zoom_window();
@@ -183,7 +183,7 @@ impl Render for Frame {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(rgb(TOUCHSTONE))
+            .bg(rgb(palette().touchstone))
             .rounded_tl(top_left)
             .rounded_tr(top_right)
             .rounded_bl(bottom_left)
@@ -195,7 +195,7 @@ impl Render for Frame {
             .when(!tiling.bottom, |div| div.border_b_1())
             .when(!tiling.left, |div| div.border_l_1())
             .when(!tiling.right, |div| div.border_r_1())
-            .border_color(rgb(RULE_CONTROL))
+            .border_color(rgb(palette().rule_control))
             .when(floating, |div| {
                 div.shadow(vec![BoxShadow {
                     color: hsla(0., 0., 0., 0.45),

@@ -341,7 +341,7 @@ impl DiagnosticsView {
         self.outcome = Some((
             "Informe copiado al portapapeles. Sin rutas personales, direcciones ni secretos."
                 .into(),
-            PLATINUM,
+            palette().platinum,
         ));
         cx.notify();
     }
@@ -349,11 +349,17 @@ impl DiagnosticsView {
     fn save(&mut self, cx: &mut Context<Self>) {
         match report::save(&self.dir, &self.report_text()) {
             Ok(path) => {
-                self.outcome = Some((format!("Informe guardado en {}", path.display()), PLATINUM));
+                self.outcome = Some((
+                    format!("Informe guardado en {}", path.display()),
+                    palette().platinum,
+                ));
                 self.saved = Some(path);
             }
             Err(error) => {
-                self.outcome = Some((format!("No se pudo guardar el informe · {error}"), OXBLOOD))
+                self.outcome = Some((
+                    format!("No se pudo guardar el informe · {error}"),
+                    palette().oxblood,
+                ))
             }
         }
         cx.notify();
@@ -382,13 +388,12 @@ fn line(label: &'static str, state: State, message: String) -> Div {
         .gap(px(18.))
         .px(px(16.))
         .py(px(11.))
-        .bg(rgb(PLATE))
-        .child(
-            div()
-                .flex_none()
-                .w(px(190.))
-                .child(register(label.to_uppercase(), 9., PLATINUM)),
-        )
+        .bg(rgb(palette().plate))
+        .child(div().flex_none().w(px(190.)).child(register(
+            label.to_uppercase(),
+            9.,
+            palette().platinum,
+        )))
         .child(state_chip(state))
         .child(
             div()
@@ -396,7 +401,7 @@ fn line(label: &'static str, state: State, message: String) -> Div {
                 .min_w_0()
                 .text_size(px(12.))
                 .line_height(px(17.))
-                .text_color(rgb(PLATINUM_DIM))
+                .text_color(rgb(palette().platinum_dim))
                 .child(message),
         )
 }
@@ -409,20 +414,34 @@ impl Render for DiagnosticsView {
             .iter()
             .filter(|r| matches!(r.state, State::Failed | State::Degraded))
             .count();
-        let mut table = div().flex().flex_col().gap(px(1.)).p(px(1.)).bg(rgb(RULE));
+        let mut table = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .p(px(1.))
+            .bg(rgb(palette().rule));
         for row in rows {
             table = table.child(line(row.label, row.state, row.message));
         }
-        let mut stage_table = div().flex().flex_col().gap(px(1.)).p(px(1.)).bg(rgb(RULE));
+        let mut stage_table = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .p(px(1.))
+            .bg(rgb(palette().rule));
         if stages.is_empty() {
-            stage_table = stage_table.child(div().px(px(16.)).py(px(12.)).bg(rgb(PLATE)).child(
-                prose(match self.access() {
-                    Some(Access::Full) => {
-                        "Aún no se ha intentado ninguna adquisición en esta sesión."
-                    }
-                    _ => "La adquisición del inventario solo existe con el acceso Completo.",
-                }),
-            ));
+            stage_table = stage_table.child(
+                div()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .bg(rgb(palette().plate))
+                    .child(prose(match self.access() {
+                        Some(Access::Full) => {
+                            "Aún no se ha intentado ninguna adquisición en esta sesión."
+                        }
+                        _ => "La adquisición del inventario solo existe con el acceso Completo.",
+                    })),
+            );
         }
         for stage in stages {
             stage_table = stage_table.child(line(stage.name, stage.state, stage.message));
@@ -464,7 +483,7 @@ impl Render for DiagnosticsView {
                             )
                             .child(note(
                                 "Busca tesseract, la ventana y el proceso de Warframe. No lee nada del juego.",
-                                PLATINUM_DEEP,
+                                palette().platinum_deep,
                             )),
                     ),
             )

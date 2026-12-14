@@ -149,21 +149,35 @@ fn chip(id: impl Into<ElementId>, label: &'static str, on: bool) -> Stateful<Div
         .cursor_pointer()
         .px(px(12.))
         .py(px(7.))
-        .bg(rgb(if on { PLATINUM } else { RAISED }))
+        .bg(rgb(if on {
+            palette().platinum
+        } else {
+            palette().raised
+        }))
         .border_1()
-        .border_color(rgb(if on { PLATINUM } else { RULE_CONTROL }))
+        .border_color(rgb(if on {
+            palette().platinum
+        } else {
+            palette().rule_control
+        }))
         .child(register(
             label,
             9.,
-            if on { TOUCHSTONE } else { PLATINUM_DIM },
+            if on {
+                palette().touchstone
+            } else {
+                palette().platinum_dim
+            },
         ))
 }
 
 fn rarity_color(rarity: Rarity) -> u32 {
     match rarity {
+        Rarity::Common if current() == Theme::Tenno => 0x774624,
+        Rarity::Uncommon if current() == Theme::Tenno => 0x495568,
         Rarity::Common => 0xb07a4a,
         Rarity::Uncommon => 0xb8bec8,
-        Rarity::Rare => GOLD,
+        Rarity::Rare => palette().gold,
     }
 }
 
@@ -182,18 +196,21 @@ fn heading_row() -> Div {
         .gap(px(14.))
         .px(px(14.))
         .py(px(8.))
-        .bg(rgb(PLATE))
+        .bg(rgb(palette().plate))
         .child(
             div()
                 .flex_1()
-                .child(register("RELIQUIA", 8., PLATINUM_DEEP)),
+                .child(register("RELIQUIA", 8., palette().platinum_deep)),
         )
-        .child(cell(54., register("CANT.", 8., PLATINUM_DEEP)))
-        .child(cell(78., register("MEDIA P", 8., PLATINUM_DEEP)))
-        .child(cell(70., register("MEDIA D", 8., PLATINUM_DEEP)))
-        .child(cell(250., register("MEJOR RECOMPENSA", 8., PLATINUM_DEEP)))
-        .child(cell(86., register("RADIANTE", 8., PLATINUM_DEEP)))
-        .child(cell(62., register("VENTA", 8., PLATINUM_DEEP)))
+        .child(cell(54., register("CANT.", 8., palette().platinum_deep)))
+        .child(cell(78., register("MEDIA P", 8., palette().platinum_deep)))
+        .child(cell(70., register("MEDIA D", 8., palette().platinum_deep)))
+        .child(cell(
+            250.,
+            register("MEJOR RECOMPENSA", 8., palette().platinum_deep),
+        ))
+        .child(cell(86., register("RADIANTE", 8., palette().platinum_deep)))
+        .child(cell(62., register("VENTA", 8., palette().platinum_deep)))
 }
 
 impl RelicsView {
@@ -210,8 +227,12 @@ impl RelicsView {
             .px(px(14.))
             .py(px(9.))
             .cursor_pointer()
-            .bg(rgb(if open { RAISED } else { TOUCHSTONE }))
-            .hover(|style| style.bg(rgb(RAISED)))
+            .bg(rgb(if open {
+                palette().raised
+            } else {
+                palette().touchstone
+            }))
+            .hover(|style| style.bg(rgb(palette().raised)))
             .on_click(cx.listener(move |v, _, _, cx| {
                 v.open = if v.open.as_deref() == Some(path.as_str()) {
                     None
@@ -227,23 +248,31 @@ impl RelicsView {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(mark(row.name.clone(), 15., PLATINUM))
-                    .child(register(row.refinement.name(), 8., PLATINUM_DEEP))
+                    .child(mark(row.name.clone(), 15., palette().platinum))
+                    .child(register(row.refinement.name(), 8., palette().platinum_deep))
                     .when(row.vaulted, |name| {
-                        name.child(hallmark("BÓVEDA", TOUCHSTONE, rgb(GOLD_DIM)))
+                        name.child(hallmark(
+                            "BÓVEDA",
+                            palette().touchstone,
+                            rgb(palette().gold_dim),
+                        ))
                     }),
             )
             .child(cell(
                 54.,
-                register(format!("×{}", row.count), 10., PLATINUM_DIM),
+                register(format!("×{}", row.count), 10., palette().platinum_dim),
             ))
             .child(cell(
                 78.,
-                register(format!("{}p", relic_plan::plat(row.platinum)), 11., GOLD),
+                register(
+                    format!("{}p", relic_plan::plat(row.platinum)),
+                    11.,
+                    palette().gold,
+                ),
             ))
             .child(cell(
                 70.,
-                register(format!("{:.0}d", row.ducats), 10., PLATINUM_DIM),
+                register(format!("{:.0}d", row.ducats), 10., palette().platinum_dim),
             ))
             .child(cell(
                 250.,
@@ -254,12 +283,12 @@ impl RelicsView {
                     .child(register(
                         best.map_or_else(String::new, |best| best.reward.name.clone()),
                         9.,
-                        PLATINUM_DIM,
+                        palette().platinum_dim,
                     ))
                     .child(register(
                         figure(best.and_then(|best| best.platinum), "p"),
                         9.,
-                        PLATINUM,
+                        palette().platinum,
                     )),
             ))
             .child(cell(
@@ -271,15 +300,15 @@ impl RelicsView {
                     ),
                     9.,
                     if radiant.is_some_and(|gain| gain >= 5.) {
-                        GOLD
+                        palette().gold
                     } else {
-                        PLATINUM_DEEP
+                        palette().platinum_deep
                     },
                 ),
             ))
             .child(cell(
                 62.,
-                register(figure(row.price, "p"), 9., PLATINUM_DIM),
+                register(figure(row.price, "p"), 9., palette().platinum_dim),
             ));
         let mut block = div().flex().flex_col().child(line);
         if open {
@@ -290,7 +319,7 @@ impl RelicsView {
                 .pl(px(28.))
                 .pr(px(14.))
                 .py(px(8.))
-                .bg(rgb(WELL));
+                .bg(rgb(palette().well));
             for valued in &row.rewards {
                 let owned = self.owned(&valued.reward.name);
                 detail = detail.child(
@@ -307,21 +336,28 @@ impl RelicsView {
                         )
                         .child(cell(
                             90.,
-                            register(valued.reward.rarity.name(), 8., PLATINUM_DEEP),
+                            register(valued.reward.rarity.name(), 8., palette().platinum_deep),
                         ))
                         .child(div().flex_1().min_w(px(0.)).child(mark(
                             valued.reward.name.clone(),
                             13.,
-                            PLATINUM,
+                            palette().platinum,
                         )))
                         .child(cell(
                             70.,
-                            register(format!("{:.2}%", valued.reward.chance), 9., PLATINUM_DIM),
+                            register(
+                                format!("{:.2}%", valued.reward.chance),
+                                9.,
+                                palette().platinum_dim,
+                            ),
                         ))
-                        .child(cell(60., register(figure(valued.platinum, "p"), 10., GOLD)))
                         .child(cell(
                             60.,
-                            register(figure(valued.ducats, "d"), 9., PLATINUM_DIM),
+                            register(figure(valued.platinum, "p"), 10., palette().gold),
+                        ))
+                        .child(cell(
+                            60.,
+                            register(figure(valued.ducats, "d"), 9., palette().platinum_dim),
                         ))
                         .child(cell(
                             90.,
@@ -332,7 +368,11 @@ impl RelicsView {
                                     "NO LA TIENES".into()
                                 },
                                 8.,
-                                if owned > 0 { PLATINUM_DEEP } else { GOLD_DIM },
+                                if owned > 0 {
+                                    palette().platinum_deep
+                                } else {
+                                    palette().gold_dim
+                                },
                             ),
                         )),
                 );
@@ -351,7 +391,7 @@ impl Render for RelicsView {
                 .items_end()
                 .justify_between()
                 .gap(px(32.))
-                .child(mark("RELIQUIAS", 44., PLATINUM))
+                .child(mark("RELIQUIAS", 44., palette().platinum))
                 .child(div().max_w(px(420.)).child(prose(
                     "Lo que paga de media cada reliquia que tienes, en platino y en ducados, con su mejor recompensa. RADIANTE es lo que gana de media si la refinas. Pulsa una para ver sus seis recompensas.",
                 ))),
@@ -384,17 +424,17 @@ impl Render for RelicsView {
                 .child(register(
                     format!("{} RELIQUIAS · {} TIPOS", thousands(held), self.rows.len()),
                     10.,
-                    PLATINUM_DIM,
+                    palette().platinum_dim,
                 ))
                 .child(register(
                     format!("ABRIRLAS TODAS · ~{}p", thousands(platinum.round() as u64)),
                     10.,
-                    GOLD,
+                    palette().gold,
                 ))
                 .child(register(
                     format!("~{} DUCADOS", thousands(ducats.round() as u64)),
                     10.,
-                    PLATINUM_DIM,
+                    palette().platinum_dim,
                 )),
         );
         let mut eras = div().flex().gap(px(6.)).child(
@@ -431,7 +471,7 @@ impl Render for RelicsView {
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(register("ORDEN", 8., PLATINUM_DEEP).mr(px(4.)));
+            .child(register("ORDEN", 8., palette().platinum_deep).mr(px(4.)));
         for sort in PlanSort::ALL {
             sorts = sorts.child(
                 chip(
@@ -459,7 +499,7 @@ impl Render for RelicsView {
             .flex_col()
             .gap(px(1.))
             .p(px(1.))
-            .bg(rgb(RULE))
+            .bg(rgb(palette().rule))
             .child(heading_row());
         let shown = visible
             .iter()
@@ -486,7 +526,7 @@ impl Render for RelicsView {
                             (page * PAGE + PAGE).min(count)
                         ),
                         9.,
-                        PLATINUM_DEEP,
+                        palette().platinum_deep,
                     ))
                     .child(
                         stamp("relics-prev", "‹").on_click(cx.listener(move |v, _, _, cx| {

@@ -112,7 +112,11 @@ fn preset_cell(preset: &Preset, equipped: bool) -> Div {
         .flex_col()
         .gap(px(6.))
         .p(px(14.))
-        .bg(rgb(if equipped { RAISED } else { TOUCHSTONE }))
+        .bg(rgb(if equipped {
+            palette().raised
+        } else {
+            palette().touchstone
+        }))
         .child(
             div()
                 .flex()
@@ -120,19 +124,23 @@ fn preset_cell(preset: &Preset, equipped: bool) -> Div {
                 .child(register(
                     format!("CONFIG {}", preset.slot),
                     9.,
-                    PLATINUM_DEEP,
+                    palette().platinum_deep,
                 ))
                 .when(equipped, |row| {
-                    row.child(hallmark("EQUIPADA", TOUCHSTONE, rgb(GOLD)))
+                    row.child(hallmark(
+                        "EQUIPADA",
+                        palette().touchstone,
+                        rgb(palette().gold),
+                    ))
                 }),
         )
-        .child(mark(title, 19., PLATINUM))
+        .child(mark(title, 19., palette().platinum))
         .child(register(
             preset.warframe.clone().unwrap_or_else(|| "—".into()),
             10.,
-            PLATINUM_DIM,
+            palette().platinum_dim,
         ))
-        .child(register(preset.weapons(), 9., PLATINUM_DEEP))
+        .child(register(preset.weapons(), 9., palette().platinum_deep))
 }
 
 impl Render for ArsenalView {
@@ -147,7 +155,7 @@ impl Render for ArsenalView {
                 .items_end()
                 .justify_between()
                 .gap(px(32.))
-                .child(mark("ARSENAL", 44., PLATINUM))
+                .child(mark("ARSENAL", 44., palette().platinum))
                 .child(div().max_w(px(380.)).child(prose(
                     "Tus configuraciones guardadas y cuál usas en cada tipo de misión. Al cargar una misión, Void Lens te dice cuál toca; nunca la cambia por ti.",
                 ))),
@@ -157,14 +165,19 @@ impl Render for ArsenalView {
                 "Aún no hay configuraciones. Se leen del inventario al sincronizar con el acceso Completo y Warframe abierto.",
             )));
         }
-        let mut grid = div().flex().flex_col().gap(px(1.)).p(px(1.)).bg(rgb(RULE));
+        let mut grid = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .p(px(1.))
+            .bg(rgb(palette().rule));
         for line in loadouts.presets.chunks(4) {
             let mut row = div().flex().gap(px(1.));
             for preset in line {
                 row = row.child(preset_cell(preset, loadouts.current == Some(preset.slot)));
             }
             for _ in line.len()..4 {
-                row = row.child(div().flex_1().bg(rgb(TOUCHSTONE)));
+                row = row.child(div().flex_1().bg(rgb(palette().touchstone)));
             }
             grid = grid.child(row);
         }
@@ -174,12 +187,17 @@ impl Render for ArsenalView {
                 .flex()
                 .items_end()
                 .justify_between()
-                .child(mark("POR TIPO DE MISIÓN", 24., PLATINUM))
+                .child(mark("POR TIPO DE MISIÓN", 24., palette().platinum))
                 .child(div().max_w(px(380.)).child(prose(
                     "Aprendida: la que llevabas en las misiones de ese tipo, y contra cada facción. La regla de la facción va antes que la del tipo. Fíjala con las flechas; AUTO vuelve a lo aprendido.",
                 ))),
         );
-        let mut table = div().flex().flex_col().gap(px(1.)).p(px(1.)).bg(rgb(RULE));
+        let mut table = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .p(px(1.))
+            .bg(rgb(palette().rule));
         for key in rules.scopes() {
             let Some(scope) = Scope::from_key(&key) else {
                 continue;
@@ -194,9 +212,13 @@ impl Render for ArsenalView {
                         Reason::Pinned => "FIJADA".to_owned(),
                         Reason::Learned(n) => format!("APRENDIDA ×{n}"),
                     },
-                    PLATINUM,
+                    palette().platinum,
                 ),
-                None => ("Sin datos todavía".into(), String::new(), PLATINUM_DEEP),
+                None => (
+                    "Sin datos todavía".into(),
+                    String::new(),
+                    palette().platinum_deep,
+                ),
             };
             let pinned = matches!(suggestion.map(|s| s.reason), Some(Reason::Pinned));
             let (back, forward, auto, add) = (key.clone(), key.clone(), key.clone(), key.clone());
@@ -204,12 +226,12 @@ impl Render for ArsenalView {
                 Some(faction) => div().pl(px(16.)).child(register(
                     format!("CONTRA {}", faction.name().to_uppercase()),
                     9.,
-                    PLATINUM_DEEP,
+                    palette().platinum_deep,
                 )),
                 None => div().child(register(
                     mission::kind_name(scope.kind).to_uppercase(),
                     10.,
-                    PLATINUM_DIM,
+                    palette().platinum_dim,
                 )),
             };
             table =
@@ -220,13 +242,17 @@ impl Render for ArsenalView {
                         .gap(px(14.))
                         .px(px(14.))
                         .py(px(8.))
-                        .bg(rgb(TOUCHSTONE))
+                        .bg(rgb(palette().touchstone))
                         .child(div().w(px(170.)).flex_none().child(heading))
                         .child(div().flex_1().min_w(px(0.)).child(mark(label, 14., color)))
                         .child(div().w(px(110.)).flex_none().child(register(
                             reason,
                             9.,
-                            if pinned { GOLD } else { PLATINUM_DEEP },
+                            if pinned {
+                                palette().gold
+                            } else {
+                                palette().platinum_deep
+                            },
                         )))
                         .child(
                             stamp(SharedString::from(format!("back-{key}")), "‹")
@@ -257,7 +283,7 @@ impl Render for ArsenalView {
         }
         sheet = sheet.child(table);
         if let Some(status) = &self.status {
-            sheet = sheet.child(register(status.clone(), 10., OXBLOOD));
+            sheet = sheet.child(register(status.clone(), 10., palette().oxblood));
         }
         sheet
     }

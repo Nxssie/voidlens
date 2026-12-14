@@ -350,18 +350,30 @@ fn tally_button(id: impl Into<ElementId>, label: impl IntoElement, pressed: bool
         .px(px(10.))
         .py(px(7.))
         .cursor_pointer()
-        .bg(rgb(if pressed { RAISED } else { TOUCHSTONE }))
+        .bg(rgb(if pressed {
+            palette().raised
+        } else {
+            palette().touchstone
+        }))
         .border_l_1()
-        .border_color(rgb(RULE))
+        .border_color(rgb(palette().rule))
         .when(pressed, |button| {
-            button.border_b_2().border_color(rgb(PLATINUM))
+            button.border_b_2().border_color(rgb(palette().platinum))
         })
-        .hover(|style| style.bg(rgb(PLATE)))
+        .hover(|style| style.bg(rgb(palette().plate)))
         .child(label)
 }
 
 fn tally_label(text: impl Into<SharedString>, pressed: bool) -> Div {
-    register(text, 8., if pressed { PLATINUM } else { PLATINUM_DEEP })
+    register(
+        text,
+        8.,
+        if pressed {
+            palette().platinum
+        } else {
+            palette().platinum_deep
+        },
+    )
 }
 
 fn tally(children: impl IntoIterator<Item = impl IntoElement>) -> Div {
@@ -370,7 +382,7 @@ fn tally(children: impl IntoIterator<Item = impl IntoElement>) -> Div {
         .flex_none()
         .border_1()
         .border_l_0()
-        .border_color(rgb(RULE_CONTROL))
+        .border_color(rgb(palette().rule_control))
         .children(children)
 }
 
@@ -389,10 +401,10 @@ fn spent_stamp(text: impl Into<SharedString>) -> Div {
         .flex_none()
         .px(px(14.))
         .py(px(9.))
-        .bg(rgb(PLATE))
+        .bg(rgb(palette().plate))
         .border_1()
-        .border_color(rgb(RULE))
-        .child(register(text, 9., PLATINUM_DEEP))
+        .border_color(rgb(palette().rule))
+        .child(register(text, 9., palette().platinum_deep))
 }
 
 impl InventoryView {
@@ -403,10 +415,10 @@ impl InventoryView {
             .flex()
             .border_t_1()
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(palette().rule))
             .child(band_cell(
                 thousands(self.total_entries as u64),
-                PLATINUM,
+                palette().platinum,
                 None,
                 if verified {
                     "OBJETOS REGISTRADOS"
@@ -418,7 +430,7 @@ impl InventoryView {
             ))
             .child(band_cell(
                 thousands(totals.mastered as u64),
-                GOLD,
+                palette().gold,
                 None,
                 "DOMINADOS",
                 match (totals.mastered * 100).checked_div(totals.mastery_eligible) {
@@ -429,7 +441,7 @@ impl InventoryView {
             ))
             .child(band_cell(
                 thousands(totals.missing as u64),
-                PLATINUM,
+                palette().platinum,
                 None,
                 "TE FALTAN",
                 "Según los datos conocidos de la colección".into(),
@@ -437,7 +449,7 @@ impl InventoryView {
             ))
             .child(band_cell(
                 thousands(totals.worth),
-                PLATINUM,
+                palette().platinum,
                 Some((PLATINUM_MARK.clone(), 23.)),
                 "VALOR DE LA COLECCIÓN",
                 format!(
@@ -449,7 +461,7 @@ impl InventoryView {
         if !self.hide_ducats() {
             band = band.child(band_cell(
                 thousands(totals.ducats),
-                GOLD,
+                palette().gold,
                 Some((DUCAT_MARK.clone(), 18.)),
                 "DUCADOS EN JUEGO",
                 "Lo que tienes, a los precios de Baro Ki'Teer".into(),
@@ -470,13 +482,17 @@ impl InventoryView {
             .items_center()
             .gap(px(10.))
             .px(px(14.))
-            .bg(rgb(WELL))
+            .bg(rgb(palette().well))
             .border_1()
-            .border_color(rgb(RULE_CONTROL))
+            .border_color(rgb(palette().rule_control))
             .cursor_pointer()
             .child(magnifier())
             .child(if filters.query.is_empty() {
-                register("ESCRIBE PARA BUSCAR POR NOMBRE…", 9., PLATINUM_DEEP)
+                register(
+                    "ESCRIBE PARA BUSCAR POR NOMBRE…",
+                    9.,
+                    palette().platinum_deep,
+                )
             } else {
                 div()
                     .flex()
@@ -485,10 +501,10 @@ impl InventoryView {
                     .child(
                         div()
                             .text_size(px(13.))
-                            .text_color(rgb(PLATINUM))
+                            .text_color(rgb(palette().platinum))
                             .child(filters.query.clone()),
                     )
-                    .child(register("ESC PARA LIMPIAR ×", 8., PLATINUM_DEEP))
+                    .child(register("ESC PARA LIMPIAR ×", 8., palette().platinum_deep))
             })
             .on_click(cx.listener(|v, _, window, cx| {
                 window.focus(&v.focus);
@@ -528,11 +544,11 @@ impl InventoryView {
             .px(px(10.))
             .h(px(38.))
             .border_1()
-            .border_color(rgb(RULE_CONTROL))
+            .border_color(rgb(palette().rule_control))
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(PLATE)))
+            .hover(|style| style.bg(rgb(palette().plate)))
             .child(metal(DUCAT_MARK.clone(), 10., 13., 1.))
-            .child(register("DUCADOS", 8., PLATINUM))
+            .child(register("DUCADOS", 8., palette().platinum))
             .child(
                 div()
                     .w(px(28.))
@@ -541,12 +557,12 @@ impl InventoryView {
                     .flex()
                     .when(!hide_ducats, |track| track.justify_end())
                     .border_1()
-                    .border_color(rgb(RULE_CONTROL))
-                    .bg(rgb(WELL))
+                    .border_color(rgb(palette().rule_control))
+                    .bg(rgb(palette().well))
                     .child(div().w(px(10.)).h_full().bg(rgb(if hide_ducats {
-                        PLATINUM_DEEP
+                        palette().platinum_deep
                     } else {
-                        GOLD
+                        palette().gold
                     }))),
             )
             .on_click(cx.listener(|v, _, _, cx| v.toggle_ducats(cx)));
@@ -563,7 +579,9 @@ impl InventoryView {
                         .px(px(10.))
                         .pt(px(8.))
                         .pb(px(14.))
-                        .when(active, |shield| shield.child(cartouche(rgb(RAISED))))
+                        .when(active, |shield| {
+                            shield.child(cartouche(rgb(palette().raised)))
+                        })
                         .child(
                             div()
                                 .flex()
@@ -571,12 +589,20 @@ impl InventoryView {
                                 .child(register(
                                     tally,
                                     8.,
-                                    if active { GOLD } else { RULE_CONTROL },
+                                    if active {
+                                        palette().gold
+                                    } else {
+                                        palette().rule_control
+                                    },
                                 ))
                                 .child(register(
                                     label,
                                     8.,
-                                    if active { PLATINUM } else { PLATINUM_DEEP },
+                                    if active {
+                                        palette().platinum
+                                    } else {
+                                        palette().platinum_deep
+                                    },
                                 )),
                         )
                         .on_click(cx.listener(move |v, _, _, cx| {
@@ -635,7 +661,7 @@ impl InventoryView {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(register("PRECIO MÍN.", 8., PLATINUM_DEEP))
+                .child(register("PRECIO MÍN.", 8., palette().platinum_deep))
                 .child(tally(MIN_PRICE_STEPS.map(|step| {
                     let pressed = filters.min_price == step;
                     let label = if step == 0 {
@@ -658,7 +684,7 @@ impl InventoryView {
         let first = if count == 0 { 0 } else { self.page * PAGE + 1 };
         let last = (self.page * PAGE + PAGE).min(count);
         let priceable = self.priceable_ids().len();
-        let separator = || div().w(px(1.)).h(px(12.)).bg(rgb(RULE));
+        let separator = || div().w(px(1.)).h(px(12.)).bg(rgb(palette().rule));
         let mut status = div()
             .flex()
             .items_center()
@@ -670,19 +696,19 @@ impl InventoryView {
                     None => "SIN RESUMEN DE PRECIOS TODAVÍA".into(),
                 },
                 9.,
-                PLATINUM_DEEP,
+                palette().platinum_deep,
             ))
             .child(separator())
             .child(register(
                 format!("{first}–{last} DE {}", thousands(count as u64)),
                 9.,
-                PLATINUM_DEEP,
+                palette().platinum_deep,
             ));
         if let Some(at) = self.pricing {
             status = status.child(separator()).child(register(
                 format!("TASANDO EN VIVO · {} DE {}", at.done, at.total),
                 9.,
-                GOLD,
+                palette().gold,
             ));
         } else if let Some(line) = &self.pricing_line {
             status = status.child(separator()).child(
@@ -690,7 +716,7 @@ impl InventoryView {
                     .min_w_0()
                     .truncate()
                     .text_size(px(11.))
-                    .text_color(rgb(PLATINUM_DIM))
+                    .text_color(rgb(palette().platinum_dim))
                     .child(line.clone()),
             );
         }
@@ -707,11 +733,12 @@ impl InventoryView {
         let fraction = self
             .pricing
             .map_or(0., |at| at.done as f32 / at.total.max(1) as f32);
-        let gauge = div()
-            .h(px(1.))
-            .w_full()
-            .bg(rgb(RULE))
-            .child(div().h_full().w(relative(fraction)).bg(rgb(PLATINUM)));
+        let gauge = div().h(px(1.)).w_full().bg(rgb(palette().rule)).child(
+            div()
+                .h_full()
+                .w(relative(fraction))
+                .bg(rgb(palette().platinum)),
+        );
 
         div()
             .flex()
@@ -728,7 +755,7 @@ impl InventoryView {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(register("ORDEN", 8., PLATINUM_DEEP))
+                            .child(register("ORDEN", 8., palette().platinum_deep))
                             .child(sorts),
                     )
                     .child(ducat_switch),
@@ -769,7 +796,7 @@ impl InventoryView {
                     .take(2)
                     .collect::<String>(),
                 10.,
-                RULE_CONTROL,
+                palette().rule_control,
             )
             .into_any_element(),
         };
@@ -778,17 +805,17 @@ impl InventoryView {
             marks = marks.child(if held {
                 hallmark(
                     format!("TIENES ×{}", item.quantity()),
-                    PLATINUM,
-                    rgb(RAISED),
+                    palette().platinum,
+                    rgb(palette().raised),
                 )
             } else {
-                hallmark("TE FALTA", PLATINUM_DEEP, rgb(PLATE))
+                hallmark("TE FALTA", palette().platinum_deep, rgb(palette().plate))
             });
             if let Some(equipped) = item.equipped().filter(|n| *n > 0) {
                 marks = marks.child(hallmark(
                     format!("EQUIPADO ×{equipped}"),
-                    PLATINUM_DIM,
-                    rgb(PLATE),
+                    palette().platinum_dim,
+                    rgb(palette().plate),
                 ));
             }
         }
@@ -796,12 +823,16 @@ impl InventoryView {
             let maxed = inventory::at_max_rank(item) == Some(true);
             marks = marks.child(hallmark(
                 rank,
-                if maxed { GOLD } else { PLATINUM_DIM },
-                rgb(RAISED),
+                if maxed {
+                    palette().gold
+                } else {
+                    palette().platinum_dim
+                },
+                rgb(palette().raised),
             ));
         }
         if verified && item.mastered() {
-            marks = marks.child(hallmark("DOMINADO", GOLD, rgb(RAISED)));
+            marks = marks.child(hallmark("DOMINADO", palette().gold, rgb(palette().raised)));
         }
 
         let mut values = div().flex().items_center().gap(px(10.)).h(px(18.));
@@ -815,7 +846,7 @@ impl InventoryView {
                 .items_center()
                 .gap(px(5.))
                 .child(metal(PLATINUM_MARK.clone(), 16., 15., 1.))
-                .child(mark(figure, 14., PLATINUM));
+                .child(mark(figure, 14., palette().platinum));
             if verified && item.quantity() > 1 && item.platinum_ceiling().is_none() {
                 reading = reading.child(register(
                     format!(
@@ -823,11 +854,11 @@ impl InventoryView {
                         thousands(inventory::stack_value(item).unwrap_or(0))
                     ),
                     8.,
-                    PLATINUM_DEEP,
+                    palette().platinum_deep,
                 ));
             }
             if item.live() {
-                reading = reading.child(register("EN VIVO", 8., GOLD));
+                reading = reading.child(register("EN VIVO", 8., palette().gold));
             }
             values = values.child(reading);
         }
@@ -838,7 +869,7 @@ impl InventoryView {
                     .items_center()
                     .gap(px(5.))
                     .child(metal(DUCAT_MARK.clone(), 11., 15., 1.))
-                    .child(mark(ducats.to_string(), 14., GOLD));
+                    .child(mark(ducats.to_string(), 14., palette().gold));
                 if verified && item.quantity() > 1 {
                     reading = reading.child(register(
                         format!(
@@ -846,12 +877,16 @@ impl InventoryView {
                             thousands(u64::from(ducats) * u64::from(item.quantity()))
                         ),
                         8.,
-                        PLATINUM_DEEP,
+                        palette().platinum_deep,
                     ));
                 }
                 values = values.child(reading);
             } else if item.category() == Category::PrimePart {
-                values = values.child(register("SIN VALOR EN DUCADOS", 8., PLATINUM_DEEP));
+                values = values.child(register(
+                    "SIN VALOR EN DUCADOS",
+                    8.,
+                    palette().platinum_deep,
+                ));
             }
         }
 
@@ -863,7 +898,7 @@ impl InventoryView {
             .gap(px(12.))
             .h(px(84.))
             .px(px(10.))
-            .bg(rgb(TOUCHSTONE))
+            .bg(rgb(palette().touchstone))
             .child(
                 div()
                     .flex_none()
@@ -871,9 +906,9 @@ impl InventoryView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(rgb(WELL))
+                    .bg(rgb(palette().well))
                     .border_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(palette().rule))
                     .child(well),
             )
             .child(
@@ -886,16 +921,16 @@ impl InventoryView {
                     .child(register(
                         inventory::category_name(item.category()),
                         8.,
-                        PLATINUM_DEEP,
+                        palette().platinum_deep,
                     ))
                     .child(
                         mark(
                             item.name().to_uppercase(),
                             13.,
                             if held || !verified {
-                                PLATINUM
+                                palette().platinum
                             } else {
-                                PLATINUM_DIM
+                                palette().platinum_dim
                             },
                         )
                         .truncate(),
@@ -914,7 +949,7 @@ impl InventoryView {
             .gap(px(14.))
             .py(px(28.))
             .max_w(px(640.))
-            .child(register("SIN INVENTARIO SINCRONIZADO", 9., GOLD))
+            .child(register("SIN INVENTARIO SINCRONIZADO", 9., palette().gold))
             .child(prose(
                 "El inventario completo (warframes, armas, compañeros, piezas, reliquias, recursos, planos, mods y arcanos) llega al sincronizar con el juego abierto. Solo el acceso Completo lo hace: lee de la memoria del juego, sin escribir nada, el ID de cuenta y un nonce, y pide el inventario a mobile.warframe.com.",
             ))
@@ -961,7 +996,7 @@ impl Render for InventoryView {
                     .items_end()
                     .justify_between()
                     .gap(px(32.))
-                    .child(mark(title, 44., PLATINUM))
+                    .child(mark(title, 44., palette().platinum))
                     .child(div().max_w(px(360.)).child(prose(aside))),
             );
         if self.items.is_empty() {
@@ -980,14 +1015,19 @@ impl Render for InventoryView {
                 "Sin coincidencias. Prueba otra búsqueda o quita un filtro.",
             )));
         }
-        let mut grid = div().flex().flex_col().gap(px(1.)).p(px(1.)).bg(rgb(RULE));
+        let mut grid = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .p(px(1.))
+            .bg(rgb(palette().rule));
         for line in shown.chunks(3) {
             let mut row = div().flex().gap(px(1.));
             for &index in line {
                 row = row.child(self.entry(index));
             }
             for _ in line.len()..3 {
-                row = row.child(div().flex_1().bg(rgb(TOUCHSTONE)));
+                row = row.child(div().flex_1().bg(rgb(palette().touchstone)));
             }
             grid = grid.child(row);
         }
@@ -1006,7 +1046,7 @@ impl Render for InventoryView {
                 .child(register(
                     format!("PÁGINA {} / {pages}", self.page + 1),
                     9.,
-                    PLATINUM_DEEP,
+                    palette().platinum_deep,
                 ))
                 .child(stamp("inventory-next", "SIGUIENTE →").on_click(cx.listener(
                     move |v, _, _, cx| {

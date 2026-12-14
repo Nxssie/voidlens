@@ -350,7 +350,7 @@ fn prose(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .line_height(px(19.))
-        .text_color(rgb(PLATINUM_DIM))
+        .text_color(rgb(palette().platinum_dim))
         .child(text.into())
 }
 
@@ -370,10 +370,10 @@ fn choice(id: impl Into<ElementId>, label: &'static str, on: bool) -> Stateful<D
             .flex_none()
             .px(px(14.))
             .py(px(9.))
-            .bg(rgb(GOLD))
+            .bg(rgb(palette().gold))
             .border_1()
-            .border_color(rgb(GOLD))
-            .child(register(label, 9., TOUCHSTONE))
+            .border_color(rgb(palette().gold))
+            .child(register(label, 9., palette().touchstone))
     } else {
         stamp(id, label)
     }
@@ -391,13 +391,21 @@ fn toggle(id: &'static str, label: &'static str, on: bool) -> Stateful<Div> {
             div()
                 .size(px(12.))
                 .border_1()
-                .border_color(rgb(if on { GOLD } else { RULE_CONTROL }))
-                .bg(rgb(if on { GOLD } else { WELL })),
+                .border_color(rgb(if on {
+                    palette().gold
+                } else {
+                    palette().rule_control
+                }))
+                .bg(rgb(if on { palette().gold } else { palette().well })),
         )
         .child(register(
             label,
             9.,
-            if on { PLATINUM } else { PLATINUM_DEEP },
+            if on {
+                palette().platinum
+            } else {
+                palette().platinum_deep
+            },
         ))
 }
 
@@ -408,13 +416,13 @@ fn labelled(label: &'static str, field: Entity<TextField>, problem: Option<Strin
         .flex()
         .flex_col()
         .gap(px(6.))
-        .child(register(label, 8., PLATINUM_DEEP))
+        .child(register(label, 8., palette().platinum_deep))
         .child(field)
         .when_some(problem, |slot, problem| {
             slot.child(
                 div()
                     .text_size(px(11.))
-                    .text_color(rgb(OXBLOOD))
+                    .text_color(rgb(palette().oxblood))
                     .child(problem),
             )
         })
@@ -430,15 +438,17 @@ fn band_cell(figure: Div, label: &'static str, note: String, first: bool) -> Div
         .py(px(13.))
         .pr(px(14.))
         .when(!first, |cell| {
-            cell.pl(px(20.)).border_l_1().border_color(rgb(RULE))
+            cell.pl(px(20.))
+                .border_l_1()
+                .border_color(rgb(palette().rule))
         })
         .child(figure)
-        .child(register(label, 9., PLATINUM_DIM).mt(px(4.)))
+        .child(register(label, 9., palette().platinum_dim).mt(px(4.)))
         .child(
             div()
                 .text_size(px(11.))
                 .line_height(px(15.))
-                .text_color(rgb(PLATINUM_DEEP))
+                .text_color(rgb(palette().platinum_deep))
                 .child(note),
         )
 }
@@ -541,7 +551,7 @@ impl MarketView {
             .flex()
             .gap(px(32.))
             .border_t_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(palette().rule))
             .pt(px(22.))
             .child(
                 div()
@@ -550,8 +560,8 @@ impl MarketView {
                     .flex()
                     .flex_col()
                     .gap(px(18.))
-                    .child(register("VINCULAR CUENTA", 9., GOLD))
-                    .child(mark("SIN CUENTA VINCULADA", 26., PLATINUM))
+                    .child(register("VINCULAR CUENTA", 9., palette().gold))
+                    .child(mark("SIN CUENTA VINCULADA", 26., palette().platinum))
                     .child(self.link_forms(cx)),
             )
             .child(
@@ -561,7 +571,7 @@ impl MarketView {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(register("LO QUE HACE LA VINCULACIÓN", 9., PLATINUM))
+                    .child(register("LO QUE HACE LA VINCULACIÓN", 9., palette().platinum))
                     .child(prose(
                         "Lista tus órdenes de venta y las compara con tu inventario sincronizado: avisa de las que ya no puedes cubrir y de las que superan lo que tienes.",
                     ))
@@ -585,13 +595,17 @@ impl MarketView {
             .flex()
             .border_t_1()
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(palette().rule))
             .child(band_cell(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(mark(account.listed_platinum.to_string(), 32., PLATINUM))
+                    .child(mark(
+                        account.listed_platinum.to_string(),
+                        32.,
+                        palette().platinum,
+                    ))
                     .child(platinum(22.)),
                 "PLATINO PUBLICADO",
                 format!(
@@ -605,9 +619,9 @@ impl MarketView {
                     account.flagged.to_string(),
                     32.,
                     if account.flagged > 0 {
-                        OXBLOOD
+                        palette().oxblood
                     } else {
-                        PLATINUM_DIM
+                        palette().platinum_dim
                     },
                 ),
                 "REQUIEREN ATENCIÓN",
@@ -626,7 +640,11 @@ impl MarketView {
                 mark(
                     if relink { "RECHAZADA" } else { "VINCULADA" },
                     24.,
-                    if relink { OXBLOOD } else { PLATINUM },
+                    if relink {
+                        palette().oxblood
+                    } else {
+                        palette().platinum
+                    },
                 ),
                 "CUENTA",
                 if relink {
@@ -675,15 +693,15 @@ impl MarketView {
             .flex_col()
             .gap(px(10.))
             .p(px(16.))
-            .bg(rgb(PLATE))
+            .bg(rgb(palette().plate))
             .border_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(palette().rule))
             .child(
                 div()
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(register("ESTADO EN EL MERCADO", 9., PLATINUM))
+                    .child(register("ESTADO EN EL MERCADO", 9., palette().platinum))
                     .child(toggle("p-auto", "SEGUIR EL JUEGO", presence.auto).on_click(
                         cx.listener(move |v, _, _, cx| {
                             let auto = !v.snapshot.account.presence.auto;
@@ -696,7 +714,7 @@ impl MarketView {
             .child(
                 div()
                     .text_size(px(11.))
-                    .text_color(rgb(PLATINUM_DEEP))
+                    .text_color(rgb(palette().platinum_deep))
                     .child(note),
             )
     }
@@ -711,15 +729,19 @@ impl MarketView {
             .flex_col()
             .gap(px(12.))
             .p(px(16.))
-            .bg(rgb(RAISED))
+            .bg(rgb(palette().raised))
             .border_l_2()
-            .border_color(rgb(GOLD))
+            .border_color(rgb(palette().gold))
             .child(
                 div()
                     .flex()
                     .justify_between()
-                    .child(register(title, 9., PLATINUM))
-                    .child(register(format!("TIENES ×{held}"), 9., PLATINUM_DEEP)),
+                    .child(register(title, 9., palette().platinum))
+                    .child(register(
+                        format!("TIENES ×{held}"),
+                        9.,
+                        palette().platinum_deep,
+                    )),
             )
             .child(
                 div()
@@ -818,21 +840,25 @@ impl MarketView {
                     .gap(px(10.))
                     .px(px(12.))
                     .py(px(8.))
-                    .bg(rgb(TOUCHSTONE))
+                    .bg(rgb(palette().touchstone))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(PLATE)))
+                    .hover(|s| s.bg(rgb(palette().plate)))
                     .child(
-                        mark(row.name.to_uppercase(), 13., PLATINUM)
+                        mark(row.name.to_uppercase(), 13., palette().platinum)
                             .flex_1()
                             .truncate(),
                     )
                     .when(listed, |r| {
-                        r.child(hallmark("YA PUBLICADA", GOLD, rgb(RAISED)))
+                        r.child(hallmark(
+                            "YA PUBLICADA",
+                            palette().gold,
+                            rgb(palette().raised),
+                        ))
                     })
                     .child(hallmark(
                         format!("TIENES ×{}", row.quantity),
-                        PLATINUM,
-                        rgb(RAISED),
+                        palette().platinum,
+                        rgb(palette().raised),
                     ))
                     .on_click(cx.listener(move |v, _, window, cx| {
                         v.open_form(
@@ -852,9 +878,9 @@ impl MarketView {
                 .flex_col()
                 .gap(px(10.))
                 .p(px(16.))
-                .bg(rgb(RAISED))
+                .bg(rgb(palette().raised))
                 .border_l_2()
-                .border_color(rgb(GOLD))
+                .border_color(rgb(palette().gold))
                 .child(
                     div()
                         .flex()
@@ -862,7 +888,7 @@ impl MarketView {
                         .child(register(
                             "NUEVA PUBLICACIÓN · ELIGE UNA PIEZA",
                             9.,
-                            PLATINUM,
+                            palette().platinum,
                         ))
                         .child(stamp("cancel-new", "CANCELAR").on_click(cx.listener(
                             |v, _, _, cx| {
@@ -877,7 +903,7 @@ impl MarketView {
                         .flex()
                         .flex_col()
                         .gap(px(1.))
-                        .bg(rgb(RULE))
+                        .bg(rgb(palette().rule))
                         .children(matches),
                 )
                 .when(empty, |panel| {
@@ -957,25 +983,27 @@ impl MarketView {
                 .items_center()
                 .justify_end()
                 .gap(px(4.))
-                .child(mark(value.to_string(), 14., PLATINUM_DIM))
+                .child(mark(value.to_string(), 14., palette().platinum_dim))
                 .child(platinum(14.)),
             None => div().flex().justify_end().child(register(
                 market::uncounted_reason(order).unwrap_or("—"),
                 8.,
-                PLATINUM_DEEP,
+                palette().platinum_deep,
             )),
         };
         let claim = market::status_label(entry).map(|label| {
             let (ink, ground) = match entry.status {
-                OrderStatus::Missing | OrderStatus::Overshoot { .. } => (TOUCHSTONE, rgb(OXBLOOD)),
-                _ => (PLATINUM_DEEP, rgb(PLATE)),
+                OrderStatus::Missing | OrderStatus::Overshoot { .. } => {
+                    (palette().touchstone, rgb(palette().oxblood))
+                }
+                _ => (palette().platinum_deep, rgb(palette().plate)),
             };
             hallmark(label, ink, ground)
         });
         div()
             .flex()
             .flex_col()
-            .bg(rgb(TOUCHSTONE))
+            .bg(rgb(palette().touchstone))
             .child(
                 div()
                     .flex()
@@ -984,7 +1012,11 @@ impl MarketView {
                     .h(px(58.))
                     .px(px(12.))
                     .border_l_2()
-                    .border_color(rgb(if flagged { OXBLOOD } else { TOUCHSTONE }))
+                    .border_color(rgb(if flagged {
+                        palette().oxblood
+                    } else {
+                        palette().touchstone
+                    }))
                     .child(
                         div()
                             .flex_1()
@@ -993,7 +1025,7 @@ impl MarketView {
                             .flex_col()
                             .gap(px(4.))
                             .child(
-                                mark(name.to_uppercase(), 14., PLATINUM)
+                                mark(name.to_uppercase(), 14., palette().platinum)
                                     .truncate()
                                     .when(flagged, |m| m.line_through()),
                             )
@@ -1002,10 +1034,18 @@ impl MarketView {
                                     .flex()
                                     .gap(px(4.))
                                     .when(order.kind == warframe_market::OrderKind::Buy, |r| {
-                                        r.child(hallmark("COMPRA", PLATINUM, rgb(RAISED)))
+                                        r.child(hallmark(
+                                            "COMPRA",
+                                            palette().platinum,
+                                            rgb(palette().raised),
+                                        ))
                                     })
                                     .when(!order.visible, |r| {
-                                        r.child(hallmark("OCULTA", PLATINUM_DEEP, rgb(PLATE)))
+                                        r.child(hallmark(
+                                            "OCULTA",
+                                            palette().platinum_deep,
+                                            rgb(palette().plate),
+                                        ))
                                     })
                                     .children(claim),
                             ),
@@ -1018,9 +1058,13 @@ impl MarketView {
                             .items_center()
                             .justify_end()
                             .gap(px(4.))
-                            .child(mark(order.platinum.to_string(), 16., PLATINUM))
+                            .child(mark(order.platinum.to_string(), 16., palette().platinum))
                             .child(platinum(16.))
-                            .child(register(format!("× {}", order.quantity), 9., PLATINUM_DEEP)),
+                            .child(register(
+                                format!("× {}", order.quantity),
+                                9.,
+                                palette().platinum_deep,
+                            )),
                     )
                     .child(div().w(px(80.)).flex_none().child(value))
                     .child(actions),
@@ -1048,8 +1092,8 @@ impl MarketView {
                     .gap(px(14.))
                     .p(px(18.))
                     .border_1()
-                    .border_color(rgb(OXBLOOD))
-                    .child(register("CREDENCIAL RECHAZADA", 9., OXBLOOD))
+                    .border_color(rgb(palette().oxblood))
+                    .child(register("CREDENCIAL RECHAZADA", 9., palette().oxblood))
                     .child(prose(
                         "warframe.market rechazó la credencial guardada. Las órdenes de abajo son las últimas consultadas; vuelve a iniciar sesión o pega un token nuevo para ponerlas al día.",
                     ))
@@ -1097,19 +1141,28 @@ impl MarketView {
                 .gap(px(14.))
                 .pb(px(10.))
                 .border_b_1()
-                .border_color(rgb(RULE))
+                .border_color(rgb(palette().rule))
                 .child(register(
                     format!("{} ÓRDENES", orders.len()),
                     9.,
-                    PLATINUM_DEEP,
+                    palette().platinum_deep,
                 ))
-                .child(div().w(px(1.)).h(px(12.)).bg(rgb(RULE)))
-                .child(register("PRECIO × CANTIDAD · SUMA", 9., PLATINUM_DEEP)),
+                .child(div().w(px(1.)).h(px(12.)).bg(rgb(palette().rule)))
+                .child(register(
+                    "PRECIO × CANTIDAD · SUMA",
+                    9.,
+                    palette().platinum_deep,
+                )),
         );
         if orders.is_empty() {
             page.child(prose("No hay órdenes de venta publicadas en esta cuenta."))
         } else {
-            let mut rows = div().flex().flex_col().gap(px(1.)).p(px(1.)).bg(rgb(RULE));
+            let mut rows = div()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .p(px(1.))
+                .bg(rgb(palette().rule));
             for (index, entry) in orders.into_iter().enumerate() {
                 rows = rows.child(self.order_row(entry, index, cx));
             }
@@ -1131,19 +1184,25 @@ impl Render for MarketView {
                         .px(px(14.))
                         .py(px(10.))
                         .border_1()
-                        .border_color(rgb(OXBLOOD))
+                        .border_color(rgb(palette().oxblood))
                         .text_size(px(12.))
-                        .text_color(rgb(OXBLOOD))
+                        .text_color(rgb(palette().oxblood))
                         .child(error),
                 )
             })
             // The market's own health line carries a failed fetch's reason.
             .when(
                 self.error.is_none() && !self.snapshot.health.is_empty() && linked,
-                |m| m.child(register(self.snapshot.health.clone(), 9., PLATINUM_DEEP)),
+                |m| {
+                    m.child(register(
+                        self.snapshot.health.clone(),
+                        9.,
+                        palette().platinum_deep,
+                    ))
+                },
             )
             .when_some(self.notice.clone(), |m, notice| {
-                m.child(register(notice.to_uppercase(), 9., GOLD))
+                m.child(register(notice.to_uppercase(), 9., palette().gold))
             });
         div()
             .flex()
@@ -1155,7 +1214,7 @@ impl Render for MarketView {
                     .items_end()
                     .justify_between()
                     .gap(px(32.))
-                    .child(mark("MERCADO", 44., PLATINUM))
+                    .child(mark("MERCADO", 44., palette().platinum))
                     .child(div().max_w(px(330.)).child(prose(
                         "Tus órdenes de venta en warframe.market, comprobadas contra el inventario de esta máquina.",
                     ))),

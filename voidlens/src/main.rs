@@ -113,6 +113,7 @@ fn main() -> anyhow::Result<()> {
     };
     let backend = backend::Shared::open(&dir)?;
     Application::new().run(move |cx: &mut App| {
+        desktop::apply(backend.lock().settings.theme);
         let bounds = Bounds::centered(None, size(px(1110.), px(744.)), cx);
         let window = cx
             .open_window(

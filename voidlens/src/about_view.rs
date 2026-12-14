@@ -38,12 +38,12 @@ fn clause(index: &'static str, title: &'static str, body: &'static str) -> Div {
         .gap(px(18.))
         .px(px(16.))
         .py(px(14.))
-        .bg(rgb(PLATE))
+        .bg(rgb(palette().plate))
         .child(
             div()
                 .flex_none()
                 .w(px(28.))
-                .child(mark(index, 18., PLATINUM_DEEP)),
+                .child(mark(index, 18., palette().platinum_deep)),
         )
         .child(
             div()
@@ -52,7 +52,7 @@ fn clause(index: &'static str, title: &'static str, body: &'static str) -> Div {
                 .gap(px(6.))
                 .flex_1()
                 .min_w_0()
-                .child(register(title, 9., PLATINUM))
+                .child(register(title, 9., palette().platinum))
                 .child(prose(body)),
         )
 }
@@ -81,7 +81,7 @@ impl Render for AboutView {
                             .flex_col()
                             .gap(px(1.))
                             .p(px(1.))
-                            .bg(rgb(RULE))
+                            .bg(rgb(palette().rule))
                             .child(clause(
                                 "I",
                                 "DERIVA DE TENNOSCOPE",
@@ -101,7 +101,7 @@ impl Render for AboutView {
             )
             .child(
                 section("II", "SIN AFILIACIÓN").child(
-                    div().px(px(16.)).py(px(14.)).bg(rgb(PLATE)).border_l_2().border_color(rgb(GOLD)).child(prose(
+                    div().px(px(16.)).py(px(14.)).bg(rgb(palette().plate)).border_l_2().border_color(rgb(palette().gold)).child(prose(
                         "Void Lens no está afiliado, patrocinado ni respaldado por Digital Extremes Ltd. Warframe y sus logotipos son marcas de Digital Extremes Ltd. Los iconos del juego se muestran solo para identificar objetos. Usar herramientas de terceros con el juego puede tener riesgos para la cuenta; el acceso Completo lee la memoria del proceso en solo lectura.",
                     )),
                 ),
@@ -115,7 +115,7 @@ impl Render for AboutView {
                             updater::TAG_PREFIX,
                             updater::RELEASES_PAGE
                         ),
-                        PLATINUM_DEEP,
+                        palette().platinum_deep,
                     )),
             )
     }

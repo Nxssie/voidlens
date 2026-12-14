@@ -6,6 +6,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    Orokin,
+    Tenno,
+    #[default]
+    #[serde(other)]
+    Orbiter,
+}
+
 /// How far Void Lens may reach into the running game, as TennoScope's three access levels.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +91,7 @@ pub const MAX_PRICE_FLOOR: u32 = 20;
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Settings {
+    pub theme: Theme,
     /// `None` until the player confirms a level; nothing observes the game before that.
     pub access: Option<Access>,
     /// Hide ducat figures when only platinum matters.
@@ -111,6 +122,7 @@ fn checks_updates() -> bool {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            theme: Theme::default(),
             access: None,
             hide_ducats: false,
             price_floor: 0,
@@ -150,6 +162,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(Settings::load(dir.path()).access, None);
         let settings = Settings {
+            theme: Theme::Tenno,
             access: Some(Access::Full),
             hide_ducats: true,
             price_floor: 7,
@@ -172,11 +185,29 @@ mod tests {
         )
         .unwrap();
         let settings = Settings::load(dir.path());
+        assert_eq!(settings.theme, Theme::Orbiter);
         assert_eq!(settings.access, Some(Access::Overlay));
         assert!(settings.hide_ducats);
         assert_eq!(settings.price_floor, 0);
         assert_eq!(settings.ee_log, None);
         assert!(settings.check_updates, "update checks default to on");
+    }
+
+    #[test]
+    fn themes_round_trip_and_unknown_names_preserve_access() {
+        let dir = tempfile::tempdir().unwrap();
+        for theme in [Theme::Orbiter, Theme::Orokin, Theme::Tenno] {
+            let settings = Settings {
+                theme,
+                ..Settings::default()
+            };
+            settings.save(dir.path()).unwrap();
+            assert_eq!(Settings::load(dir.path()).theme, theme);
+        }
+        let settings: Settings =
+            serde_json::from_str(r#"{"theme":"future","access":"full"}"#).unwrap();
+        assert_eq!(settings.theme, Theme::Orbiter);
+        assert_eq!(settings.access, Some(Access::Full));
     }
 
     #[test]

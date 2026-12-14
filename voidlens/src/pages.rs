@@ -14,7 +14,7 @@ pub fn head(title: &'static str, aside: impl Into<SharedString>) -> Div {
         .items_end()
         .justify_between()
         .gap(px(32.))
-        .child(mark(title, 44., PLATINUM))
+        .child(mark(title, 44., palette().platinum))
         .child(div().max_w(px(380.)).child(prose(aside)))
 }
 
@@ -22,7 +22,7 @@ pub fn prose(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .line_height(px(19.))
-        .text_color(rgb(PLATINUM_DIM))
+        .text_color(rgb(palette().platinum_dim))
         .child(text.into())
 }
 
@@ -43,14 +43,14 @@ pub fn section(index: &'static str, title: &'static str) -> Div {
         .gap(px(14.))
         .pt(px(16.))
         .border_t_1()
-        .border_color(rgb(RULE))
+        .border_color(rgb(palette().rule))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .child(register(index, 9., PLATINUM_DEEP))
-                .child(register(title, 9., GOLD)),
+                .child(register(index, 9., palette().platinum_deep))
+                .child(register(title, 9., palette().gold)),
         )
 }
 
@@ -67,7 +67,7 @@ pub fn setting(
         .gap(px(24.))
         .py(px(12.))
         .px(px(16.))
-        .bg(rgb(PLATE))
+        .bg(rgb(palette().plate))
         .child(
             div()
                 .flex()
@@ -75,8 +75,8 @@ pub fn setting(
                 .gap(px(5.))
                 .min_w_0()
                 .flex_1()
-                .child(register(label, 9., PLATINUM))
-                .child(note(about, PLATINUM_DEEP)),
+                .child(register(label, 9., palette().platinum))
+                .child(note(about, palette().platinum_deep)),
         )
         .child(div().flex_none().child(control))
 }
@@ -87,11 +87,15 @@ pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         div()
             .px(px(10.))
             .py(px(7.))
-            .when(lit, |side| side.bg(rgb(PLATINUM)))
+            .when(lit, |side| side.bg(rgb(palette().platinum)))
             .child(register(
                 text,
                 9.,
-                if lit { TOUCHSTONE } else { PLATINUM_DEEP },
+                if lit {
+                    palette().touchstone
+                } else {
+                    palette().platinum_deep
+                },
             ))
     };
     div()
@@ -99,19 +103,19 @@ pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .flex()
         .cursor_pointer()
         .border_1()
-        .border_color(rgb(RULE_CONTROL))
-        .bg(rgb(WELL))
+        .border_color(rgb(palette().rule_control))
+        .bg(rgb(palette().well))
         .child(side("NO", !on))
         .child(side("SÍ", on))
 }
 
 pub fn state_color(state: State) -> u32 {
     match state {
-        State::Ready => PLATINUM,
-        State::Idle => PLATINUM_DEEP,
-        State::Off => RULE_CONTROL,
-        State::Degraded => GOLD,
-        State::Failed => OXBLOOD,
+        State::Ready => palette().platinum,
+        State::Idle => palette().platinum_deep,
+        State::Off => palette().rule_control,
+        State::Degraded => palette().gold,
+        State::Failed => palette().oxblood,
     }
 }
 

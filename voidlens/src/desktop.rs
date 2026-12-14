@@ -1,18 +1,114 @@
 //! Main window styling. In-game overlays retain their high-contrast palette.
+pub use crate::settings::Theme;
 pub use crate::theme::{DUCAT_MARK, PLATINUM_MARK, Rule, cartouche, glyph, ledger_word, rule_for};
 use gpui::{prelude::*, *};
-pub const TOUCHSTONE: u32 = 0x0b161f;
-pub const PLATE: u32 = 0x10232d;
-pub const RAISED: u32 = 0x1b3640;
-pub const WELL: u32 = 0x071119;
-pub const RULE: u32 = 0x29404a;
-pub const RULE_CONTROL: u32 = 0x59737d;
-pub const PLATINUM: u32 = 0xe5efee;
-pub const PLATINUM_DIM: u32 = 0xb6cbd0;
-pub const PLATINUM_DEEP: u32 = 0x96aeb7;
-pub const GOLD: u32 = 0xe4c78c;
-pub const GOLD_DIM: u32 = 0xb59c6c;
-pub const OXBLOOD: u32 = 0xef9286;
+use std::{
+    cell::Cell,
+    sync::{Arc, LazyLock},
+};
+
+// GPUI renders every desktop view on the app thread. Only the choice is mutable,
+// so drawing a row never needs to take the backend lock.
+thread_local! { static ACTIVE:Cell<Theme>=Cell::default(); }
+pub fn apply(choice: Theme) {
+    ACTIVE.set(choice)
+}
+pub fn current() -> Theme {
+    ACTIVE.get()
+}
+
+pub struct Palette {
+    pub touchstone: u32,
+    pub plate: u32,
+    pub raised: u32,
+    pub well: u32,
+    pub rule: u32,
+    pub rule_control: u32,
+    pub platinum: u32,
+    pub platinum_dim: u32,
+    pub platinum_deep: u32,
+    pub gold: u32,
+    pub gold_dim: u32,
+    pub oxblood: u32,
+}
+pub fn palette() -> &'static Palette {
+    match current() {
+        Theme::Orbiter => &Palette {
+            touchstone: 0x091520,
+            plate: 0x10232d,
+            raised: 0x1b3640,
+            well: 0x071119,
+            rule: 0x304551,
+            rule_control: 0x68848b,
+            platinum: 0xf5f2e6,
+            platinum_dim: 0xc7d4da,
+            platinum_deep: 0xa9bec8,
+            gold: 0xf2d48e,
+            gold_dim: 0xb59c6c,
+            oxblood: 0xef9286,
+        },
+        Theme::Orokin => &Palette {
+            touchstone: 0x080b16,
+            plate: 0x121725,
+            raised: 0x23293b,
+            well: 0x060914,
+            rule: 0x393746,
+            rule_control: 0x887857,
+            platinum: 0xf8efdf,
+            platinum_dim: 0xdccfb7,
+            platinum_deep: 0xb5afaa,
+            gold: 0xf3d494,
+            gold_dim: 0xc4a56a,
+            oxblood: 0xf09c8f,
+        },
+        Theme::Tenno => &Palette {
+            touchstone: 0xe8e7df,
+            plate: 0xdedfd7,
+            raised: 0xc8cfc9,
+            well: 0xf5f4ed,
+            rule: 0xb5bcb4,
+            rule_control: 0x637471,
+            platinum: 0x162426,
+            platinum_dim: 0x30413e,
+            platinum_deep: 0x475853,
+            gold: 0xa8321c,
+            gold_dim: 0x923620,
+            oxblood: 0x94251c,
+        },
+    }
+}
+
+pub fn backdrop() -> Div {
+    static ORBITER: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Jpeg,
+            include_bytes!("../assets/orbiter.jpeg").to_vec(),
+        ))
+    });
+    static OROKIN: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Jpeg,
+            include_bytes!("../assets/orokin.jpeg").to_vec(),
+        ))
+    });
+    let layer = div().absolute().inset_0().overflow_hidden();
+    let (image, start, end) = match current() {
+        Theme::Orbiter => (&ORBITER, 0x04101afa, 0x04101a85),
+        Theme::Orokin => (&OROKIN, 0x070b16ae, 0x070b16de),
+        Theme::Tenno => return layer,
+    };
+    layer
+        .child(
+            img(Arc::clone(image))
+                .size_full()
+                .object_fit(ObjectFit::Cover),
+        )
+        .child(div().absolute().inset_0().bg(linear_gradient(
+            90.,
+            linear_color_stop(rgba(start), 0.),
+            linear_color_stop(rgba(end), 1.),
+        )))
+}
 pub const REGISTER: &str = "Cantarell";
 pub const MARK: &str = REGISTER;
 
@@ -36,10 +132,19 @@ pub fn mark(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
 }
 pub fn title(text: impl Into<SharedString>, size: f32) -> Div {
     div()
-        .font_family("DejaVu Serif")
+        .font_family(if current() == Theme::Orokin {
+            "DejaVu Serif"
+        } else {
+            MARK
+        })
+        .font_weight(if current() == Theme::Tenno {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        })
         .text_size(px(size))
         .line_height(px(size * 1.25))
-        .text_color(rgb(GOLD))
+        .text_color(rgb(palette().gold))
         .child(text.into())
 }
 pub fn hallmark(text: impl Into<SharedString>, color: u32, ground: impl Into<Hsla>) -> Div {
@@ -55,21 +160,21 @@ pub fn stamp(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Statefu
         .cursor_pointer()
         .px(px(10.))
         .py(px(10.))
-        .bg(rgb(PLATE))
+        .bg(rgb(palette().plate))
         .border_1()
-        .border_color(rgb(RULE))
+        .border_color(rgb(palette().rule))
         .font_family(REGISTER)
         .text_size(px(10.))
         .line_height(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(PLATINUM))
+        .text_color(rgb(palette().platinum))
         .whitespace_nowrap()
         .child(text.into())
         .hover(|style| {
             style
-                .bg(rgb(GOLD))
-                .border_color(rgb(GOLD))
-                .text_color(rgb(TOUCHSTONE))
+                .bg(rgb(palette().gold))
+                .border_color(rgb(palette().gold))
+                .text_color(rgb(palette().touchstone))
         })
 }
 
@@ -92,7 +197,7 @@ pub fn orbit(size: f32) -> impl IntoElement {
             }
             path.translate(bounds.origin);
             if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(GOLD));
+                window.paint_path(path, rgb(palette().gold));
             }
         },
     )

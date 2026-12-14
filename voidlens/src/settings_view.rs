@@ -69,7 +69,10 @@ impl SettingsView {
             backend.settings.save(&self.dir)
         };
         if let Err(error) = result {
-            self.saved_note = Some((format!("No se pudo guardar el ajuste · {error}"), OXBLOOD));
+            self.saved_note = Some((
+                format!("No se pudo guardar el ajuste · {error}"),
+                palette().oxblood,
+            ));
         }
         cx.emit(SettingsEvent::Changed);
         cx.notify();
@@ -80,20 +83,24 @@ impl SettingsView {
         let path = (!typed.is_empty()).then(|| PathBuf::from(&typed));
         let exists = path.as_ref().is_some_and(|p| p.is_file());
         self.update(cx, |s| s.ee_log = path.clone());
-        if self.saved_note.as_ref().is_none_or(|(_, c)| *c != OXBLOOD) {
+        if self
+            .saved_note
+            .as_ref()
+            .is_none_or(|(_, c)| *c != palette().oxblood)
+        {
             self.saved_note = Some(match (&path, exists) {
                 (None, _) => (
                     "Ruta borrada: se usará la detección automática al reiniciar Void Lens.".into(),
-                    PLATINUM,
+                    palette().platinum,
                 ),
                 (Some(_), true) => (
                     "Ruta guardada. Se aplica al reiniciar Void Lens.".into(),
-                    PLATINUM,
+                    palette().platinum,
                 ),
                 (Some(_), false) => (
                     "Ruta guardada, pero ese archivo no existe todavía. Se aplica al reiniciar Void Lens."
                         .into(),
-                    GOLD,
+                    palette().gold,
                 ),
             });
         }
@@ -130,6 +137,38 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn theme_picker(&self, selected: Theme, cx: &mut Context<Self>) -> Div {
+        let options = [
+            (Theme::Orbiter, "Orbiter"),
+            (Theme::Orokin, "Orokin"),
+            (Theme::Tenno, "Tenno"),
+        ];
+        div()
+            .flex()
+            .gap(px(8.))
+            .children(options.map(|(choice, label)| {
+                let active = selected == choice;
+                let text = if active {
+                    format!("◆ {label}")
+                } else {
+                    label.to_owned()
+                };
+                stamp(label, text)
+                    .when(active, |button| {
+                        button
+                            .border_color(rgb(palette().gold))
+                            .text_color(rgb(palette().gold))
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if !active {
+                            apply(choice);
+                            view.update(cx, |settings| settings.theme = choice);
+                            cx.refresh_windows();
+                        }
+                    }))
+            }))
+    }
+
     fn path_field(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let focused = self.field.is_focused(window);
         let placeholder = ee_log::detected().display().to_string();
@@ -147,9 +186,13 @@ impl SettingsView {
             .flex()
             .items_center()
             .px(px(12.))
-            .bg(rgb(WELL))
+            .bg(rgb(palette().well))
             .border_1()
-            .border_color(rgb(if focused { PLATINUM_DIM } else { RULE_CONTROL }))
+            .border_color(rgb(if focused {
+                palette().platinum_dim
+            } else {
+                palette().rule_control
+            }))
             .cursor_text()
             .child(
                 div()
@@ -162,13 +205,21 @@ impl SettingsView {
                     .whitespace_nowrap()
                     .child(if self.draft.is_empty() {
                         div()
-                            .text_color(rgb(PLATINUM_DEEP))
+                            .text_color(rgb(palette().platinum_deep))
                             .child(format!("Automática · {placeholder}"))
                     } else {
-                        div().text_color(rgb(PLATINUM)).child(self.draft.clone())
+                        div()
+                            .text_color(rgb(palette().platinum))
+                            .child(self.draft.clone())
                     })
                     .when(focused, |text| {
-                        text.child(div().flex_none().w(px(1.)).h(px(15.)).bg(rgb(PLATINUM)))
+                        text.child(
+                            div()
+                                .flex_none()
+                                .w(px(1.))
+                                .h(px(15.))
+                                .bg(rgb(palette().platinum)),
+                        )
                     }),
             )
     }
@@ -176,22 +227,28 @@ impl SettingsView {
     fn updates(&self, cx: &mut Context<Self>) -> Div {
         let phase = self.updater.read(cx).phase.clone();
         let (text, color) = match &phase {
-            Phase::Idle => ("Sin comprobar en esta sesión.".to_owned(), PLATINUM_DEEP),
+            Phase::Idle => (
+                "Sin comprobar en esta sesión.".to_owned(),
+                palette().platinum_deep,
+            ),
             Phase::Checking => (
                 "Consultando las versiones publicadas…".to_owned(),
-                PLATINUM_DIM,
+                palette().platinum_dim,
             ),
-            Phase::NoReleases => ("Sin versiones publicadas.".to_owned(), PLATINUM_DIM),
+            Phase::NoReleases => (
+                "Sin versiones publicadas.".to_owned(),
+                palette().platinum_dim,
+            ),
             Phase::UpToDate(version) => (
                 format!("Void Lens está al día. Última versión publicada: {version}."),
-                PLATINUM,
+                palette().platinum,
             ),
             Phase::Incomplete(version, _) => (
                 format!(
                     "La versión {version} no trae {} con su suma SHA-256: no se puede instalar desde aquí.",
                     updater::ASSET
                 ),
-                GOLD,
+                palette().gold,
             ),
             Phase::Offered(offer) => (
                 format!(
@@ -203,17 +260,20 @@ impl SettingsView {
                         String::new()
                     }
                 ),
-                GOLD,
+                palette().gold,
             ),
             Phase::Installing(offer) => (
                 format!("Descargando y verificando {}…", offer.version),
-                GOLD,
+                palette().gold,
             ),
             Phase::Installed(version) => (
                 format!("Void Lens {version} instalado y verificado. Reinicia para usarlo."),
-                GOLD,
+                palette().gold,
             ),
-            Phase::Failed(error) => (format!("No se pudo actualizar · {error}"), OXBLOOD),
+            Phase::Failed(error) => (
+                format!("No se pudo actualizar · {error}"),
+                palette().oxblood,
+            ),
         };
         let page = match &phase {
             Phase::Offered(offer) | Phase::Installing(offer) => Some(offer.page.clone()),
@@ -253,7 +313,7 @@ impl SettingsView {
             .gap(px(10.))
             .px(px(16.))
             .py(px(12.))
-            .bg(rgb(PLATE))
+            .bg(rgb(palette().plate))
             .child(
                 div()
                     .flex()
@@ -262,12 +322,12 @@ impl SettingsView {
                     .child(register(
                         format!("VERSIÓN {}", updater::CURRENT),
                         9.,
-                        PLATINUM,
+                        palette().platinum,
                     ))
                     .child(register(
                         format!("· RELEASES {}*", updater::TAG_PREFIX),
                         9.,
-                        PLATINUM_DEEP,
+                        palette().platinum_deep,
                     )),
             )
             .child(note(text, color))
@@ -285,16 +345,16 @@ impl Render for SettingsView {
             .flex()
             .items_center()
             .border_1()
-            .border_color(rgb(RULE_CONTROL))
-            .bg(rgb(WELL))
+            .border_color(rgb(palette().rule_control))
+            .bg(rgb(palette().well))
             .child(
                 div()
                     .id("floor-down")
                     .cursor_pointer()
                     .px(px(12.))
                     .py(px(7.))
-                    .hover(|s| s.bg(rgb(RAISED)))
-                    .child(register("−", 11., PLATINUM))
+                    .hover(|s| s.bg(rgb(palette().raised)))
+                    .child(register("−", 11., palette().platinum))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.update(cx, |s| s.price_floor = floor.saturating_sub(1))
                     })),
@@ -306,7 +366,11 @@ impl Render for SettingsView {
                     format!("{floor} PL")
                 },
                 9.,
-                if floor == 0 { PLATINUM_DEEP } else { PLATINUM },
+                if floor == 0 {
+                    palette().platinum_deep
+                } else {
+                    palette().platinum
+                },
             )))
             .child(
                 div()
@@ -314,8 +378,8 @@ impl Render for SettingsView {
                     .cursor_pointer()
                     .px(px(12.))
                     .py(px(7.))
-                    .hover(|s| s.bg(rgb(RAISED)))
-                    .child(register("+", 11., PLATINUM))
+                    .hover(|s| s.bg(rgb(palette().raised)))
+                    .child(register("+", 11., palette().platinum))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.update(cx, |s| s.price_floor = (floor + 1).min(MAX_PRICE_FLOOR))
                     })),
@@ -328,6 +392,11 @@ impl Render for SettingsView {
             .child(pages::head(
                 "AJUSTES",
                 "Se guardan en settings.json, junto a la colección, en esta máquina. Nada sale de ella.",
+            ))
+            .child(setting(
+                "TEMA",
+                "El tema solo cambia la ventana principal. Los overlays conservan sus colores.",
+                self.theme_picker(settings.theme, cx),
             ))
             .child(
                 section("I", "ACCESO A WARFRAME").child(setting(
@@ -399,7 +468,7 @@ impl Render for SettingsView {
                                 "no existe"
                             }
                         ),
-                        if path.is_file() { PLATINUM_DIM } else { GOLD },
+                        if path.is_file() { palette().platinum_dim } else { palette().gold },
                     ))
                     .when_some(self.saved_note.clone(), |section, (text, color)| {
                         section.child(note(text, color))

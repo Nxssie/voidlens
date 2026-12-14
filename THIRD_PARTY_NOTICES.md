@@ -57,3 +57,7 @@ Windows desktop capture uses [windows-rs](https://github.com/microsoft/windows-r
 duplication session; xcap remains responsible for Windows window discovery, not pixel capture.
 
 `keyring` 4.1.5 (MIT OR Apache-2.0) is called out individually: it is what stores the warframe.market credential in the platform's own secret store where one is available, and its license is GPL-3.0-compatible.
+
+## Void Lens desktop backgrounds
+
+The Orbiter and Orokin themes use Digital Extremes' Warframe promotional artwork from [The Old Peace](https://www-static.warframe.com/images/promo/tau/bg-masthead-base.jpg) and [Whispers in the Walls](https://www-static.warframe.com/images/promo/whispers/entratilabs-location-desktop.jpg). The artwork belongs to Digital Extremes and is excluded from the source code license.
