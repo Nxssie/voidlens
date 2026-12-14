@@ -279,9 +279,10 @@ impl Collection {
         cx.spawn(async move |this, cx| {
             while let Ok((name, bytes)) = thumb_answers.recv().await {
                 let stored = this.update(cx, |v, cx| {
-                    if let Some(bytes) = bytes {
-                        v.thumbs
-                            .insert(name, Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+                    // warframe.market serves some thumbnails as WebP behind a .png name, so the
+                    // format comes from the bytes, never the file name.
+                    if let Some(image) = bytes.and_then(thumbs::image) {
+                        v.thumbs.insert(name, image);
                         cx.notify();
                     }
                 });
