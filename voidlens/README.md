@@ -214,7 +214,8 @@ se conserva el recorte de una lectura fallida para diagnosticarla.
 
 ## Privacidad
 
-Lo que Void Lens lee depende del acceso elegido; con **Compañero** no lee nada del juego.
+Lo que Void Lens lee depende del acceso elegido; con **Compañero** no lee nada del juego. El
+detalle de qué se lee, a dónde se conecta, qué envía y qué guarda está en [PRIVACY.md](PRIVACY.md).
 
 - `EE.log` se lee en local y no se sube; solo se siguen las líneas de recompensa y del kiosco
   (acceso Overlay o Completo).
