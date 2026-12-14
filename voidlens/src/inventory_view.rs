@@ -128,6 +128,11 @@ impl InventoryView {
     }
 
     /// Rows held in the inventory, for the tab's count.
+    /// The pass under way, if one is, and what the last one came to.
+    pub fn pricing_state(&self) -> (Option<PricingProgress>, Option<&str>) {
+        (self.pricing, self.pricing_line.as_deref())
+    }
+
     /// What the last read holds, for the INVENTARIO register beside the Prime collection.
     pub fn items(&self) -> &[CollectionItemView] {
         &self.items
@@ -277,6 +282,12 @@ impl InventoryView {
 
     fn price_live(&mut self, cx: &mut Context<Self>) {
         let ids = self.priceable_ids();
+        self.price_ids(ids, cx)
+    }
+
+    /// Ask warframe.market about these items, one pass at a time. The INVENTARIO register uses
+    /// it for the rows on its page.
+    pub fn price_ids(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         if self.pricing.is_some() || ids.is_empty() {
             return;
         }

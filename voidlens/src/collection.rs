@@ -90,6 +90,8 @@ struct Part {
     mastered: bool,
     rank: Option<String>,
     equipped: Option<u32>,
+    /// The inventory id warframe.market can be asked about, for rows that have one.
+    priceable: Option<String>,
 }
 impl Part {
     /// Copies beyond the one kept. Resource stacks and relics are counted, not duplicated: a
@@ -133,6 +135,27 @@ enum Tab {
     Arsenal,
     Relics,
 }
+/// The finer filters of the INVENTARIO tab. Each narrows on its own and they combine.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Narrow {
+    mastered: bool,
+    tradeable: bool,
+    unequipped: bool,
+    unranked: bool,
+    min_price: u32,
+}
+impl Narrow {
+    fn keeps(self, part: &Part) -> bool {
+        (!self.mastered || part.mastered)
+            && (!self.tradeable || part.price.is_some())
+            // An unknown count never passes: gear used by a loadout rather than a slot must not
+            // be offered as spare.
+            && (!self.unequipped || part.equipped.is_some_and(|e| e < part.quantity))
+            && (!self.unranked
+                || (part.rank.is_none() && matches!(part.category, Category::Mod | Category::Arcane)))
+            && (self.min_price == 0 || part.price.is_some_and(|p| p >= self.min_price))
+    }
+}
 /// What the INVENTARIO tab lists: the old Duplicados, Colección and Catálogo tabs as one switch.
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum View {
@@ -175,6 +198,7 @@ pub struct Collection {
     tab: Tab,
     view: View,
     category: Option<Category>,
+    narrow: Narrow,
     sort: (Column, bool),
     focus: FocusHandle,
     query: String,
@@ -384,6 +408,7 @@ impl Collection {
             tab: Tab::Inventory,
             view: View::Spare,
             category: None,
+            narrow: Narrow::default(),
             sort: (Column::Price, true),
             focus: cx.focus_handle(),
             query: String::new(),
@@ -904,6 +929,7 @@ impl Collection {
                 mastered: item.mastered(),
                 rank,
                 equipped: Row::equipped(item),
+                priceable: item.priceable().then(|| item.id().to_owned()),
             });
         }
         self.parts = parts;
@@ -996,13 +1022,161 @@ impl Collection {
                     })),
             );
         }
-        div()
+        let toggle = |id: &'static str, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .px(px(10.))
+                .py(px(6.))
+                .border_1()
+                .border_color(rgb(if on { palette().gold } else { palette().rule }))
+                .when(on, |x| x.bg(rgb(palette().raised)))
+                .hover(|x| x.bg(rgb(palette().raised)))
+                .child(register(
+                    label,
+                    10.,
+                    if on {
+                        palette().gold
+                    } else {
+                        palette().platinum_dim
+                    },
+                ))
+        };
+        let n = self.narrow;
+        let equip_data = self.parts.iter().any(|p| p.equipped.is_some());
+        let mut flags = div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(18.))
-            .child(switch)
-            .child(chips)
+            .gap(px(6.))
+            .child(
+                toggle("f-mastered", "DOMINADO", n.mastered).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.narrow.mastered ^= true;
+                        v.refilter(cx)
+                    },
+                )),
+            )
+            .child(
+                toggle("f-tradeable", "COMERCIABLE", n.tradeable).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.narrow.tradeable ^= true;
+                        v.refilter(cx)
+                    },
+                )),
+            )
+            .when(equip_data, |row| {
+                row.child(
+                    toggle("f-unequipped", "SIN EQUIPAR", n.unequipped).on_click(cx.listener(
+                        |v, _, _, cx| {
+                            v.narrow.unequipped ^= true;
+                            v.refilter(cx)
+                        },
+                    )),
+                )
+            })
+            .child(
+                toggle("f-unranked", "SIN RANGO", n.unranked).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.narrow.unranked ^= true;
+                        v.refilter(cx)
+                    },
+                )),
+            )
+            .child(register("PRECIO MÍN.", 9., palette().platinum_deep).ml(px(10.)));
+        for step in crate::inventory::MIN_PRICE_STEPS {
+            let label = if step == 0 {
+                "CUALQUIERA".to_owned()
+            } else {
+                format!("{step}+ pl")
+            };
+            let id = SharedString::from(format!("f-min-{step}"));
+            let on = n.min_price == step;
+            flags = flags.child(
+                div()
+                    .id(id)
+                    .cursor_pointer()
+                    .px(px(9.))
+                    .py(px(6.))
+                    .border_1()
+                    .border_color(rgb(if on { palette().gold } else { palette().rule }))
+                    .when(on, |x| x.bg(rgb(palette().raised)))
+                    .hover(|x| x.bg(rgb(palette().raised)))
+                    .child(register(
+                        label,
+                        10.,
+                        if on {
+                            palette().gold
+                        } else {
+                            palette().platinum_dim
+                        },
+                    ))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.narrow.min_price = step;
+                        v.refilter(cx)
+                    })),
+            );
+        }
+        // Live prices for the rows on this page, through the inventory's own pass.
+        let ids = self.page_priceable();
+        let (progress, line) = self.inventory.read(cx).pricing_state();
+        let assay = match progress {
+            Some(at) => register(
+                format!("TASANDO {}/{}…", at.done, at.total),
+                10.,
+                palette().platinum_deep,
+            )
+            .into_any_element(),
+            None if ids.is_empty() => div().into_any_element(),
+            None => stamp("assay-page", format!("TASAR ESTOS {}", ids.len()))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    let ids = v.page_priceable();
+                    v.inventory
+                        .update(cx, |inventory, cx| inventory.price_ids(ids, cx))
+                }))
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(18.))
+                    .child(switch)
+                    .child(chips),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(flags)
+                    .child(div().flex_1())
+                    .when_some(line.map(str::to_owned), |row, line| {
+                        row.child(register(line, 9., palette().platinum_deep))
+                    })
+                    .child(assay),
+            )
+    }
+
+    fn refilter(&mut self, cx: &mut Context<Self>) {
+        self.page = 0;
+        self.selected = 0;
+        self.inspect(cx)
+    }
+
+    /// The inventory ids on the page shown that warframe.market can be asked about.
+    fn page_priceable(&self) -> Vec<String> {
+        self.visible()
+            .into_iter()
+            .skip(self.page * self.page_size)
+            .take(self.page_size)
+            .filter_map(|i| self.parts[i].priceable.clone())
+            .collect()
     }
 
     fn visible(&self) -> Vec<usize> {
@@ -1013,6 +1187,7 @@ impl Collection {
             .filter(|(_, p)| {
                 self.tab == Tab::Inventory
                     && self.view.keeps(p)
+                    && self.narrow.keeps(p)
                     && self.category.is_none_or(|c| p.category == c)
                     && p.name.to_lowercase().contains(&self.query)
             })
@@ -1148,8 +1323,8 @@ impl Collection {
     /// page when the size changes.
     fn fit_page(&mut self, viewport: Size<Pixels>) {
         let width = f32::from(viewport.width) - 64.;
-        // Masthead, search, sort line, pager, price line and the figures band.
-        let height = f32::from(viewport.height) - 470.;
+        // Masthead, figures band, the two filter rows, search, sort line, pager and price line.
+        let height = f32::from(viewport.height) - 560.;
         let fit = |space: f32, step: f32, low: usize, high: usize| {
             ((space / step).floor().max(0.) as usize).clamp(low, high)
         };
@@ -1252,6 +1427,7 @@ fn load(
                 mastered: false,
                 rank: None,
                 equipped: None,
+                priceable: None,
             }
         })
         .collect();
@@ -1913,7 +2089,11 @@ impl Collection {
     fn count(&self, view: View) -> usize {
         self.parts
             .iter()
-            .filter(|p| view.keeps(p) && self.category.is_none_or(|c| p.category == c))
+            .filter(|p| {
+                view.keeps(p)
+                    && self.narrow.keeps(p)
+                    && self.category.is_none_or(|c| p.category == c)
+            })
             .count()
     }
 
@@ -2191,16 +2371,25 @@ impl Collection {
                 // Component, sale advice and mastery each take 15 px, with two 2 px gaps.
                 // Keep the next row still when new advice arrives or the grid is sorted.
                 .child(marks.max_w_full().min_h(px(49.)))
+                // One line of figures: price, ducats when the item has any, and the count when it
+                // cannot be set by hand; the steppers take their own line only when they are shown.
                 .child(register(
-                    format!(
-                        "{} pl  ·  {} duc.",
-                        part.price.map_or("—".into(), |v| v.to_string()),
-                        part.ducats.map_or("—".into(), |v| v.to_string())
-                    ),
+                    [
+                        Some(format!(
+                            "{} pl",
+                            part.price.map_or("—".into(), |v| v.to_string())
+                        )),
+                        part.ducats.map(|v| format!("{v} duc.")),
+                        (!editable).then(|| format!("×{}", part.quantity)),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("  ·  "),
                     11.,
                     if selected { ink } else { secondary },
                 ))
-                .child(stepper);
+                .when(editable, |tile| tile.child(stepper));
         }
         item.gap(px(14.))
             .h(px(58.))
