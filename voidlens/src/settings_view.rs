@@ -3,10 +3,10 @@
 
 use crate::{
     backend::Shared,
+    desktop::*,
     ee_log,
     pages::{self, note, prose, section, setting, switch},
     settings::{MAX_PRICE_FLOOR, Settings},
-    theme::*,
     updater::{self, Phase, UpdateChanged, Updater},
 };
 use gpui::{prelude::*, *};

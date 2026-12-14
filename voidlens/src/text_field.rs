@@ -6,7 +6,7 @@
 //! window. The field consumes every key it receives, so typing in it never reaches the window's
 //! own shortcuts (the collection's type-to-filter).
 
-use crate::theme::*;
+use crate::desktop::*;
 use gpui::{prelude::*, *};
 
 /// The text and the caret, as a byte offset that always sits on a character boundary.

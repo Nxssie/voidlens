@@ -3,7 +3,7 @@
 //! manager's decorations are asked off; without a compositor GPUI falls back to them, and then
 //! this frame steps aside and only the content is drawn.
 
-use crate::theme::*;
+use crate::desktop::*;
 use gpui::{prelude::*, *};
 
 /// The band around the window that takes resize drags and holds the shadow.
@@ -171,8 +171,8 @@ impl Render for Frame {
                     .items_center()
                     .gap(px(10.))
                     .pl(px(16.))
-                    .child(div().size(px(6.)).bg(rgb(GOLD)))
-                    .child(register(self.title.to_uppercase(), 10., PLATINUM_DIM)),
+                    .child(orbit(23.))
+                    .child(title(self.title.to_uppercase(), 14.)),
             )
             .child(control(Control::Minimize, zoomed, top_right))
             .child(control(Control::Zoom, zoomed, top_right))

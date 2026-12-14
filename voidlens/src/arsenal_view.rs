@@ -6,10 +6,10 @@
 use crate::{
     backend::Shared,
     collection::prose,
+    desktop::*,
     loadouts::Preset,
     mission::{self, Reason, Scope},
     nodes::Faction,
-    theme::*,
 };
 use gpui::{prelude::*, *};
 use std::path::PathBuf;

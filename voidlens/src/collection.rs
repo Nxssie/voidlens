@@ -3,6 +3,7 @@ use crate::{
     arsenal_view::ArsenalView,
     backend::{self, Shared, SyncOutcome},
     chart,
+    desktop::{self as theme, *},
     diagnostics_view::{DiagnosticsView, Signals},
     hint_window::{self, HintSlip},
     inventory_view::{InventoryView, OpenAccess},
@@ -15,9 +16,7 @@ use crate::{
     reward_set,
     settings::{ALWAYS_OFF, Access},
     settings_view::{SettingsEvent, SettingsView},
-    store,
-    theme::{self, *},
-    thumbs, updater,
+    store, thumbs, updater,
     watcher::{self, Message},
 };
 use gpui::{prelude::*, *};
@@ -34,6 +33,39 @@ use std::{
 use warframe_acquisition::{PriceHistoryHttp, RequestPacer, SellAdvice, SellVerdict, advise};
 use warframe_domain::MasteryMark;
 const PAGE: usize = 8;
+
+fn navigation_tab(id: &'static str, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .cursor_pointer()
+        .px(px(7.))
+        .py(px(12.))
+        .border_b_1()
+        .border_color(rgb(if active { GOLD } else { TOUCHSTONE }))
+        .hover(|t| t.bg(rgb(PLATE)))
+        .when(active, |tab| {
+            tab.bg(linear_gradient(
+                180.,
+                linear_color_stop(rgba(0xe4c78c00), 0.),
+                linear_color_stop(rgba(0xe4c78c14), 1.),
+            ))
+            .child(
+                register("◆", 10., GOLD)
+                    .absolute()
+                    .bottom(px(-6.))
+                    .left(relative(0.46)),
+            )
+        })
+}
+
+// Missing quotes belong at the end in both directions.
+fn sort_key(value: Option<u32>, descending: bool) -> (bool, Option<u32>) {
+    (
+        value.is_none(),
+        value.map(|n| if descending { u32::MAX - n } else { n }),
+    )
+}
 
 #[derive(Debug)]
 struct Part {
@@ -56,7 +88,7 @@ impl Part {
         match self.advice.as_ref().map(|a| a.verdict) {
             Some(SellVerdict::SellNow) => Some(("VENDER", TOUCHSTONE, GOLD)),
             Some(SellVerdict::Hold) => Some(("ESPERAR", TOUCHSTONE, PLATINUM)),
-            Some(SellVerdict::Neutral) => Some(("NORMAL", PLATINUM_DIM, RAISED)),
+            Some(SellVerdict::Neutral) => None,
             None if self.loading => Some(("TASANDO…", PLATINUM_DEEP, PLATE)),
             None => None,
         }
@@ -67,6 +99,12 @@ enum Update {
     History(String, Option<bool>, Result<Option<SellAdvice>, String>),
     PriceError(String),
     Error(String),
+}
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Column {
+    Price,
+    Ducats,
+    Quantity,
 }
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
@@ -91,6 +129,7 @@ pub struct Collection {
     page: usize,
     selected: usize,
     tab: Tab,
+    sort: (Column, bool),
     focus: FocusHandle,
     query: String,
     prices: String,
@@ -320,6 +359,7 @@ impl Collection {
             page: 0,
             selected: 0,
             tab: Tab::Spare,
+            sort: (Column::Price, true),
             focus: cx.focus_handle(),
             query: String::new(),
             prices: String::new(),
@@ -831,7 +871,8 @@ impl Collection {
         cx.notify()
     }
     fn visible(&self) -> Vec<usize> {
-        self.parts
+        let mut rows: Vec<_> = self
+            .parts
             .iter()
             .enumerate()
             .filter(|(_, p)| {
@@ -843,7 +884,60 @@ impl Collection {
                 }) && p.name.to_lowercase().contains(&self.query)
             })
             .map(|(i, _)| i)
-            .collect()
+            .collect();
+        let (column, descending) = self.sort;
+        if (column, descending) != (Column::Price, true) {
+            rows.sort_by_key(|&i| {
+                let p = &self.parts[i];
+                let value = match column {
+                    Column::Price => p.price,
+                    Column::Ducats => p.ducats,
+                    Column::Quantity => Some(p.quantity),
+                };
+                sort_key(value, descending)
+            });
+        }
+        rows
+    }
+
+    fn columns(&self, cx: &mut Context<Self>) -> Div {
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .px(px(10.))
+            .h(px(30.))
+            .child(register("Pieza", 12., PLATINUM_DIM).flex_1().pl(px(66.)));
+        for (column, label, width) in [
+            (Column::Price, "Platino", 78.),
+            (Column::Ducats, "Ducados", 62.),
+            (Column::Quantity, "Cantidad", 76.),
+        ] {
+            let arrow = match self.sort {
+                (c, true) if c == column => " ↓",
+                (c, false) if c == column => " ↑",
+                _ => "",
+            };
+            row = row.child(
+                register(
+                    format!("{label}{arrow}"),
+                    11.,
+                    if arrow.is_empty() { PLATINUM_DIM } else { GOLD },
+                )
+                .id(label)
+                .w(px(width))
+                .text_right()
+                .cursor_pointer()
+                .hover(|x| x.text_color(rgb(GOLD)))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.sort = (column, v.sort.0 != column || !v.sort.1);
+                    v.page = 0;
+                    v.selected = 0;
+                    v.inspect(cx);
+                })),
+            );
+        }
+        row
     }
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
@@ -925,6 +1019,7 @@ impl Collection {
             .iter()
             .position(|&i| i == index)
             .unwrap_or(self.page * PAGE);
+        self.page = self.selected / PAGE;
         self.inspect(cx)
     }
 }
@@ -1219,13 +1314,13 @@ impl Collection {
     fn office(&self, cx: &mut Context<Self>) -> Div {
         let (state_color, state) = self.assay_state();
         let tabs = [
-            ("spare", "DUPLICADOS", Tab::Spare),
-            ("owned", "COLECCIÓN", Tab::Owned),
-            ("catalog", "CATÁLOGO", Tab::Catalog),
-            ("inventory", "INVENTARIO", Tab::Inventory),
-            ("market", "MERCADO", Tab::Market),
-            ("arsenal", "ARSENAL", Tab::Arsenal),
-            ("relics", "RELIQUIAS", Tab::Relics),
+            ("spare", "Duplicados", Tab::Spare),
+            ("owned", "Colección", Tab::Owned),
+            ("catalog", "Catálogo", Tab::Catalog),
+            ("inventory", "Inventario", Tab::Inventory),
+            ("market", "Mercado", Tab::Market),
+            ("arsenal", "Arsenal", Tab::Arsenal),
+            ("relics", "Reliquias", Tab::Relics),
         ]
         .map(|(id, label, tab)| {
             let active = self.screen.is_none() && self.tab == tab;
@@ -1236,22 +1331,15 @@ impl Collection {
                 Tab::Relics => self.relics.read(cx).count(),
                 tab => self.count(tab),
             };
-            div()
-                .id(id)
-                .relative()
-                .cursor_pointer()
-                .px(px(18.))
-                .pt(px(11.))
-                .pb(px(17.))
-                .when(active, |tab| tab.child(cartouche(rgb(RAISED))))
+            navigation_tab(id, active)
                 .child(
                     div()
                         .flex()
                         .gap(px(8.))
                         .child(register(
                             label,
-                            9.,
-                            if active { PLATINUM } else { PLATINUM_DEEP },
+                            13.,
+                            if active { GOLD } else { PLATINUM_DIM },
                         ))
                         .child(register(
                             count.to_string(),
@@ -1304,16 +1392,10 @@ impl Collection {
                     .child(
                         div()
                             .flex()
-                            .items_end()
-                            .gap(px(12.))
-                            .child(mark("VOID LENS", 20., PLATINUM))
-                            .child(register("REGISTRO LOCAL DE TASACIÓN", 9., PLATINUM_DEEP)),
-                    )
-                    .child(
-                        div()
-                            .flex()
                             .items_center()
-                            .gap(px(14.))
+                            .gap(px(12.))
+                            .flex_1()
+                            .justify_between()
                             .min_w_0()
                             .child(
                                 div()
@@ -1407,10 +1489,9 @@ impl Collection {
             .child(
                 div()
                     .flex()
-                    .px(px(32.))
-                    .gap(px(4.))
+                    .px(px(16.))
+                    .justify_between()
                     .children(tabs)
-                    .child(div().flex_1())
                     .children(self.support_tabs(cx)),
             )
     }
@@ -1420,20 +1501,13 @@ impl Collection {
     fn support_tabs(&self, cx: &mut Context<Self>) -> [Stateful<Div>; 3] {
         let update = self.updater.read(cx).pending().is_some();
         [
-            ("diagnostics", "DIAGNÓSTICO", Screen::Diagnostics),
-            ("settings", "AJUSTES", Screen::Settings),
-            ("about", "ACERCA DE", Screen::About),
+            ("diagnostics", "Diagnóstico", Screen::Diagnostics),
+            ("settings", "Ajustes", Screen::Settings),
+            ("about", "Acerca de", Screen::About),
         ]
         .map(|(id, label, screen)| {
             let active = self.screen == Some(screen);
-            div()
-                .id(id)
-                .relative()
-                .cursor_pointer()
-                .px(px(18.))
-                .pt(px(11.))
-                .pb(px(17.))
-                .when(active, |tab| tab.child(cartouche(rgb(RAISED))))
+            navigation_tab(id, active)
                 .child(
                     div()
                         .flex()
@@ -1441,8 +1515,8 @@ impl Collection {
                         .gap(px(7.))
                         .child(register(
                             label,
-                            9.,
-                            if active { PLATINUM } else { PLATINUM_DEEP },
+                            13.,
+                            if active { GOLD } else { PLATINUM_DIM },
                         ))
                         .when(update && screen == Screen::Settings, |tab| {
                             tab.child(div().size(px(6.)).bg(rgb(GOLD)))
@@ -1712,11 +1786,18 @@ impl Collection {
                 .into_any_element(),
             None => theme::glyph(reward_set::glyph_for(&part.name), 28., 0.35),
         };
-        let mut marks = div().flex().items_center().gap(px(4.)).child(if held {
-            hallmark(format!("TIENES ×{}", part.quantity), PLATINUM, rgb(RAISED))
-        } else {
-            hallmark("NO LA TIENES", PLATINUM_DEEP, rgb(PLATE))
-        });
+        let (subject, component) = part.name.split_once(" Prime ").map_or_else(
+            || (part.name.clone(), None),
+            |(base, component)| (format!("{base} Prime"), Some(component.to_owned())),
+        );
+        let mut marks = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .overflow_hidden()
+            .when_some(component, |row, text| {
+                row.child(register(text, 12., PLATINUM_DIM))
+            });
         if part.spare() > 0
             && let Some((label, ink, ground)) = part.verdict()
         {
@@ -1733,12 +1814,12 @@ impl Collection {
             };
             marks = marks.child(hallmark(word, ink, ground));
         }
-        let category = if part.name.ends_with(" Blueprint") {
-            "PLANO PRIME"
-        } else {
-            "PIEZA PRIME"
-        };
-        let mut stepper = div().flex().items_center().flex_none();
+        let mut stepper = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .w(px(76.))
+            .justify_end();
         for inc in [false, true] {
             if inc {
                 stepper = stepper.child(
@@ -1768,13 +1849,19 @@ impl Collection {
             .flex()
             .items_center()
             .gap(px(14.))
-            .h(px(66.))
+            .h(px(58.))
             .px(px(10.))
-            .bg(rgb(if selected { RAISED } else { TOUCHSTONE }))
             .border_l_2()
-            .border_color(rgb(if selected { PLATINUM } else { TOUCHSTONE }))
+            .border_color(rgb(if selected { GOLD } else { TOUCHSTONE }))
             .cursor_pointer()
-            .hover(|x| x.bg(rgb(PLATE)))
+            .when(selected, |x| {
+                x.bg(linear_gradient(
+                    90.,
+                    linear_color_stop(rgba(0xe4c78c30), 0.),
+                    linear_color_stop(rgba(0xe4c78c05), 1.),
+                ))
+            })
+            .when(!selected, |x| x.hover(|x| x.bg(rgb(PLATE))))
             .on_click(cx.listener(move |v, _, _, cx| {
                 v.selected = pos;
                 v.inspect(cx)
@@ -1786,9 +1873,6 @@ impl Collection {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(rgb(WELL))
-                    .border_1()
-                    .border_color(rgb(RULE))
                     .child(well),
             )
             .child(
@@ -1798,12 +1882,17 @@ impl Collection {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .child(register(category, 8., PLATINUM_DEEP))
                     .child(
                         mark(
-                            part.name.to_uppercase(),
-                            14.,
-                            if held { PLATINUM } else { PLATINUM_DIM },
+                            subject,
+                            15.,
+                            if selected {
+                                GOLD
+                            } else if held {
+                                PLATINUM
+                            } else {
+                                PLATINUM_DIM
+                            },
                         )
                         .truncate(),
                     )
@@ -1868,21 +1957,6 @@ impl Render for Collection {
             .collect::<Vec<_>>();
         self.request_thumbs(&shown);
 
-        let (title, aside) = match self.tab {
-            Tab::Spare => (
-                "DUPLICADOS",
-                "Las copias que te sobran de cada pieza Prime. Se reserva una de cada; el resto se tasa en platino y ducados.",
-            ),
-            Tab::Owned => (
-                "TU COLECCIÓN",
-                "Piezas Prime registradas en esta máquina. Solo lectura del juego, guardado en local.",
-            ),
-            Tab::Catalog | Tab::Inventory | Tab::Market | Tab::Arsenal | Tab::Relics => (
-                "CATÁLOGO PRIME",
-                "Todas las piezas con precio en el resumen del mercado. Usa + para añadir copias aunque empieces sin inventario.",
-            ),
-        };
-
         let search = div()
             .id("filter")
             .flex_1()
@@ -1892,13 +1966,12 @@ impl Render for Collection {
             .items_center()
             .gap(px(10.))
             .px(px(14.))
-            .bg(rgb(WELL))
-            .border_1()
+            .border_b_1()
             .border_color(rgb(RULE_CONTROL))
             .cursor_pointer()
             .child(magnifier())
             .child(if self.query.is_empty() {
-                register("ESCRIBE PARA FILTRAR POR NOMBRE…", 9., PLATINUM_DEEP)
+                register("Buscar pieza o conjunto", 14., PLATINUM_DIM)
             } else {
                 div()
                     .flex()
@@ -1937,7 +2010,13 @@ impl Render for Collection {
                 PLATINUM_DEEP,
             ));
 
-        let mut list = div().flex_1().min_w_0().flex().flex_col();
+        let mut list = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(search)
+            .child(self.columns(cx));
         if count == 0 {
             list = list.child(div().py(px(28.)).px(px(4.)).child(prose(
                 if !self.query.is_empty() {
@@ -1949,9 +2028,13 @@ impl Render for Collection {
                 },
             )));
         } else {
-            let mut rows = div().flex().flex_col().gap(px(1.)).p(px(1.)).bg(rgb(RULE));
+            let mut rows = div().flex().flex_col();
             for (offset, &index) in shown.iter().enumerate() {
-                rows = rows.child(self.entry(index, self.page * PAGE + offset, cx));
+                rows = rows.child(div().border_b_1().border_color(rgb(RULE)).child(self.entry(
+                    index,
+                    self.page * PAGE + offset,
+                    cx,
+                )));
             }
             list = list.child(rows);
         }
@@ -1985,7 +2068,12 @@ impl Render for Collection {
         let detail = if let Some(&i) = visible.get(self.selected) {
             let p = &self.parts[i];
             chart::detail(
-                &p.name,
+                chart::Portrait {
+                    name: &p.name,
+                    image: self.thumbs.get(&p.name).cloned(),
+                    ducats: p.ducats,
+                    quantity: p.quantity,
+                },
                 p.price,
                 p.advice.as_ref(),
                 p.loading,
@@ -2017,7 +2105,7 @@ impl Render for Collection {
             .relative()
             .bg(rgb(TOUCHSTONE))
             .text_color(rgb(PLATINUM))
-            .child(guilloche())
+            .font_family(MARK)
             .child(
                 div()
                     .id("sheet")
@@ -2071,9 +2159,9 @@ impl Render for Collection {
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(18.))
-                                .px(px(32.))
-                                .pt(px(22.))
+                                .gap(px(14.))
+                                .px(px(24.))
+                                .pt(px(14.))
                                 .pb(px(32.))
                                 // After `flex`, which would otherwise show it again.
                                 .when(
@@ -2086,29 +2174,13 @@ impl Render for Collection {
                                 .child(
                                     div()
                                         .flex()
-                                        .items_end()
-                                        .justify_between()
-                                        .gap(px(32.))
-                                        .child(mark(title, 44., PLATINUM))
-                                        .child(div().max_w(px(330.)).child(prose(aside))),
-                                )
-                                .child(self.band())
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(12.))
-                                        .child(search)
-                                        .child(register_line),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
                                         .items_start()
                                         .gap(px(24.))
                                         .child(list)
                                         .child(detail),
-                                ),
+                                )
+                                .child(register_line)
+                                .child(self.band()),
                         )
                     })
                     .when_some(support, |sheet, page| {
@@ -2124,6 +2196,15 @@ impl Render for Collection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn missing_prices_stay_last_in_both_directions() {
+        let mut values = [None, Some(12), Some(0), Some(u32::MAX)];
+        values.sort_by_key(|&v| sort_key(v, true));
+        assert_eq!(values, [Some(u32::MAX), Some(12), Some(0), None]);
+        values.sort_by_key(|&v| sort_key(v, false));
+        assert_eq!(values, [Some(0), Some(12), Some(u32::MAX), None]);
+    }
 
     #[::core::prelude::v1::test]
     fn band_figures_read_in_spanish() {

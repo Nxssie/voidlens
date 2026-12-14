@@ -6,8 +6,8 @@ use crate::{
     backend::Shared,
     catalog,
     collection::{prose, thousands},
+    desktop::*,
     relic_plan::{self, Era, Market, PlanRow, PlanSort, Rarity, Table},
-    theme::*,
 };
 use gpui::{prelude::*, *};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};

@@ -1,30 +1,37 @@
 //! Panel lateral de detalle: precio, gráfica de 90 días y recomendación de venta.
 //!
-//! `detail` compone un panel de 324 × 480 px. La gráfica se pinta con `gpui::canvas` y
+//! `detail` compone un panel de 324 px de ancho. La gráfica se pinta con `gpui::canvas` y
 //! `PathBuilder`; la geometría vive en funciones puras para poder probarla sin abrir ventana.
 
-use crate::theme::{self, REGISTER};
+use crate::desktop::{self as theme, REGISTER};
 use gpui::{
     Bounds, Div, FontWeight, ParentElement, PathBuilder, Pixels, Point, Styled, StyledImage,
-    Window, canvas, div, point, px, relative, rgb, rgba,
+    Window, canvas, div, point, prelude::*, px, relative, rgb, rgba,
 };
 use warframe_acquisition::{SellAdvice, SellReason, SellVerdict};
 
 const PANEL_WIDTH: f32 = 324.;
 const PANEL_HEIGHT: f32 = 480.;
-const CHART_HEIGHT: f32 = 124.;
+const CHART_HEIGHT: f32 = 92.;
 
 // The assay register's metals: platinum carries prices, gold the target and the vault.
-const PANEL_BG: u32 = theme::TOUCHSTONE;
-const AQUA: u32 = theme::PLATINUM;
+
+const AQUA: u32 = 0xbfe2e5;
 const GOLD: u32 = theme::GOLD;
 const TEXT: u32 = theme::PLATINUM;
 const SUBTEXT: u32 = theme::PLATINUM_DIM;
 const MUTED: u32 = theme::PLATINUM_DEEP;
 
+pub struct Portrait<'a> {
+    pub name: &'a str,
+    pub image: Option<std::sync::Arc<gpui::Image>>,
+    pub quantity: u32,
+    pub ducats: Option<u32>,
+}
+
 /// Panel de detalle de una pieza. `price` manda sobre `advice.current` cuando existe.
 pub fn detail(
-    name: &str,
+    portrait: Portrait<'_>,
     price: Option<u32>,
     advice: Option<&SellAdvice>,
     loading: bool,
@@ -49,18 +56,54 @@ pub fn detail(
         .min_h(px(PANEL_HEIGHT))
         .p(px(18.))
         .gap(px(10.))
-        .bg(rgb(PANEL_BG))
-        .border_1()
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(rgb(theme::RAISED), 0.),
+            gpui::linear_color_stop(rgb(theme::WELL), 1.),
+        ))
+        .flex_none()
+        .border_l_1()
         .border_color(rgb(theme::RULE))
         .text_color(rgb(TEXT))
-        .child(header(name, vaulted))
-        .child(price_block(price, advice, loading))
+        .child(header(&portrait, vaulted))
+        .child(
+            div()
+                .flex()
+                .justify_around()
+                .items_center()
+                .py(px(9.))
+                .border_y_1()
+                .border_color(rgb(theme::RULE_CONTROL))
+                .child(price_block(price, advice, loading))
+                .when_some(portrait.ducats, |row, d| {
+                    row.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(2.))
+                            .child(theme::register("Ducados por pieza", 11., SUBTEXT))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(theme::mark(d.to_string(), 24., GOLD))
+                                    .child(
+                                        gpui::img(theme::DUCAT_MARK.clone())
+                                            .size(px(21.))
+                                            .object_fit(gpui::ObjectFit::Contain),
+                                    ),
+                            ),
+                    )
+                }),
+        )
         .child(chart)
         .child(recommendation(advice, loading, failed).flex_grow())
         .child(footer(vaulted, loading))
 }
 
-fn header(name: &str, vaulted: Option<bool>) -> Div {
+fn header(portrait: &Portrait, vaulted: Option<bool>) -> Div {
     let (label, color) = vault_badge(vaulted);
     div()
         .flex()
@@ -74,9 +117,9 @@ fn header(name: &str, vaulted: Option<bool>) -> Div {
                 .child(
                     div()
                         .font_family(REGISTER)
-                        .text_size(px(9.))
+                        .text_size(px(11.))
                         .text_color(rgb(GOLD))
-                        .child("MERCADO"),
+                        .child(format!("En tu colección  × {}", portrait.quantity)),
                 )
                 .child(
                     div()
@@ -87,32 +130,49 @@ fn header(name: &str, vaulted: Option<bool>) -> Div {
                         .child(
                             div()
                                 .font_family(REGISTER)
-                                .text_size(px(9.))
+                                .text_size(px(11.))
                                 .text_color(rgb(color))
                                 .child(label),
                         ),
                 ),
         )
-        .child(theme::mark(name.to_uppercase(), 18., TEXT).truncate())
+        .child(
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(150.))
+                .child(div().absolute().opacity(0.39).child(theme::orbit(148.)))
+                .child(match &portrait.image {
+                    Some(art) => gpui::img(art.clone())
+                        .size(px(122.))
+                        .object_fit(gpui::ObjectFit::Contain)
+                        .into_any_element(),
+                    None => theme::glyph(crate::reward_set::glyph_for(portrait.name), 78., 0.85),
+                }),
+        )
+        .child(theme::title(portrait.name.to_string(), 20.).text_center())
 }
 
 fn price_block(price: Option<u32>, advice: Option<&SellAdvice>, loading: bool) -> Div {
     let (value, label, color) = match price {
-        Some(price) => (price.to_string(), "PRECIO DE REFERENCIA", AQUA),
-        None if loading => ("—".to_owned(), "CARGANDO PRECIO", MUTED),
+        Some(price) => (price.to_string(), "Precio de referencia", AQUA),
+        None if loading => ("—".to_owned(), "Cargando precio", MUTED),
         None => match advice {
-            Some(advice) => (advice.current.to_string(), "ÚLTIMO CIERRE", AQUA),
-            None => ("—".to_owned(), "PRECIO DE REFERENCIA", MUTED),
+            Some(advice) => (advice.current.to_string(), "Último cierre", AQUA),
+            None => ("—".to_owned(), "Precio de referencia", MUTED),
         },
     };
     div()
         .flex()
         .flex_col()
+        .items_center()
         .gap(px(2.))
         .child(
             div()
                 .font_family(REGISTER)
-                .text_size(px(9.))
+                .text_size(px(11.))
                 .text_color(rgb(MUTED))
                 .child(label),
         )
@@ -121,7 +181,7 @@ fn price_block(price: Option<u32>, advice: Option<&SellAdvice>, loading: bool) -
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(theme::mark(value, 34., color))
+                .child(theme::mark(value, 24., color))
                 .child(
                     gpui::img(theme::PLATINUM_MARK.clone())
                         .flex_none()
@@ -192,7 +252,7 @@ fn placeholder_chart(loading: bool, failed: bool) -> Div {
                 .child(
                     div()
                         .font_family(REGISTER)
-                        .text_size(px(9.))
+                        .text_size(px(11.))
                         .text_color(rgb(MUTED))
                         .child(title),
                 ),
@@ -205,14 +265,14 @@ fn placeholder_chart(loading: bool, failed: bool) -> Div {
                 .child(
                     div()
                         .font_family(REGISTER)
-                        .text_size(px(9.))
+                        .text_size(px(11.))
                         .text_color(rgb(MUTED))
                         .child(detail),
                 )
                 .child(
                     div()
                         .font_family(REGISTER)
-                        .text_size(px(9.))
+                        .text_size(px(11.))
                         .text_color(rgb(MUTED))
                         .child("90 días"),
                 ),
@@ -227,7 +287,7 @@ fn chart_header(days: usize, extremes: Option<(u32, u32)>) -> Div {
         .child(
             div()
                 .font_family(REGISTER)
-                .text_size(px(9.))
+                .text_size(px(11.))
                 .text_color(rgb(MUTED))
                 .child(if extremes.is_some() {
                     format!("{days} DÍAS CON VENTAS")
@@ -238,7 +298,7 @@ fn chart_header(days: usize, extremes: Option<(u32, u32)>) -> Div {
         .child(
             div()
                 .font_family(REGISTER)
-                .text_size(px(9.))
+                .text_size(px(11.))
                 .text_color(rgb(MUTED))
                 .child(extremes.map_or_else(String::new, |(min, max)| format!("{min}–{max} pl"))),
         )
@@ -256,21 +316,21 @@ fn chart_legend(min: u32, max: u32, reference: Option<u32>) -> Div {
         .child(
             div()
                 .font_family(REGISTER)
-                .text_size(px(9.))
+                .text_size(px(11.))
                 .text_color(rgb(MUTED))
                 .child(format!("mín {min} pl")),
         )
         .child(
             div()
                 .font_family(REGISTER)
-                .text_size(px(9.))
+                .text_size(px(11.))
                 .text_color(rgb(GOLD))
                 .child(reference),
         )
         .child(
             div()
                 .font_family(REGISTER)
-                .text_size(px(9.))
+                .text_size(px(11.))
                 .text_color(rgb(MUTED))
                 .child(format!("máx {max} pl")),
         )
@@ -318,7 +378,7 @@ fn recommendation(advice: Option<&SellAdvice>, loading: bool, failed: bool) -> D
                 .child(
                     div()
                         .font_family(REGISTER)
-                        .text_size(px(9.))
+                        .text_size(px(11.))
                         .text_color(rgb(MUTED))
                         .child(advice.map(trend_text).unwrap_or_default()),
                 ),
@@ -360,7 +420,7 @@ fn stat(label: &str, value: String, color: u32) -> Div {
         .child(
             div()
                 .font_family(REGISTER)
-                .text_size(px(9.))
+                .text_size(px(11.))
                 .text_color(rgb(MUTED))
                 .child(label.to_owned()),
         )
@@ -396,7 +456,7 @@ fn footer(vaulted: Option<bool>, loading: bool) -> Div {
                 .child(
                     div()
                         .font_family(REGISTER)
-                        .text_size(px(9.))
+                        .text_size(px(11.))
                         .text_color(rgb(color))
                         .child(label),
                 ),
@@ -404,7 +464,7 @@ fn footer(vaulted: Option<bool>, loading: bool) -> Div {
         .child(
             div()
                 .font_family(REGISTER)
-                .text_size(px(9.))
+                .text_size(px(11.))
                 .text_color(rgb(MUTED))
                 .child("warframe.market"),
         )
@@ -580,7 +640,7 @@ fn paint_chart(
         area.close();
         area.translate(bounds.origin);
         if let Ok(path) = area.build() {
-            window.paint_path(path, rgba(0xe8ebef1a));
+            window.paint_path(path, rgba(0xe4c78c0d));
         }
 
         let mut line = PathBuilder::stroke(px(1.5));
@@ -590,14 +650,14 @@ fn paint_chart(
         }
         line.translate(bounds.origin);
         if let Ok(path) = line.build() {
-            window.paint_path(path, rgb(AQUA));
+            window.paint_path(path, rgb(GOLD));
         }
 
         let mut dot = PathBuilder::fill();
         dot.add_polygon(&circle(last.0, last.1, 2.5), true);
         dot.translate(bounds.origin);
         if let Ok(path) = dot.build() {
-            window.paint_path(path, rgb(AQUA));
+            window.paint_path(path, rgb(GOLD));
         }
     }
 
@@ -608,7 +668,7 @@ fn paint_chart(
         line.line_to(point(px(width - 1.0), px(y)));
         line.translate(bounds.origin);
         if let Ok(path) = line.build() {
-            window.paint_path(path, rgba(0xd8b04acc));
+            window.paint_path(path, rgba(0x9bd6d699));
         }
     }
 }

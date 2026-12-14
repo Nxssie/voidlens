@@ -1,9 +1,4 @@
-//! TennoScope's "assay register" design, shared by the collection window and the reward overlay.
-//!
-//! The vocabulary is the Tauri app's (`app/src/index.css`, `app/src/App.css`): a basalt touchstone
-//! ground under engraved hairlines, two metals for the two currencies, condensed caps for marks and
-//! tracked monospace for every label, house-shaped hallmark cartouches, radius 0, no glow.
-
+//! High-contrast overlay styling and shared artwork.
 use crate::reward_set::Glyph;
 use gpui::{prelude::*, *};
 use std::sync::{Arc, LazyLock};
@@ -11,7 +6,6 @@ use std::sync::{Arc, LazyLock};
 pub const TOUCHSTONE: u32 = 0x0b0c0e;
 pub const PLATE: u32 = 0x131417;
 pub const RAISED: u32 = 0x1a1c20;
-pub const WELL: u32 = 0x0e0f12;
 pub const RULE: u32 = 0x2a2d33;
 pub const RULE_CONTROL: u32 = 0x6b7079;
 pub const PLATINUM: u32 = 0xe8ebef;
@@ -105,33 +99,6 @@ pub fn hallmark(text: impl Into<SharedString>, color: u32, ground: impl Into<Hsl
         .child(register(text, 8., color))
 }
 
-/// A refresh stamp: an outlined control with a struck lip, mono caps. It inverts onto platinum
-/// under the pointer, as `.stamp:hover` does.
-pub fn stamp(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .cursor_pointer()
-        .px(px(14.))
-        .py(px(9.))
-        .bg(rgb(RAISED))
-        .border_1()
-        .border_color(rgb(RULE_CONTROL))
-        .font_family(REGISTER)
-        .text_size(px(9.))
-        .line_height(px(12.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(PLATINUM))
-        .whitespace_nowrap()
-        .child(text.into())
-        .hover(|style| {
-            style
-                .bg(rgb(PLATINUM))
-                .border_color(rgb(PLATINUM))
-                .text_color(rgb(TOUCHSTONE))
-        })
-}
-
 /// The house-shaped platinum standard mark, drawn behind its content: a rectangle whose lower
 /// third closes to a point, `polygon(0 0, 100% 0, 100% 68%, 50% 100%, 0 68%)`.
 pub fn cartouche(fill: impl Into<Hsla>) -> impl IntoElement {
@@ -163,46 +130,7 @@ pub fn cartouche(fill: impl Into<Hsla>) -> impl IntoElement {
     .size_full()
 }
 
-/// Guilloché: interfering curves, the engine-turned ground of a security print, kept at 5%.
-pub fn guilloche() -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        |bounds, _, window, _| {
-            const TILE: f32 = 240.;
-            let color = Hsla::from(rgb(PLATINUM)).opacity(0.05);
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            let mut tile_y = 0.;
-            while tile_y < height {
-                let mut tile_x = 0.;
-                while tile_x < width {
-                    let (cx, cy) = (tile_x + 120., tile_y + 120.);
-                    let mut path = PathBuilder::stroke(px(0.6));
-                    for radius in [104., 86., 68., 50.] {
-                        ellipse(&mut path, cx, cy, radius, radius, 0.);
-                    }
-                    ellipse(&mut path, cx, cy, 104., 40., 0.);
-                    ellipse(&mut path, cx, cy, 40., 104., 0.);
-                    for degrees in [30., -30., 75.] {
-                        ellipse(&mut path, cx, cy, 96., 62., f32::to_radians(degrees));
-                    }
-                    path.translate(bounds.origin);
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, color);
-                    }
-                    tile_x += TILE;
-                }
-                tile_y += TILE;
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-}
-
-fn ellipse(path: &mut PathBuilder, cx: f32, cy: f32, rx: f32, ry: f32, rotation: f32) {
+pub(crate) fn ellipse(path: &mut PathBuilder, cx: f32, cy: f32, rx: f32, ry: f32, rotation: f32) {
     const STEPS: usize = 72;
     let (sin, cos) = rotation.sin_cos();
     for step in 0..=STEPS {

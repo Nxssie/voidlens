@@ -2,8 +2,8 @@
 //! vocabulary from `theme.rs`: a display mark over prose, gold section rules, struck state chips.
 
 use crate::{
+    desktop::{self as theme, *},
     report::State,
-    theme::{self, *},
 };
 use gpui::{prelude::*, *};
 

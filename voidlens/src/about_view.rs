@@ -1,8 +1,8 @@
 //! ACERCA DE: what Void Lens is, whose work it carries on, its licence, and what it is not.
 
 use crate::{
+    desktop::*,
     pages::{self, note, prose, section},
-    theme::*,
     updater,
 };
 use gpui::{prelude::*, *};

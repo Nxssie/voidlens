@@ -4,9 +4,9 @@
 use crate::{
     backend::{self, Shared},
     collection::{band_cell, dump_date, magnifier, prose, thousands},
+    desktop::*,
     inventory::{self, CATEGORIES, Filters, MIN_PRICE_STEPS, Ownership, PAGE, Sort},
     settings::Access,
-    theme::*,
     thumbs,
 };
 use app_core::{CollectionItemView, PricingProgress};

@@ -3,11 +3,11 @@
 
 use crate::{
     backend::{self, Shared},
+    desktop::*,
     ee_log,
     pages::{self, note, prose, section, state_chip},
     report::{self, Row, Stage, State},
     settings::Access,
-    theme::*,
 };
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, time::Duration};

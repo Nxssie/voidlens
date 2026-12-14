@@ -7,9 +7,9 @@
 
 use crate::{
     backend::Shared,
+    desktop::*,
     market::{self, HeldRow, Market, Snapshot},
     text_field::{FieldEvent, TextField},
-    theme::*,
 };
 use app_core::{LinkState, OrderStatus, ReconciledOrder};
 use gpui::{prelude::*, *};

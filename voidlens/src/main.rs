@@ -8,6 +8,7 @@ use gpui::{
     WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
 mod collection;
+mod desktop;
 mod diagnostics_view;
 mod ee_log;
 mod frame;
