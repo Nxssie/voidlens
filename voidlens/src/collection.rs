@@ -31,7 +31,7 @@ use std::{
     time::Duration,
 };
 use warframe_acquisition::{PriceHistoryHttp, RequestPacer, SellAdvice, SellVerdict, advise};
-use warframe_domain::MasteryMark;
+use warframe_domain::{Category, MasteryMark};
 /// Pieces per page before the first render measures the window.
 const PAGE: usize = 8;
 
@@ -83,10 +83,25 @@ struct Part {
     requested: bool,
     failed: bool,
     vaulted: Option<bool>,
+    category: Category,
+    /// A Prime part of the local collection, whose count can be set by hand. Everything else
+    /// comes from the last inventory read and only changes with the next one.
+    editable: bool,
+    mastered: bool,
+    rank: Option<String>,
+    equipped: Option<u32>,
 }
 impl Part {
+    /// Copies beyond the one kept. Resource stacks and relics are counted, not duplicated: a
+    /// stack of Endo has no copy to spare, and relics have their own tab.
     fn spare(&self) -> u32 {
+        if self.stacks() {
+            return 0;
+        }
         self.quantity.saturating_sub(1)
+    }
+    fn stacks(&self) -> bool {
+        matches!(self.category, Category::Resource | Category::Relic)
     }
     /// The verdict as a struck mark: label, ink and ground.
     fn verdict(&self) -> Option<(&'static str, u32, u32)> {
@@ -113,13 +128,34 @@ enum Column {
 }
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
-    Spare,
-    Owned,
-    Catalog,
     Inventory,
     Market,
     Arsenal,
     Relics,
+}
+/// What the INVENTARIO tab lists: the old Duplicados, Colección and Catálogo tabs as one switch.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum View {
+    Spare,
+    Owned,
+    Missing,
+    All,
+}
+impl View {
+    const ALL: [(Self, &'static str); 4] = [
+        (Self::Spare, "DUPLICADOS"),
+        (Self::Owned, "TENGO"),
+        (Self::Missing, "ME FALTA"),
+        (Self::All, "TODO"),
+    ];
+    fn keeps(self, part: &Part) -> bool {
+        match self {
+            Self::Spare => part.spare() > 0,
+            Self::Owned => part.quantity > 0,
+            Self::Missing => part.quantity == 0,
+            Self::All => true,
+        }
+    }
 }
 /// The support pages that replace the register under the masthead.
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -137,6 +173,8 @@ pub struct Collection {
     grid_columns: usize,
     selected: usize,
     tab: Tab,
+    view: View,
+    category: Option<Category>,
     sort: (Column, bool),
     focus: FocusHandle,
     query: String,
@@ -312,6 +350,10 @@ impl Collection {
             cx.notify()
         })
         .detach();
+        // Whatever the inventory read holds beyond Prime parts joins the register.
+        cx.observe(&inventory, |v, _, cx| v.merge_inventory(cx))
+            .detach();
+        inventory.update(cx, |inventory, cx| inventory.refresh(cx));
         let database = dir.join("tennoscope.sqlite3");
         let market = cx.new(|cx| MarketView::new(backend.clone(), database, pacer.clone(), cx));
         cx.observe(&market, |_, _, cx| cx.notify()).detach();
@@ -339,7 +381,9 @@ impl Collection {
             page_size: PAGE,
             grid_columns: 4,
             selected: 0,
-            tab: Tab::Spare,
+            tab: Tab::Inventory,
+            view: View::Spare,
+            category: None,
             sort: (Column::Price, true),
             focus: cx.focus_handle(),
             query: String::new(),
@@ -396,13 +440,8 @@ impl Collection {
             return;
         };
         match page.as_str() {
-            "owned" => self.tab = Tab::Owned,
-            "catalog" => self.tab = Tab::Catalog,
-            "inventory" => {
-                self.tab = Tab::Inventory;
-                self.inventory
-                    .update(cx, |inventory, cx| inventory.refresh(cx));
-            }
+            "owned" => self.view = View::Owned,
+            "catalog" => self.view = View::All,
             "market" => {
                 self.tab = Tab::Market;
                 self.market.update(cx, |market, cx| market.shown(cx));
@@ -794,6 +833,7 @@ impl Collection {
                         Update::Rows(parts, date) => {
                             v.refreshing = false;
                             v.parts = parts;
+                            v.merge_inventory(cx);
                             v.refresh_marks();
                             v.prices = format!("PRECIOS DEL {}", dump_date(&date));
                             v.page = 0;
@@ -830,33 +870,165 @@ impl Collection {
         .detach();
         cx.notify()
     }
+    /// Join the inventory read to the register: every item that is not a Prime part, which the
+    /// local collection already counts. Advice already fetched for a row survives the rejoin.
+    fn merge_inventory(&mut self, cx: &mut Context<Self>) {
+        use crate::inventory::{Row, rank_label};
+        let mut kept: HashMap<(String, Option<String>), Part> = HashMap::new();
+        let mut parts = Vec::with_capacity(self.parts.len());
+        for part in std::mem::take(&mut self.parts) {
+            if part.editable {
+                parts.push(part);
+            } else {
+                kept.insert((part.name.clone(), part.rank.clone()), part);
+            }
+        }
+        for item in self.inventory.read(cx).items() {
+            if item.category() == Category::PrimePart {
+                continue;
+            }
+            let rank = rank_label(item);
+            let old = kept.remove(&(item.name().to_owned(), rank.clone()));
+            parts.push(Part {
+                name: item.name().to_owned(),
+                quantity: item.quantity(),
+                price: item.platinum(),
+                ducats: Row::ducats(item).filter(|d| *d > 0),
+                advice: old.as_ref().and_then(|o| o.advice.clone()),
+                loading: old.as_ref().is_some_and(|o| o.loading),
+                requested: old.as_ref().is_some_and(|o| o.requested),
+                failed: old.as_ref().is_some_and(|o| o.failed),
+                vaulted: old.as_ref().and_then(|o| o.vaulted),
+                category: item.category(),
+                editable: false,
+                mastered: item.mastered(),
+                rank,
+                equipped: Row::equipped(item),
+            });
+        }
+        self.parts = parts;
+        cx.notify();
+    }
+
+    /// The INVENTARIO switch and the category chips above the register.
+    fn filters(&self, cx: &mut Context<Self>) -> Div {
+        let mut switch = div()
+            .flex()
+            .border_1()
+            .border_color(rgb(palette().rule_control));
+        for (view, label) in View::ALL {
+            let on = self.view == view;
+            switch = switch.child(
+                div()
+                    .id(label)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(14.))
+                    .py(px(8.))
+                    .when(on, |x| x.bg(rgb(palette().gold)))
+                    .when(!on, |x| x.hover(|x| x.bg(rgb(palette().raised))))
+                    .child(register(
+                        label,
+                        10.,
+                        if on {
+                            palette().touchstone
+                        } else {
+                            palette().platinum
+                        },
+                    ))
+                    .child(register(
+                        thousands(self.count(view) as u64),
+                        8.,
+                        if on {
+                            palette().plate
+                        } else {
+                            palette().platinum_deep
+                        },
+                    ))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.view = view;
+                        v.page = 0;
+                        v.selected = 0;
+                        v.inspect(cx)
+                    })),
+            );
+        }
+        let present: HashSet<Category> = self.parts.iter().map(|p| p.category).collect();
+        let mut chips = div().flex().flex_wrap().items_center().gap(px(4.));
+        let all = std::iter::once((None, "TODAS")).chain(
+            crate::inventory::CATEGORIES
+                .iter()
+                .filter(|(c, _, _)| present.contains(c))
+                .map(|(c, _, label)| (Some(*c), *label)),
+        );
+        for (category, label) in all {
+            let on = self.category == category;
+            chips = chips.child(
+                div()
+                    .id(SharedString::from(format!("cat-{label}")))
+                    .cursor_pointer()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .border_1()
+                    .border_color(rgb(if on {
+                        palette().gold
+                    } else {
+                        palette().touchstone
+                    }))
+                    .when(!on, |x| x.border_color(gpui::transparent_black()))
+                    .hover(|x| x.bg(rgb(palette().raised)))
+                    .child(register(
+                        label,
+                        10.,
+                        if on {
+                            palette().gold
+                        } else {
+                            palette().platinum_dim
+                        },
+                    ))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.category = category;
+                        v.page = 0;
+                        v.selected = 0;
+                        v.inspect(cx)
+                    })),
+            );
+        }
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(18.))
+            .child(switch)
+            .child(chips)
+    }
+
     fn visible(&self) -> Vec<usize> {
         let mut rows: Vec<_> = self
             .parts
             .iter()
             .enumerate()
             .filter(|(_, p)| {
-                (match self.tab {
-                    Tab::Spare => p.spare() > 0,
-                    Tab::Owned => p.quantity > 0,
-                    Tab::Catalog => true,
-                    Tab::Inventory | Tab::Market | Tab::Arsenal | Tab::Relics => false,
-                }) && p.name.to_lowercase().contains(&self.query)
+                self.tab == Tab::Inventory
+                    && self.view.keeps(p)
+                    && self.category.is_none_or(|c| p.category == c)
+                    && p.name.to_lowercase().contains(&self.query)
             })
             .map(|(i, _)| i)
             .collect();
+        // The inventory's rows join after the collection's, so every order is applied here.
         let (column, descending) = self.sort;
-        if (column, descending) != (Column::Price, true) {
-            rows.sort_by_key(|&i| {
-                let p = &self.parts[i];
-                let value = match column {
-                    Column::Price => p.price,
-                    Column::Ducats => p.ducats,
-                    Column::Quantity => Some(p.quantity),
-                };
-                sort_key(value, descending)
-            });
-        }
+        rows.sort_by_key(|&i| {
+            let p = &self.parts[i];
+            let value = match column {
+                Column::Price => p.price,
+                Column::Ducats => p.ducats,
+                Column::Quantity => Some(p.quantity),
+            };
+            sort_key(value, descending)
+        });
         rows
     }
 
@@ -928,10 +1100,8 @@ impl Collection {
     }
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if matches!(
-            self.tab,
-            Tab::Inventory | Tab::Market | Tab::Arsenal | Tab::Relics
-        ) || key.modifiers.control
+        if self.tab != Tab::Inventory
+            || key.modifiers.control
             || key.modifiers.alt
             || key.modifiers.platform
         {
@@ -1077,6 +1247,11 @@ fn load(
                 requested: false,
                 failed: false,
                 vaulted: None,
+                category: Category::PrimePart,
+                editable: true,
+                mastered: false,
+                rank: None,
+                equipped: None,
             }
         })
         .collect();
@@ -1336,9 +1511,6 @@ impl Collection {
     fn office(&self, cx: &mut Context<Self>) -> Div {
         let (state_color, state) = self.assay_state();
         let tabs = [
-            ("spare", "Duplicados", Tab::Spare),
-            ("owned", "Colección", Tab::Owned),
-            ("catalog", "Catálogo", Tab::Catalog),
             ("inventory", "Inventario", Tab::Inventory),
             ("market", "Mercado", Tab::Market),
             ("arsenal", "Arsenal", Tab::Arsenal),
@@ -1347,11 +1519,10 @@ impl Collection {
         .map(|(id, label, tab)| {
             let active = self.screen.is_none() && self.tab == tab;
             let count = match tab {
-                Tab::Inventory => self.inventory.read(cx).total(),
+                Tab::Inventory => self.parts.iter().filter(|p| p.quantity > 0).count(),
                 Tab::Market => self.market.read(cx).badge(),
                 Tab::Arsenal => self.arsenal.read(cx).count(),
                 Tab::Relics => self.relics.read(cx).count(),
-                tab => self.count(tab),
             };
             navigation_tab(id, active)
                 .child(
@@ -1385,7 +1556,7 @@ impl Collection {
                     v.selected = 0;
                     match tab {
                         Tab::Inventory => {
-                            window.focus(&v.inventory.focus_handle(cx));
+                            window.focus(&v.focus);
                             v.inventory
                                 .update(cx, |inventory, cx| inventory.refresh(cx));
                         }
@@ -1738,15 +1909,11 @@ impl Collection {
             )
     }
 
-    fn count(&self, tab: Tab) -> usize {
+    /// Rows a view keeps under the current category, for the switch's counts.
+    fn count(&self, view: View) -> usize {
         self.parts
             .iter()
-            .filter(|p| match tab {
-                Tab::Spare => p.spare() > 0,
-                Tab::Owned => p.quantity > 0,
-                Tab::Catalog => true,
-                Tab::Inventory | Tab::Market | Tab::Arsenal | Tab::Relics => false,
-            })
+            .filter(|p| view.keeps(p) && self.category.is_none_or(|c| p.category == c))
             .count()
     }
 
@@ -1756,7 +1923,12 @@ impl Collection {
             (settings.floor(), settings.hide_ducats)
         };
         let owned = self.parts.iter().filter(|p| p.quantity > 0).count();
-        let copies: u64 = self.parts.iter().map(|p| u64::from(p.quantity)).sum();
+        let copies: u64 = self
+            .parts
+            .iter()
+            .filter(|p| !p.stacks())
+            .map(|p| u64::from(p.quantity))
+            .sum();
         let spare_parts = self.parts.iter().filter(|p| p.spare() > 0).count();
         let spare: u64 = self.parts.iter().map(|p| u64::from(p.spare())).sum();
         let worth: u64 = self
@@ -1789,8 +1961,11 @@ impl Collection {
                 thousands(owned as u64),
                 palette().platinum,
                 None,
-                "PIEZAS EN COLECCIÓN",
-                format!("{} copias en total", thousands(copies)),
+                "OBJETOS QUE TIENES",
+                format!(
+                    "{} copias sin contar recursos ni reliquias",
+                    thousands(copies)
+                ),
                 true,
             ))
             .child(band_cell(
@@ -1798,7 +1973,7 @@ impl Collection {
                 palette().platinum,
                 None,
                 "COPIAS DE SOBRA",
-                format!("{spare_parts} piezas con duplicados"),
+                format!("{spare_parts} objetos con duplicados"),
                 false,
             ))
             .child(band_cell(
@@ -1807,7 +1982,7 @@ impl Collection {
                 Some((PLATINUM_MARK.clone(), 23.)),
                 "VALOR DE LOS DUPLICADOS",
                 if under_floor > 0 {
-                    format!("Sin {under_floor} piezas bajo el suelo de {floor} pl")
+                    format!("Sin {under_floor} objetos bajo el suelo de {floor} pl")
                 } else if missing == 0 {
                     "A precio de referencia del mercado".to_owned()
                 } else {
@@ -1891,13 +2066,45 @@ impl Collection {
             };
             marks = marks.child(hallmark(word, ink, ground));
         }
+        if !part.editable {
+            if part.category != Category::PrimePart {
+                marks = marks.child(register(
+                    crate::inventory::category_name(part.category),
+                    9.,
+                    if tile && selected { ink } else { secondary },
+                ));
+            }
+            if part.mastered {
+                marks = marks.child(hallmark("DOMINADO", palette().gold, rgb(palette().raised)));
+            }
+            if let Some(rank) = &part.rank {
+                marks = marks.child(hallmark(
+                    rank.clone(),
+                    palette().platinum,
+                    rgb(palette().raised),
+                ));
+            }
+            if let Some(equipped) = part.equipped.filter(|e| *e > 0) {
+                marks = marks.child(hallmark(
+                    format!("EQUIPADO ×{equipped}"),
+                    palette().platinum,
+                    rgb(palette().raised),
+                ));
+            }
+        }
+        // A count set by hand is overwritten by the next read at Full access, so only the local
+        // collection below Full takes the steppers; everything else shows its count.
+        let editable = part.editable && self.access() != Some(Access::Full);
         let mut stepper = div()
             .flex()
             .items_center()
             .flex_none()
             .w(px(76.))
             .justify_end();
-        for inc in [false, true] {
+        if !editable {
+            stepper = stepper.child(mark(format!("×{}", part.quantity), 14., ink));
+        }
+        for inc in [false, true].into_iter().filter(|_| editable) {
             if inc {
                 stepper = stepper.child(
                     mark(part.quantity.to_string(), 14., ink)
@@ -2162,7 +2369,7 @@ impl Render for Collection {
                 } else if self.parts.is_empty() {
                     "Importa una colección o añade piezas con voidlens --set."
                 } else {
-                    "Sin piezas en esta vista. Abre Catálogo y usa + para añadir copias."
+                    "Nada en esta vista. Prueba otro filtro o la vista Todo."
                 },
             )));
         } else {
@@ -2302,7 +2509,7 @@ impl Render for Collection {
             .text_color(rgb(palette().platinum))
             .font_family(MARK)
             .when(
-                self.screen.is_none() && matches!(self.tab, Tab::Spare | Tab::Owned | Tab::Catalog),
+                self.screen.is_none() && self.tab == Tab::Inventory,
                 |root| root.child(backdrop()),
             )
             .child(
@@ -2317,19 +2524,6 @@ impl Render for Collection {
                     .flex_col()
                     .items_center()
                     .child(self.office(cx))
-                    .when(
-                        self.screen.is_none() && self.tab == Tab::Inventory,
-                        |sheet| {
-                            sheet.child(
-                                div()
-                                    .w_full()
-                                    .px(px(32.))
-                                    .pt(px(22.))
-                                    .pb(px(32.))
-                                    .child(self.inventory.clone()),
-                            )
-                        },
-                    )
                     .when(self.screen.is_none() && self.tab == Tab::Arsenal, |sheet| {
                         sheet.child(
                             div()
@@ -2371,16 +2565,11 @@ impl Render for Collection {
                                 .pt(px(14.))
                                 .pb(px(32.))
                                 // After `flex`, which would otherwise show it again.
-                                .when(
-                                    matches!(
-                                        self.tab,
-                                        Tab::Inventory | Tab::Market | Tab::Arsenal | Tab::Relics
-                                    ),
-                                    |body| body.hidden(),
-                                )
+                                .when(self.tab != Tab::Inventory, |body| body.hidden())
+                                .child(self.band())
+                                .child(self.filters(cx))
                                 .child(body)
-                                .child(register_line)
-                                .child(self.band()),
+                                .child(register_line),
                         )
                     })
                     .when_some(support, |sheet, page| {

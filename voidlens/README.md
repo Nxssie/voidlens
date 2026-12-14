@@ -48,9 +48,13 @@ La app abre la colección y su botón de prueba lanza la demo del overlay. El
 overlay real muestra precio en platino y ducados bajo cada tarjeta; los precios
 en vivo se consultan a warframe.market y las tarjetas no roban foco ni clics.
 
-En **Duplicados** se reserva una copia de cada pieza. **Colección** muestra lo que tienes
-y **Catálogo** permite añadir piezas con precio aunque empieces sin inventario.
-Pulsa + o − para cambiar una cantidad. Escribe el nombre en inglés para filtrar,
+**Inventario** reúne en una pestaña las piezas Prime de tu colección y todo lo demás que leyó
+la última sincronización: mods, arcanos, armas, recursos… Arriba eliges qué ver:
+**Duplicados** (se reserva una copia de cada objeto; los recursos y las reliquias no cuentan),
+**Tengo**, **Me falta** o **Todo**, y las categorías lo acotan. La ficha de cada objeto con precio
+enseña su historial, un consejo de venta y el botón para publicarlo en warframe.market.
+Sin acceso Completo, las piezas Prime se cuentan a mano: pulsa + o − para cambiar una cantidad;
+con acceso Completo la cantidad viene de la sincronización. Escribe el nombre en inglés para filtrar,
 usa las flechas para seleccionar y Esc para limpiar. El historial compara la
 media de los últimos siete días con la de los 23 días anteriores. Los consejos
 son estimaciones. El historial se guarda seis horas. **Actualizar** vuelve a
@@ -68,7 +72,7 @@ Al primer arranque se elige el **acceso**, y nada se lee de Warframe hasta confi
   **Sincronizar**. Elegir un nodo, cargar una misión o terminarla no vuelve a leer el juego: las
   recompensas de la sesión aparecen en la siguiente sesión o con una sincronización manual.
 
-**Inventario** muestra lo sincronizado con su maestría y valor. **Mercado** vincula una cuenta
+**Mercado** vincula una cuenta
 de warframe.market para ver, crear, editar y retirar órdenes y fijar la presencia.
 **Diagnóstico** resume cada subsistema y genera un informe sin datos personales; **Ajustes** y
 **Acerca de** completan la app, con aviso de versiones nuevas.
@@ -204,8 +208,8 @@ se conserva el recorte de una lectura fallida para diagnosticarla.
 - El OCR cubre lenguajes latinos con nombres traducidos en warframe.market
   (`es`, `fr`, `de`, `it`, `pt`, `pl`) y siempre intenta inglés. Cirílico, CJK y
   otros alfabetos no están soportados.
-- La colección gestiona piezas Prime; reliquias, mods y recursos solo aparecen en Inventario,
-  y solo si sincronizas con acceso Completo.
+- Sin acceso Completo, Inventario solo tiene las piezas Prime contadas a mano (y lo que dejó la
+  última sincronización); mods, arcanos y recursos llegan con la sincronización.
 - Los precios son referencias (resumen diario más la venta más barata de
   warframe.market), no órdenes ni garantías. Requieren red para actualizarse.
 - Sin Windows, macOS ni Wayland nativo. El actualizador avisa de versiones nuevas y las

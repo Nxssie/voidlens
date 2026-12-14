@@ -131,7 +131,7 @@ fn header(portrait: &Portrait, vaulted: Option<bool>) -> Div {
                         .font_family(REGISTER)
                         .text_size(px(11.))
                         .text_color(rgb(palette().gold))
-                        .child(format!("En tu colección  × {}", portrait.quantity)),
+                        .child(format!("En tu inventario  × {}", portrait.quantity)),
                 )
                 .child(
                     div()

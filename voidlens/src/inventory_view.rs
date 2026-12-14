@@ -128,8 +128,9 @@ impl InventoryView {
     }
 
     /// Rows held in the inventory, for the tab's count.
-    pub fn total(&self) -> usize {
-        self.items.len()
+    /// What the last read holds, for the INVENTARIO register beside the Prime collection.
+    pub fn items(&self) -> &[CollectionItemView] {
+        &self.items
     }
 
     /// Re-read the collection from the core, off the window's thread.
