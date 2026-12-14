@@ -57,8 +57,12 @@ pub fn init(dir: &Path) -> Result<()> {
 /// with the default mode is tightened too.
 fn restrict(dir: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-        .with_context(|| format!("No se pudieron restringir los permisos de {}", dir.display()))
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).with_context(|| {
+        format!(
+            "No se pudieron restringir los permisos de {}",
+            dir.display()
+        )
+    })
 }
 pub fn parts(dir: &Path) -> Result<Vec<(String, u32)>> {
     let db = db(dir)?;

@@ -190,6 +190,8 @@ enum BackendEvent {
     Synced(SyncOutcome),
 }
 
+/// The widest the masthead and pages grow. Past it a wide window gains margins, not gaps.
+const CONTENT_MAX: f32 = 1760.;
 /// How often the sync watcher looks for a new game session.
 const SYNC_POLL: Duration = Duration::from_secs(20);
 /// How long the squad's relics must stop loading before the pool goes up, and how long it stays.
@@ -376,7 +378,41 @@ impl Collection {
         };
         window.focus(&view.focus);
         view.reload(cx);
+        view.open_debug_page(cx);
         view
+    }
+
+    /// Debug builds only: `VOIDLENS_PAGE` opens a tab or support page at start, so the screens can
+    /// be captured without pointer input.
+    fn open_debug_page(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let Ok(page) = std::env::var("VOIDLENS_PAGE") else {
+            return;
+        };
+        match page.as_str() {
+            "owned" => self.tab = Tab::Owned,
+            "catalog" => self.tab = Tab::Catalog,
+            "inventory" => {
+                self.tab = Tab::Inventory;
+                self.inventory
+                    .update(cx, |inventory, cx| inventory.refresh(cx));
+            }
+            "market" => {
+                self.tab = Tab::Market;
+                self.market.update(cx, |market, cx| market.shown(cx));
+            }
+            "arsenal" => self.tab = Tab::Arsenal,
+            "relics" => {
+                self.tab = Tab::Relics;
+                self.relics.update(cx, |relics, cx| relics.refresh(cx));
+            }
+            "diagnostics" => self.screen = Some(Screen::Diagnostics),
+            "settings" => self.screen = Some(Screen::Settings),
+            "about" => self.screen = Some(Screen::About),
+            _ => {}
+        }
     }
     fn on_backend(&mut self, event: BackendEvent, cx: &mut Context<Self>) {
         match event {
@@ -1332,27 +1368,29 @@ impl Collection {
                 }))
         });
         div()
+            .w_full()
             .flex()
             .flex_col()
+            .items_center()
             .bg(rgb(palette().touchstone))
             .border_b_1()
             .border_color(rgb(palette().rule))
             .child(
                 div()
+                    .w_full()
+                    .max_w(px(CONTENT_MAX))
                     .flex()
                     .items_center()
-                    .justify_between()
                     .gap(px(16.))
                     .px(px(32.))
                     .pt(px(14.))
-                    .pb(px(4.))
+                    .pb(px(6.))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(12.))
+                            .gap(px(20.))
                             .flex_1()
-                            .justify_between()
                             .min_w_0()
                             .child(
                                 div()
@@ -1369,9 +1407,9 @@ impl Collection {
                                             .child(register(state, 9., palette().platinum))
                                             .child(
                                                 div()
-                                                    .max_w(px(240.))
+                                                    .max_w(px(340.))
                                                     .truncate()
-                                                    .text_size(px(11.))
+                                                    .text_size(px(12.))
                                                     .text_color(rgb(palette().platinum_deep))
                                                     .child(self.monitor.clone()),
                                             ),
@@ -1386,14 +1424,14 @@ impl Collection {
                                     .child(register("INVENTARIO", 9., palette().platinum))
                                     .child(
                                         div()
-                                            .max_w(px(220.))
+                                            .max_w(px(460.))
                                             .truncate()
-                                            .text_size(px(11.))
+                                            .text_size(px(12.))
                                             .text_color(rgb(palette().platinum_deep))
                                             .child(self.sync_line.clone()),
                                     ),
                             )
-                            .child(div().w(px(1.)).h(px(26.)).bg(rgb(palette().rule)))
+                            .child(div().flex_1())
                             .child(
                                 stamp(
                                     "access",
@@ -1445,10 +1483,13 @@ impl Collection {
             )
             .child(
                 div()
+                    .w_full()
+                    .max_w(px(CONTENT_MAX))
                     .flex()
-                    .px(px(16.))
-                    .justify_between()
+                    .gap(px(14.))
+                    .px(px(25.))
                     .children(tabs)
+                    .child(div().flex_1())
                     .children(self.support_tabs(cx)),
             )
     }
@@ -2191,12 +2232,17 @@ impl Render for Collection {
                     .left_0()
                     .size_full()
                     .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .items_center()
                     .child(self.office(cx))
                     .when(
                         self.screen.is_none() && self.tab == Tab::Inventory,
                         |sheet| {
                             sheet.child(
                                 div()
+                                    .w_full()
+                                    .max_w(px(CONTENT_MAX))
                                     .px(px(32.))
                                     .pt(px(22.))
                                     .pb(px(32.))
@@ -2207,6 +2253,8 @@ impl Render for Collection {
                     .when(self.screen.is_none() && self.tab == Tab::Arsenal, |sheet| {
                         sheet.child(
                             div()
+                                .w_full()
+                                .max_w(px(CONTENT_MAX))
                                 .px(px(32.))
                                 .pt(px(22.))
                                 .pb(px(32.))
@@ -2216,6 +2264,8 @@ impl Render for Collection {
                     .when(self.screen.is_none() && self.tab == Tab::Relics, |sheet| {
                         sheet.child(
                             div()
+                                .w_full()
+                                .max_w(px(CONTENT_MAX))
                                 .px(px(32.))
                                 .pt(px(22.))
                                 .pb(px(32.))
@@ -2225,6 +2275,8 @@ impl Render for Collection {
                     .when(self.screen.is_none() && self.tab == Tab::Market, |sheet| {
                         sheet.child(
                             div()
+                                .w_full()
+                                .max_w(px(CONTENT_MAX))
                                 .px(px(32.))
                                 .pt(px(22.))
                                 .pb(px(32.))
@@ -2234,10 +2286,12 @@ impl Render for Collection {
                     .when(self.screen.is_none(), |sheet| {
                         sheet.child(
                             div()
+                                .w_full()
+                                .max_w(px(CONTENT_MAX))
                                 .flex()
                                 .flex_col()
                                 .gap(px(14.))
-                                .px(px(24.))
+                                .px(px(32.))
                                 .pt(px(14.))
                                 .pb(px(32.))
                                 // After `flex`, which would otherwise show it again.
@@ -2254,7 +2308,15 @@ impl Render for Collection {
                         )
                     })
                     .when_some(support, |sheet, page| {
-                        sheet.child(div().px(px(32.)).pt(px(22.)).pb(px(32.)).child(page))
+                        sheet.child(
+                            div()
+                                .w_full()
+                                .max_w(px(CONTENT_MAX))
+                                .px(px(32.))
+                                .pt(px(22.))
+                                .pb(px(32.))
+                                .child(page),
+                        )
                     }),
             )
             .when_some(self.proposed, |root, proposed| {

@@ -1192,7 +1192,11 @@ impl Render for MarketView {
             })
             // The market's own health line carries a failed fetch's reason.
             .when(
-                self.error.is_none() && !self.snapshot.health.is_empty() && linked,
+                self.error.is_none()
+                    && !self.snapshot.health.is_empty()
+                    // The healthy line repeats, in English, what the account card already says.
+                    && !self.snapshot.health.starts_with("warframe.market account linked")
+                    && linked,
                 |m| {
                     m.child(register(
                         self.snapshot.health.clone(),

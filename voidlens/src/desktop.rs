@@ -38,11 +38,22 @@ pub fn backdrop() -> Div {
 pub const REGISTER: &str = "Cantarell";
 pub const MARK: &str = REGISTER;
 
+/// The size a register call asks for, as drawn. Small labels were written at 8–10 px for a
+/// 1080p window; they read at 11–12 px everywhere, and larger text grows a step with them.
+pub fn scaled(size: f32) -> f32 {
+    if size < 12. {
+        (size + 2.).max(11.)
+    } else {
+        size + 1.
+    }
+}
+
 pub fn register(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
+    let size = scaled(size);
     div()
         .font_family(REGISTER)
-        .text_size(px(size.max(10.)))
-        .line_height(px(size.max(10.) + 3.))
+        .text_size(px(size))
+        .line_height(px(size + 4.))
         .text_color(rgb(color))
         .whitespace_nowrap()
         .child(text.into())
@@ -84,14 +95,14 @@ pub fn stamp(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Statefu
         .id(id)
         .flex_none()
         .cursor_pointer()
-        .px(px(10.))
-        .py(px(10.))
+        .px(px(12.))
+        .py(px(8.))
         .bg(rgb(palette().plate))
         .border_1()
-        .border_color(rgb(palette().rule))
+        .border_color(rgb(palette().rule_control))
         .font_family(REGISTER)
-        .text_size(px(10.))
-        .line_height(px(12.))
+        .text_size(px(12.))
+        .line_height(px(16.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(palette().platinum))
         .whitespace_nowrap()

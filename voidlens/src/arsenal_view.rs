@@ -157,7 +157,7 @@ impl Render for ArsenalView {
                 .gap(px(32.))
                 .child(mark("ARSENAL", 44., palette().platinum))
                 .child(div().max_w(px(380.)).child(prose(
-                    "Tus configuraciones guardadas y cuál usas en cada tipo de misión. Al cargar una misión, Void Lens te dice cuál toca; nunca la cambia por ti.",
+                    "Tus configuraciones guardadas y cuál usas en cada tipo de misión. Al elegir un nodo, Void Lens te dice cuál toca; nunca la cambia por ti.",
                 ))),
         );
         if loadouts.presets.is_empty() {
