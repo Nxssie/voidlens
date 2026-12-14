@@ -195,14 +195,12 @@ const SYNC_POLL: Duration = Duration::from_secs(20);
 /// How long the squad's relics must stop loading before the pool goes up, and how long it stays.
 const POOL_SETTLE: Duration = Duration::from_millis(2500);
 const POOL_SHOWN: Duration = Duration::from_secs(15);
-/// How long a star chart pick must hold before the hint reads the game for it.
+/// How long a star chart pick must hold before the hint goes up.
 const PICK_SETTLE: Duration = Duration::from_millis(800);
-/// A loadout read this recently still says what is equipped; an older one is read again.
-const LOADOUT_FRESH: Duration = Duration::from_secs(15);
 
-/// The hint for a picked node, from what the backend holds now. `fresh` says whether the equipped
-/// loadout was just read; otherwise the last read this session stands in for it.
-fn selection_hint(backend: &Shared, location: &str, fresh: bool) -> Option<hint_window::Hint> {
+/// The hint for a picked node, from what the backend holds now. The equipped loadout is the one the
+/// session's sync read: the game is read once per session, never per pick.
+fn selection_hint(backend: &Shared, location: &str) -> Option<hint_window::Hint> {
     let backend = backend.lock();
     let node = backend
         .nodes
@@ -220,7 +218,9 @@ fn selection_hint(backend: &Shared, location: &str, fresh: bool) -> Option<hint_
         return None;
     }
     let scope = Scope::new(&mission.kind, node.as_ref().and_then(|node| node.faction));
-    let current = (fresh || backend.loadouts_at.is_some())
+    let current = backend
+        .loadouts_at
+        .is_some()
         .then_some(backend.loadouts.current)
         .flatten();
     hint_window::hint_for(
@@ -232,36 +232,6 @@ fn selection_hint(backend: &Shared, location: &str, fresh: bool) -> Option<hint_
     )
 }
 
-/// Read the equipped loadout again unless it was read within `fresh_for`. At Full access only, and
-/// never alongside another sync. Whether `loadouts.current` can be trusted afterwards.
-fn refresh_loadouts(
-    dir: &std::path::Path,
-    backend: &Shared,
-    syncing: &AtomicBool,
-    events: &async_channel::Sender<BackendEvent>,
-    fresh_for: Duration,
-) -> bool {
-    let (full, recent) = {
-        let backend = backend.lock();
-        (
-            backend.settings.access == Some(Access::Full) && backend.items.is_some(),
-            backend
-                .loadouts_at
-                .is_some_and(|at| !fresh_for.is_zero() && at.elapsed() < fresh_for),
-        )
-    };
-    if recent {
-        return true;
-    }
-    if !full || syncing.swap(true, Ordering::SeqCst) {
-        return false;
-    }
-    let outcome = backend::sync(dir, backend);
-    syncing.store(false, Ordering::SeqCst);
-    let synced = matches!(outcome, SyncOutcome::Synced { .. });
-    let _ = events.send_blocking(BackendEvent::Synced(outcome));
-    synced
-}
 impl Collection {
     pub fn start(
         dir: PathBuf,
@@ -451,33 +421,12 @@ impl Collection {
         if !mission.learnable() {
             return;
         }
-        let (dir, backend, syncing, events) = (
-            self.dir.clone(),
-            self.backend.clone(),
-            self.syncing.clone(),
-            self.events.clone(),
-        );
+        let (dir, backend) = (self.dir.clone(), self.backend.clone());
         let task = cx.background_spawn(async move {
-            // The equipped loadout is only known from a fresh inventory. A sync already running
-            // will publish one, but not in time to say what this mission loads with.
-            let fresh = refresh_loadouts(&dir, &backend, &syncing, &events, Duration::ZERO);
+            // The game is read once per session, so the equipped loadout is not known at mission
+            // load: only the node's mission kind is learned here, never a loadout choice.
             let mut backend = backend.lock();
             backend.rules.learn_node(&mission.location, &mission.kind);
-            let faction = backend
-                .nodes
-                .as_ref()
-                .and_then(|nodes| nodes.get(&mission.location))
-                .and_then(|node| node.faction);
-            let current = if fresh {
-                backend.loadouts.current
-            } else {
-                None
-            };
-            if let Some(slot) = current {
-                backend
-                    .rules
-                    .record(Scope::new(&mission.kind, faction), slot);
-            }
             if let Err(error) = backend.rules.save(&dir) {
                 log::warn!("No se pudieron guardar las reglas de configuración: {error}");
             }
@@ -490,8 +439,8 @@ impl Collection {
     }
 
     /// A node was picked on the star chart: once the pick has held a moment, say which loadout
-    /// suits it if that is not the one equipped. The hint goes up at once from the last loadout
-    /// read, and is corrected when a fresh read lands. A cancelled pick takes it down.
+    /// suits it if that is not the one equipped, as of the session's sync. The game is not read
+    /// again for a pick. A cancelled pick takes the hint down.
     fn on_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.selection_serial += 1;
         let serial = self.selection_serial;
@@ -504,12 +453,7 @@ impl Collection {
             return;
         };
         log::info!("nodo elegido: {location} (dificultad {difficulty})");
-        let (dir, backend, syncing, events) = (
-            self.dir.clone(),
-            self.backend.clone(),
-            self.syncing.clone(),
-            self.events.clone(),
-        );
+        let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
             // Browsing passes over nodes; only a pick that stays is worth a hint.
             cx.background_executor().timer(PICK_SETTLE).await;
@@ -527,35 +471,11 @@ impl Collection {
                 log::info!("sugerencia: no se encontró la ventana de Warframe");
                 return;
             };
-            let first = selection_hint(&backend, &location, false);
-            log::info!("sugerencia inmediata para {location}: {first:?}");
-            if let Some(hint) = first.clone() {
+            let hint = selection_hint(&backend, &location);
+            log::info!("sugerencia para {location}: {hint:?}");
+            if let Some(hint) = hint {
                 let _ = this.update(cx, |v, cx| v.show_hint(game, hint, cx));
             }
-            let stale = backend
-                .lock()
-                .loadouts_at
-                .is_none_or(|at| at.elapsed() >= LOADOUT_FRESH);
-            if !stale {
-                return;
-            }
-            let (backend_read, location_read) = (backend.clone(), location.clone());
-            let fresh = cx
-                .background_spawn(async move {
-                    refresh_loadouts(&dir, &backend_read, &syncing, &events, LOADOUT_FRESH)
-                        .then(|| selection_hint(&backend_read, &location_read, true))
-                })
-                .await;
-            let _ = this.update(cx, |v, cx| v.arsenal.update(cx, |_, cx| cx.notify()));
-            let Some(second) = fresh else { return };
-            if !still(&this, cx) || second == first {
-                return;
-            }
-            log::info!("sugerencia corregida para {location}: {second:?}");
-            let _ = this.update(cx, |v, cx| match second {
-                Some(hint) => v.show_hint(game, hint, cx),
-                None => v.close_hint(cx),
-            });
         })
         .detach();
     }
@@ -741,14 +661,9 @@ impl Collection {
             Message::Mission(mission) => self.on_mission(mission, cx),
             Message::Selection(selection) => self.on_selection(selection, cx),
             Message::SquadRelics(paths) => self.on_squad_relics(paths, cx),
-            Message::MissionBooked => {
-                // A relic reward or a drop is only in the inventory once the mission is booked;
-                // without this it waits for the next mission load.
-                if self.access() == Some(Access::Full) {
-                    log::info!("misión terminada: sincronizando el inventario");
-                    self.sync_now(cx);
-                }
-            }
+            // The inventory is read once per session (and on demand); a finished mission does not
+            // trigger another read. Its rewards show up at the next session or a manual sync.
+            Message::MissionBooked => {}
             Message::Kiosk(event) => match self.kiosk.on_event(event, cx) {
                 Some(line) => self.monitor = line,
                 None if !self.kiosk.is_up() && self.overlay.is_none() => {

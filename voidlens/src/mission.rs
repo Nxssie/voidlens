@@ -234,7 +234,9 @@ impl Rules {
             .or_else(|| table.map(str::to_owned))
     }
 
-    /// Learn from a load: the type alone, and the type against its faction when known.
+    /// Learn from a load: the type alone, and the type against its faction when known. Unused
+    /// since the game is read once per session: a mission load no longer says what is equipped.
+    #[allow(dead_code)]
     pub fn record(&mut self, scope: Scope<'_>, slot: usize) {
         if !learnable(scope.kind) {
             return;
