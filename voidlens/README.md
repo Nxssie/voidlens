@@ -1,9 +1,9 @@
 # Void Lens: overlay y colección (GPUI)
 
-Port nativo para Linux de TennoScope, escrito con GPUI. Este fork sustituye la interfaz
-Tauri por Void Lens; reutiliza los crates de `crates/` (núcleo, inventario, mercado, presencia).
+Herramienta nativa para Linux, escrita con GPUI, derivada de TennoScope. Reutiliza los crates de
+`crates/` (núcleo, inventario, mercado, presencia).
 El binario `voidlens` es la app principal: abre la colección y ofrece la prueba del
-overlay. La demo reproduce `app/src-tauri/tests/fixtures/reward-screen-es-4p-rescaled.png`,
+overlay. La demo reproduce `tests/fixtures/reward-screen-es-4p-rescaled.png`,
 una captura de prueba anonimizada incluida en el repositorio, y marca las tarjetas
 como `PRUEBA`. El overlay real aparece al detectar la pantalla de recompensas en
 `EE.log`.
@@ -40,7 +40,7 @@ como `PRUEBA`. El overlay real aparece al detectar la pantalla de recompensas en
 ## Uso
 
 ```sh
-cd experiments/gpui-overlay
+cd voidlens
 cargo run --locked
 ```
 
@@ -150,7 +150,7 @@ Los del kiosco necesitan una build optimizada; en debug quedan ignorados.
 Cada release `voidlens-vX.Y.Z` publica `voidlens-x86_64-linux.tar.gz` (con su `.sha256`) y un `.deb`.
 Hay PKGBUILD para Arch y CachyOS (`voidlens` y `voidlens-bin`). Instrucciones y dependencias en
 [`packaging/voidlens/README.md`](../../packaging/voidlens/README.md); cómo publicar una versión en
-[`RELEASING-VOIDLENS.md`](../../RELEASING-VOIDLENS.md).
+[`RELEASING.md`](../../RELEASING.md).
 
 ### Instalación local opcional
 
@@ -168,7 +168,7 @@ ${XDG_DATA_HOME:-~/.local/share}/applications/voidlens.desktop
 ${XDG_DATA_HOME:-~/.local/share}/icons/hicolor/128x128/apps/voidlens.png
 ```
 
-El icono procede de `app/src-tauri/icons/128x128.png`. El lanzador se instala con
+El icono procede de `assets/icon.png`. El lanzador se instala con
 la ruta absoluta del binario. Si KDE no lo muestra aún, cierra sesión o ejecuta
 `kbuildsycoca6`.
 
@@ -237,7 +237,7 @@ detalle de qué se lee, a dónde se conecta, qué envía y qué guarda está en 
   - API y websocket de warframe.market: nombres, órdenes, historial, miniaturas y, con cuenta,
     tus órdenes y presencia;
   - inventario (`mobile.warframe.com`), solo con acceso Completo;
-  - releases de `github.com/Nxssie/tennoscope`, si la comprobación de versiones está activa.
+  - releases de `github.com/Nxssie/voidlens`, si la comprobación de versiones está activa.
 - No hay telemetría. El informe de Diagnóstico se copia o guarda solo a mano, sin rutas
   personales, direcciones IP, correos ni secretos.
 

@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: experiments/gpui-overlay
+        working-directory: voidlens
     steps:
       - uses: actions/checkout@v5
 
@@ -37,7 +37,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: experiments/gpui-overlay -> target
+          workspaces: voidlens -> target
           shared-key: voidlens
 
       - run: cargo fmt --check
@@ -50,10 +50,10 @@ jobs:
       - name: Packaging scripts
         working-directory: .
         run: |
-          for script in packaging/voidlens/*.sh experiments/gpui-overlay/install-local.sh; do
+          for script in packaging/voidlens/*.sh voidlens/install-local.sh; do
             bash -n "$script"
           done
-          packaging/voidlens/make-tarball.sh experiments/gpui-overlay/target/debug/voidlens "$RUNNER_TEMP/dist"
+          packaging/voidlens/make-tarball.sh voidlens/target/debug/voidlens "$RUNNER_TEMP/dist"
           (cd "$RUNNER_TEMP/dist" && sha256sum --check voidlens-x86_64-linux.tar.gz.sha256)
-          packaging/voidlens/build-deb.sh --binary experiments/gpui-overlay/target/debug/voidlens --out "$RUNNER_TEMP/dist"
+          packaging/voidlens/build-deb.sh --binary voidlens/target/debug/voidlens --out "$RUNNER_TEMP/dist"
           dpkg-deb --info "$RUNNER_TEMP"/dist/voidlens_*_amd64.deb

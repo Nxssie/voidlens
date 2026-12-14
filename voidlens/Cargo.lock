@@ -70,7 +70,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app-core"
-version = "0.15.0"
+version = "0.1.0"
 dependencies = [
  "local-store",
  "log",
@@ -3100,7 +3100,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "local-store"
-version = "0.15.0"
+version = "0.1.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -6318,7 +6318,7 @@ dependencies = [
 
 [[package]]
 name = "warframe-acquisition"
-version = "0.15.0"
+version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "atomicwrites",
@@ -6341,7 +6341,7 @@ dependencies = [
 
 [[package]]
 name = "warframe-domain"
-version = "0.15.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -6349,7 +6349,7 @@ dependencies = [
 
 [[package]]
 name = "warframe-market"
-version = "0.15.0"
+version = "0.1.0"
 dependencies = [
  "keyring",
  "local-store",
@@ -6364,7 +6364,7 @@ dependencies = [
 
 [[package]]
 name = "warframe-status"
-version = "0.15.0"
+version = "0.1.0"
 dependencies = [
  "log",
  "rustls",

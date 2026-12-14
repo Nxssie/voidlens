@@ -42,7 +42,7 @@ command -v cargo >/dev/null 2>&1 || {
 }
 
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-icon_src="${repo_dir}/../../app/src-tauri/icons/128x128.png"
+icon_src="${repo_dir}/assets/icon.png"
 desktop_src="${repo_dir}/voidlens.desktop"
 for path in "$icon_src" "$desktop_src"; do
   [ -f "$path" ] || { echo "Falta ${path}" >&2; exit 1; }

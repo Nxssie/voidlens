@@ -492,7 +492,7 @@ fn demo_read(
     let names = LocalizedNames::from_market_items("es", ES_NAMES.as_bytes())
         .ok_or("Faltan nombres de prueba")?;
     let image = image::load_from_memory(include_bytes!(
-        "../../../app/src-tauri/tests/fixtures/reward-screen-es-4p-rescaled.png"
+        "../tests/fixtures/reward-screen-es-4p-rescaled.png"
     ))
     .map_err(|_| "Captura de prueba inválida")?;
     replay_image(&image, pool, catalog, &names)
@@ -875,7 +875,7 @@ mod tests {
     fn split_log_emits_once_and_close_invalidates_read() {
         let (tx, rx, jobs, queue, generation) = harness();
         let mut tail = Tail::default();
-        let fixture = include_bytes!("../../../app/src-tauri/tests/fixtures/relic-run-ee.log");
+        let fixture = include_bytes!("../tests/fixtures/relic-run-ee.log");
         for chunk in fixture.chunks(31) {
             tail.feed(chunk, &generation, &tx, &jobs);
         }
@@ -1054,7 +1054,7 @@ mod tests {
 
     #[test]
     fn attaching_and_rotating_never_replay_old_missions() {
-        let fixture = include_bytes!("../../../app/src-tauri/tests/fixtures/relic-run-ee.log");
+        let fixture = include_bytes!("../tests/fixtures/relic-run-ee.log");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("EE.log");
         fs::write(&path, fixture).unwrap();
@@ -1201,7 +1201,7 @@ mod tests {
             .collect::<Vec<_>>();
         let pool = demo_catalog(&entries);
         let image = image::load_from_memory(include_bytes!(
-            "../../../app/src-tauri/tests/fixtures/reward-screen-es-4p-rescaled.png"
+            "../tests/fixtures/reward-screen-es-4p-rescaled.png"
         ))
         .unwrap();
         let read = replay_image(&image, &pool, &entries, &names).unwrap();
@@ -1246,7 +1246,7 @@ mod tests {
         )
         .unwrap();
         let image = image::load_from_memory(include_bytes!(
-            "../../../app/src-tauri/tests/fixtures/reward-screen-es-4p-rescaled.png"
+            "../tests/fixtures/reward-screen-es-4p-rescaled.png"
         ))
         .unwrap();
         let result = replay_image(&image, &pool, &data.entries, &names).unwrap();

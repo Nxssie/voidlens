@@ -29,10 +29,10 @@ asset="${name}.tar.gz"
 
 [ -x "$bin_src" ] || { echo "No es un ejecutable: ${bin_src}" >&2; exit 1; }
 for path in \
-  "${repo_root}/experiments/gpui-overlay/voidlens.desktop" \
-  "${repo_root}/app/src-tauri/icons/128x128.png" \
+  "${repo_root}/voidlens/voidlens.desktop" \
+  "${repo_root}/voidlens/assets/icon.png" \
   "${repo_root}/LICENSE" \
-  "${repo_root}/experiments/gpui-overlay/README.md"; do
+  "${repo_root}/voidlens/README.md"; do
   [ -f "$path" ] || { echo "Falta ${path}" >&2; exit 1; }
 done
 
@@ -43,10 +43,10 @@ trap 'rm -rf "$stage"' EXIT
 
 # -s quita la tabla de símbolos (unos 8 MiB menos en el binario de release).
 install -Dm755 -s "$bin_src" "${stage}/${name}/voidlens"
-install -Dm644 "${repo_root}/experiments/gpui-overlay/voidlens.desktop" "${stage}/${name}/voidlens.desktop"
-install -Dm644 "${repo_root}/app/src-tauri/icons/128x128.png" "${stage}/${name}/voidlens.png"
+install -Dm644 "${repo_root}/voidlens/voidlens.desktop" "${stage}/${name}/voidlens.desktop"
+install -Dm644 "${repo_root}/voidlens/assets/icon.png" "${stage}/${name}/voidlens.png"
 install -Dm644 "${repo_root}/LICENSE" "${stage}/${name}/LICENSE"
-install -Dm644 "${repo_root}/experiments/gpui-overlay/README.md" "${stage}/${name}/README.md"
+install -Dm644 "${repo_root}/voidlens/README.md" "${stage}/${name}/README.md"
 
 # Archivo reproducible: orden, dueño y fechas fijos. SOURCE_DATE_EPOCH lo fija CI con la fecha
 # del commit; en local cae a la del último commit o, sin git, a 0.

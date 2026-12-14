@@ -17,9 +17,9 @@ pub const MARKET_ITEMS_URL: &str = "https://api.warframe.market/v2/items";
 const MAX_ITEMS_BYTES: usize = 32 * 1024 * 1024;
 /// warframe.market answers 403 to a request without one.
 const USER_AGENT: &str = concat!(
-    "TennoScope/",
+    "VoidLens/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/Deftera186/tennoscope)"
+    " (+https://github.com/Nxssie/voidlens)"
 );
 
 /// English item name to its name in one other language, keyed case-insensitively on the English.

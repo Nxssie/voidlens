@@ -1,4 +1,4 @@
-# Maintainer: Nxssie <https://github.com/Nxssie/tennoscope/issues>
+# Maintainer: Nxssie <https://github.com/Nxssie/voidlens/issues>
 #
 # Reempaqueta el tarball de la release `voidlens-v${pkgver}`: se instala en segundos y sin toolchain.
 # Para compilar desde el tag, usa ../PKGBUILD (voidlens).
@@ -7,7 +7,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc='Warframe relic reward overlay and Prime collection (X11/XWayland, binary release)'
 arch=('x86_64')
-url='https://github.com/Nxssie/tennoscope'
+url='https://github.com/Nxssie/voidlens'
 license=('GPL-3.0-only')
 # Mismas dependencias que el paquete compilado; ver ../PKGBUILD.
 depends=('gcc-libs' 'glibc' 'hicolor-icon-theme' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11'

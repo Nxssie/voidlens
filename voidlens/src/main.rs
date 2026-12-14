@@ -42,28 +42,28 @@ mod updater;
 mod watcher;
 
 // Share the same matcher, translations and log grammar as the legacy UI.
-#[path = "../../../app/src-tauri/src/reward_locale.rs"]
+#[path = "shared/reward_locale.rs"]
 mod reward_locale;
 #[allow(dead_code, clippy::collapsible_if)]
-#[path = "../../../app/src-tauri/src/reward_log.rs"]
+#[path = "shared/reward_log.rs"]
 mod reward_log;
 #[allow(dead_code, clippy::manual_is_multiple_of)]
-#[path = "../../../app/src-tauri/src/reward_ocr.rs"]
+#[path = "shared/reward_ocr.rs"]
 mod reward_ocr;
 
 // The Ducat Kiosk's pure pieces: geometry, the EE.log open/close machine, the per-slot reader,
 // the scroll tracker and the chip view. Session and poller orchestration live in `kiosk`.
-#[path = "../../../app/src-tauri/src/kiosk_geometry.rs"]
+#[path = "shared/kiosk_geometry.rs"]
 mod kiosk_geometry;
-#[path = "../../../app/src-tauri/src/kiosk_log.rs"]
+#[path = "shared/kiosk_log.rs"]
 mod kiosk_log;
 #[allow(dead_code, clippy::collapsible_if)]
-#[path = "../../../app/src-tauri/src/kiosk_ocr.rs"]
+#[path = "shared/kiosk_ocr.rs"]
 mod kiosk_ocr;
-#[path = "../../../app/src-tauri/src/kiosk_scroll.rs"]
+#[path = "shared/kiosk_scroll.rs"]
 mod kiosk_scroll;
 #[allow(dead_code)]
-#[path = "../../../app/src-tauri/src/kiosk_view.rs"]
+#[path = "shared/kiosk_view.rs"]
 mod kiosk_view;
 
 mod reward_source {

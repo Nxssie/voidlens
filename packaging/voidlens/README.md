@@ -1,6 +1,6 @@
 # Empaquetado de Void Lens
 
-Void Lens es la app nativa GPUI de `experiments/gpui-overlay` (binario `voidlens`). Este directorio
+Void Lens es la app nativa GPUI de `voidlens` (binario `voidlens`). Este directorio
 contiene todo lo necesario para distribuirla. El empaquetado de TennoScope (Tauri) que está en
 `packaging/` es la referencia heredada y no se usa aquí.
 
@@ -14,7 +14,7 @@ contiene todo lo necesario para distribuirla. El empaquetado de TennoScope (Taur
 
 Los workflows son [`voidlens-release.yml`](../../.github/workflows/voidlens-release.yml) (tags
 `voidlens-v*`) y [`voidlens-ci.yml`](../../.github/workflows/voidlens-ci.yml) (manual). Cómo publicar
-una versión: [RELEASING-VOIDLENS.md](../../RELEASING-VOIDLENS.md).
+una versión: [RELEASING.md](../../RELEASING.md).
 
 ## Artefactos de una release
 
@@ -84,7 +84,7 @@ install -Dm644 voidlens-x86_64-linux/voidlens.png ~/.local/share/icons/hicolor/1
 
 El `.desktop` usa `Exec=voidlens`, así que `~/.local/bin` tiene que estar en el `PATH` de la sesión
 gráfica; si no, cambia `Exec=` por la ruta absoluta. Para instalar desde el código fuente sin
-paquete, [`install-local.sh`](../../experiments/gpui-overlay/install-local.sh) hace lo mismo con
+paquete, [`install-local.sh`](../../voidlens/install-local.sh) hace lo mismo con
 ruta absoluta.
 
 ### AppImage: no
@@ -151,7 +151,7 @@ distrobox create --name voidlens --image archlinux:latest
 distrobox enter voidlens
 # dentro del contenedor:
 sudo pacman -S --needed base-devel git tesseract tesseract-data-eng tesseract-data-spa
-git clone https://github.com/Nxssie/tennoscope && cd tennoscope/packaging/voidlens/bin && makepkg -si
+git clone https://github.com/Nxssie/voidlens && cd tennoscope/packaging/voidlens/bin && makepkg -si
 distrobox-export --app voidlens   # crea el lanzador en el menú del escritorio
 ```
 
@@ -180,7 +180,7 @@ overlay. Desactiva el escritorio virtual o usa Proton desde Steam, que no lo act
 Linux de la búsqueda de ventana y `warframe_window_from_xwininfo_tree`): tomaba las líneas con título
 `"Warframe"`, descartaba las ventanas auxiliares de 1×1 de Wine y se quedaba con la mayor de al
 menos 100×100, usando su posición absoluta. En Void Lens es poco esfuerzo y no hace falta `xwininfo`:
-cuando `locate` (`experiments/gpui-overlay/src/reward_capture.rs`) no encuentre nada en
+cuando `locate` (`voidlens/src/reward_capture.rs`) no encuentre nada en
 `_NET_CLIENT_LIST`, recorrer con `QueryTree` los hijos de las ventanas de nivel superior, filtrar
 por `WM_NAME`/`WM_CLASS` como hoy y pasar el mayor por el mismo `translate_coordinates` que ya da
 la posición absoluta. Conviene limitar el recorrido a unos segundos entre intentos, como hacía

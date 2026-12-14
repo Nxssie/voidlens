@@ -20,10 +20,10 @@ use std::{
 };
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-pub const REPOSITORY: &str = "Nxssie/tennoscope";
+pub const REPOSITORY: &str = "Nxssie/voidlens";
 pub const TAG_PREFIX: &str = "voidlens-v";
 pub const ASSET: &str = "voidlens-x86_64-linux.tar.gz";
-pub const RELEASES_PAGE: &str = "https://github.com/Nxssie/tennoscope/releases";
+pub const RELEASES_PAGE: &str = "https://github.com/Nxssie/voidlens/releases";
 
 /// A dotted version with an optional pre-release, as semver orders them: `1.2.0-rc.1 < 1.2.0`.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 name: Void Lens release
 
-# Releases are cut by hand: push an annotated `voidlens-vX.Y.Z` tag. See RELEASING-VOIDLENS.md.
+# Releases are cut by hand: push an annotated `voidlens-vX.Y.Z` tag. See RELEASING.md.
 #
 # Contract with Void Lens's updater -- do not rename without changing it there too:
 #   tag    voidlens-vX.Y.Z  (a `-rcN` style suffix marks a prerelease)
@@ -42,14 +42,14 @@ jobs:
         run: |
           tag=${TAG#voidlens-v}
           base=${tag%%-*}
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' experiments/gpui-overlay/Cargo.toml | head -1)
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' voidlens/Cargo.toml | head -1)
           if ! [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "tag $TAG is not voidlens-vX.Y.Z[-suffix]" >&2
             exit 1
           fi
           # A prerelease tag (voidlens-v0.2.0-rc1) builds from crate version 0.2.0 or 0.2.0-rc1.
           if [ "$tag" != "$version" ] && [ "$base" != "$version" ]; then
-            echo "tag $TAG does not name experiments/gpui-overlay version $version" >&2
+            echo "tag $TAG does not name voidlens version $version" >&2
             exit 1
           fi
           echo "version=$tag" >>"$GITHUB_OUTPUT"
@@ -75,24 +75,24 @@ jobs:
       # installs it on the first cargo call.
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: experiments/gpui-overlay -> target
+          workspaces: voidlens -> target
           shared-key: voidlens-release
           # Caches saved on a tag are only readable from that tag: not worth the upload.
           save-if: false
 
       - name: Test
-        working-directory: experiments/gpui-overlay
+        working-directory: voidlens
         run: cargo test --locked
 
       - name: Build
-        working-directory: experiments/gpui-overlay
+        working-directory: voidlens
         run: cargo build --locked --release --bin voidlens
 
       # A binary that needs a newer glibc than the floor above would install fine and then refuse
       # to start on an older system. Fail here instead.
       - name: glibc floor is 2.35
         run: |
-          newest=$(objdump -T experiments/gpui-overlay/target/release/voidlens \
+          newest=$(objdump -T voidlens/target/release/voidlens \
             | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)
           echo "newest GLIBC symbol: $newest"
           [ "$(printf '%s\n2.35\n' "$newest" | sort -V | tail -1)" = "2.35" ]
@@ -100,8 +100,8 @@ jobs:
       - name: Package
         run: |
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-          packaging/voidlens/make-tarball.sh experiments/gpui-overlay/target/release/voidlens dist
-          packaging/voidlens/build-deb.sh --binary experiments/gpui-overlay/target/release/voidlens --out dist
+          packaging/voidlens/make-tarball.sh voidlens/target/release/voidlens dist
+          packaging/voidlens/build-deb.sh --binary voidlens/target/release/voidlens --out dist
 
       - name: Check the packaged artifacts
         run: |
@@ -143,7 +143,7 @@ jobs:
           path: dist
 
       # A draft, as with TennoScope: nothing is public until a maintainer has checked it and
-      # pressed Publish (RELEASING-VOIDLENS.md). Re-running the workflow replaces the assets.
+      # pressed Publish (RELEASING.md). Re-running the workflow replaces the assets.
       - name: Create or update the draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

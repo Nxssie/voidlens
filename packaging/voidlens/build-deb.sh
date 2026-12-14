@@ -3,9 +3,9 @@
 #
 # Uso: packaging/voidlens/build-deb.sh [--binary RUTA] [--out DIRECTORIO]
 #
-#   --binary RUTA   binario ya compilado (por defecto experiments/gpui-overlay/target/release/voidlens;
+#   --binary RUTA   binario ya compilado (por defecto voidlens/target/release/voidlens;
 #                   si no existe, se compila con `cargo build --release --locked`)
-#   --out DIR       directorio de salida (por defecto experiments/gpui-overlay/target/debian)
+#   --out DIR       directorio de salida (por defecto voidlens/target/debian)
 #
 # Usa dpkg-deb cuando está disponible (Debian, Ubuntu, CI). En otras distribuciones monta el
 # paquete con `ar` y `tar`, el mismo formato, para poder validarlo sin instalar nada.
@@ -17,10 +17,10 @@ set -euo pipefail
 umask 022
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-crate_dir="${repo_root}/experiments/gpui-overlay"
+crate_dir="${repo_root}/voidlens"
 bin_src="${crate_dir}/target/release/voidlens"
 out_dir="${crate_dir}/target/debian"
-maintainer="${DEB_MAINTAINER:-Nxssie <https://github.com/Nxssie/tennoscope/issues>}"
+maintainer="${DEB_MAINTAINER:-Nxssie <https://github.com/Nxssie/voidlens/issues>}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -49,13 +49,13 @@ root="${work}/root"
 
 install -Dm755 -s "$bin_src" "${root}/usr/bin/voidlens"
 install -Dm644 "${crate_dir}/voidlens.desktop" "${root}/usr/share/applications/voidlens.desktop"
-install -Dm644 "${repo_root}/app/src-tauri/icons/128x128.png" \
+install -Dm644 "${repo_root}/voidlens/assets/icon.png" \
   "${root}/usr/share/icons/hicolor/128x128/apps/voidlens.png"
 install -Dm644 "${crate_dir}/README.md" "${root}/usr/share/doc/voidlens/README.md"
 cat >"${root}/usr/share/doc/voidlens/copyright" <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: voidlens
-Source: https://github.com/Nxssie/tennoscope
+Source: https://github.com/Nxssie/voidlens
 
 Files: *
 Copyright: Deftera186 and TennoScope contributors
@@ -91,7 +91,7 @@ Depends: ${depends}
 Recommends: tesseract-ocr-spa, mesa-vulkan-drivers | vulkan-icd
 Section: games
 Priority: optional
-Homepage: https://github.com/Nxssie/tennoscope
+Homepage: https://github.com/Nxssie/voidlens
 Description: Warframe relic reward overlay and Prime collection (X11/XWayland)
  Void Lens reads Warframe's EE.log and the reward screen with Tesseract OCR and
  shows platinum and ducat prices under each card, plus a local collection of

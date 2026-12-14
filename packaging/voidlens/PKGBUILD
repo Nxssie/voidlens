@@ -1,4 +1,4 @@
-# Maintainer: Nxssie <https://github.com/Nxssie/tennoscope/issues>
+# Maintainer: Nxssie <https://github.com/Nxssie/voidlens/issues>
 #
 # Compila Void Lens desde el tag `voidlens-v${pkgver}`. Para instalar el binario de la release sin
 # toolchain, usa bin/PKGBUILD (voidlens-bin).
@@ -7,7 +7,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc='Warframe relic reward overlay and Prime collection (X11/XWayland)'
 arch=('x86_64')
-url='https://github.com/Nxssie/tennoscope'
+url='https://github.com/Nxssie/voidlens'
 license=('GPL-3.0-only')
 # Lo que el binario enlaza (readelf -d) más lo que abre en ejecución: GPUI carga Vulkan con dlopen.
 # Tesseract no se enlaza; el overlay lo ejecuta como proceso, pero sin él no hay lectura de
@@ -35,12 +35,12 @@ sha256sums=('SKIP')
 options=('!lto')
 
 prepare() {
-  cd "${srcdir}/${_srcdir}/experiments/gpui-overlay"
+  cd "${srcdir}/${_srcdir}/voidlens"
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
 }
 
 build() {
-  cd "${srcdir}/${_srcdir}/experiments/gpui-overlay"
+  cd "${srcdir}/${_srcdir}/voidlens"
   export CARGO_TARGET_DIR="${srcdir}/target"
   # Void Lens incluye con include_bytes! y #[path] ficheros de app/ y crates/: se compila desde el
   # árbol completo del repo, nunca desde el crate suelto.
@@ -48,7 +48,7 @@ build() {
 }
 
 check() {
-  cd "${srcdir}/${_srcdir}/experiments/gpui-overlay"
+  cd "${srcdir}/${_srcdir}/voidlens"
   export CARGO_TARGET_DIR="${srcdir}/target"
   cargo test --frozen
 }
@@ -56,8 +56,8 @@ check() {
 package() {
   cd "${srcdir}/${_srcdir}"
   install -Dm755 "${srcdir}/target/release/voidlens" "${pkgdir}/usr/bin/voidlens"
-  install -Dm644 experiments/gpui-overlay/voidlens.desktop "${pkgdir}/usr/share/applications/voidlens.desktop"
-  install -Dm644 app/src-tauri/icons/128x128.png "${pkgdir}/usr/share/icons/hicolor/128x128/apps/voidlens.png"
-  install -Dm644 experiments/gpui-overlay/README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 voidlens/voidlens.desktop "${pkgdir}/usr/share/applications/voidlens.desktop"
+  install -Dm644 voidlens/assets/icon.png "${pkgdir}/usr/share/icons/hicolor/128x128/apps/voidlens.png"
+  install -Dm644 voidlens/README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
   # GPL-3.0-only es una licencia común en Arch (paquete licenses): no hace falta copiar el texto.
 }

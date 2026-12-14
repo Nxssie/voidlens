@@ -21,9 +21,9 @@ pub const SOCKET_URL: &str = "wss://ws.warframe.market/socket";
 pub const SUBPROTOCOL: &str = "wfm";
 /// Cloudflare, in front of the socket, answers a handshake with no `User-Agent` with a 403 page.
 pub const USER_AGENT: &str = concat!(
-    "TennoScope/",
+    "VoidLens/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/Nxssie/tennoscope)"
+    " (+https://github.com/Nxssie/voidlens)"
 );
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -20,9 +20,9 @@ const STATISTICS_URL: &str = "https://api.warframe.market/v1/items/";
 /// One item's statistics are a few tens of KiB; anything near this is not a statistics body.
 const MAX_STATISTICS_BYTES: u64 = 4 * 1024 * 1024;
 const USER_AGENT: &str = concat!(
-    "TennoScope/",
+    "VoidLens/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/Deftera186/tennoscope)"
+    " (+https://github.com/Nxssie/voidlens)"
 );
 
 /// Fewer days than this and a percentile means little.

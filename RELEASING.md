@@ -6,7 +6,7 @@ prueba y deja un **borrador** de release. Nada es público hasta que lo publicas
 
 ## Versión
 
-- Estable: `X.Y.Z` en `experiments/gpui-overlay/Cargo.toml`, tag `voidlens-vX.Y.Z`.
+- Estable: `X.Y.Z` en `voidlens/Cargo.toml`, tag `voidlens-vX.Y.Z`.
 - Candidata: misma versión base en `Cargo.toml` (o `X.Y.Z-rc1`), tag `voidlens-vX.Y.Z-rc1`. El
   workflow la marca como prerelease. Las candidatas no van a los PKGBUILD.
 
@@ -15,11 +15,11 @@ El workflow rechaza un tag que no coincida con la versión del crate.
 ## Preparar
 
 1. Parte de un `main` limpio y con Void Lens CI en verde en ese commit.
-2. Sube `version` en `experiments/gpui-overlay/Cargo.toml` y regenera su lock sin actualizar
+2. Sube `version` en `voidlens/Cargo.toml` y regenera su lock sin actualizar
    dependencias (GPUI y `libc` están fijados):
 
    ```sh
-   cd experiments/gpui-overlay
+   cd voidlens
    cargo update --workspace --offline
    git diff Cargo.lock   # solo debe cambiar la versión de voidlens
    ```
@@ -32,7 +32,7 @@ El workflow rechaza un tag que no coincida con la versión del crate.
    cargo test --locked
    cargo build --locked --release --bin voidlens
    cd ../..
-   packaging/voidlens/make-tarball.sh experiments/gpui-overlay/target/release/voidlens /tmp/voidlens-dist
+   packaging/voidlens/make-tarball.sh voidlens/target/release/voidlens /tmp/voidlens-dist
    packaging/voidlens/build-deb.sh --out /tmp/voidlens-dist
    ```
 
@@ -79,7 +79,7 @@ Publica solo cuando todo lo anterior pase. Después comprueba que las URL públi
 responden:
 
 ```sh
-curl -fsIL https://github.com/Nxssie/tennoscope/releases/download/voidlens-vX.Y.Z/voidlens-x86_64-linux.tar.gz
+curl -fsIL https://github.com/Nxssie/voidlens/releases/download/voidlens-vX.Y.Z/voidlens-x86_64-linux.tar.gz
 ```
 
 ## Después de publicar (solo estables)

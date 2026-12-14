@@ -11,7 +11,7 @@ const LINKS: [(&str, &str, &str); 4] = [
     (
         "repo",
         "CÓDIGO DE VOID LENS",
-        "https://github.com/Nxssie/tennoscope",
+        "https://github.com/Nxssie/voidlens",
     ),
     (
         "upstream",
@@ -26,7 +26,7 @@ const LINKS: [(&str, &str, &str); 4] = [
     (
         "issues",
         "INCIDENCIAS",
-        "https://github.com/Nxssie/tennoscope/issues",
+        "https://github.com/Nxssie/voidlens/issues",
     ),
 ];
 

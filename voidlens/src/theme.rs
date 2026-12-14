@@ -111,13 +111,13 @@ fn png(bytes: &'static [u8]) -> Arc<Image> {
 // The game's own currency icons. Bundled, so the chrome that says which metal a figure is in never
 // waits on the network.
 pub static PLATINUM_MARK: LazyLock<Arc<Image>> =
-    LazyLock::new(|| png(include_bytes!("../../../app/src/assets/platinum.png")));
+    LazyLock::new(|| png(include_bytes!("../assets/game/platinum.png")));
 pub static DUCAT_MARK: LazyLock<Arc<Image>> =
-    LazyLock::new(|| png(include_bytes!("../../../app/src/assets/ducats.png")));
+    LazyLock::new(|| png(include_bytes!("../assets/game/ducats.png")));
 
 macro_rules! parts {
     ($($file:literal),* $(,)?) => {
-        [$(($file, include_bytes!(concat!("../../../app/src/assets/parts/", $file)) as &'static [u8])),*]
+        [$(($file, include_bytes!(concat!("../assets/game/parts/", $file)) as &'static [u8])),*]
     };
 }
 static PART_ART: LazyLock<Vec<(&'static str, Arc<Image>)>> = LazyLock::new(|| {

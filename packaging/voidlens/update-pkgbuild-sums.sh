@@ -16,7 +16,7 @@ if [ "$#" -ne 1 ] || ! [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 version=$1
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-repo_url="${VOIDLENS_REPO_URL:-https://github.com/Nxssie/tennoscope}"
+repo_url="${VOIDLENS_REPO_URL:-https://github.com/Nxssie/voidlens}"
 tag="voidlens-v${version}"
 asset=voidlens-x86_64-linux.tar.gz
 
