@@ -1933,7 +1933,16 @@ impl Collection {
             .flex()
             .items_center()
             .cursor_pointer()
-            .when(!selected, |x| x.hover(|x| x.bg(rgb(palette().plate))))
+            .when(!selected, |x| {
+                x.hover(|x| match current() {
+                    // Over the theme's artwork a solid plate reads as a hole; a faint wash keeps
+                    // the art visible and still marks the piece under the pointer.
+                    Theme::Orbiter | Theme::Orokin => {
+                        x.bg(Hsla::from(rgb(palette().platinum)).opacity(0.06))
+                    }
+                    Theme::Tenno => x.bg(rgb(palette().plate)),
+                })
+            })
             .on_click(cx.listener(move |v, _, _, cx| {
                 v.selected = pos;
                 v.inspect(cx)
