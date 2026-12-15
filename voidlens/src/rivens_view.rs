@@ -5,7 +5,12 @@ use crate::{
     text_field::{FieldEvent, TextField},
 };
 use gpui::{prelude::*, *};
-use std::{fs, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::PathBuf,
+    sync::{Arc, mpsc},
+};
 
 struct Row {
     class: String,
@@ -92,7 +97,8 @@ fn load(dir: PathBuf, backend: Shared) -> Stock {
         let used = i.equipped().unwrap_or_default();
         stock.used += used;
         let raw = i.id().contains("/Raw");
-        let mut add = |detail, qty, used| {
+        let mut add = |mut detail: Detail, qty, used| {
+            detail.image=detail.image.map(|file|format!("https://raw.githubusercontent.com/WFCD/warframe-items/master/data/img/{file}")).or_else(||i.image_url().map(str::to_owned));
             stock.rows.push(Row {
                 class: i.name().into(),
                 rank: i.rank().unwrap_or_default(),
@@ -120,6 +126,9 @@ enum Mode {
     Transmute,
 }
 pub struct RivensView {
+    images: HashMap<String, Arc<Image>>,
+    requests: mpsc::Sender<String>,
+    requested: HashSet<String>,
     dir: PathBuf,
     backend: Shared,
     stock: Stock,
@@ -139,12 +148,34 @@ impl RivensView {
             cx.notify()
         })
         .detach();
+        let (requests, answers) = crate::thumbs::start(dir.clone());
+        cx.spawn(async move |this, cx| {
+            while let Ok((url, bytes)) = answers.recv().await {
+                if this
+                    .update(cx, |v, cx| {
+                        if let Some(image) = bytes.and_then(crate::thumbs::image) {
+                            v.images.insert(url, image);
+                            cx.notify();
+                        } else {
+                            v.requested.remove(&url);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
+            images: HashMap::new(),
+            requested: HashSet::new(),
+            requests,
             dir,
             backend,
             search,
             mode: Mode::Owned,
-            sort: 0,
+            sort: 2,
             page: 0,
             generation: 0,
             stock: Stock::default(),
@@ -166,6 +197,11 @@ impl RivensView {
             let stock = inventory.await;
             let _ = this.update(cx, |v, cx| {
                 if v.generation == generation {
+                    for url in stock.rows.iter().filter_map(|r| r.detail.image.as_ref()) {
+                        if v.requested.insert(url.clone()) {
+                            let _ = v.requests.send(url.clone());
+                        }
+                    }
                     v.stock = stock;
                     cx.notify()
                 }
@@ -259,7 +295,7 @@ impl Render for RivensView {
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.mode = m;
                         v.page = 0;
-                        v.sort = 0;
+                        v.sort = if m == Owned { 2 } else { 0 };
                         v.search.update(cx, |s, cx| s.clear(cx));
                         cx.notify()
                     })),
@@ -274,7 +310,15 @@ impl Render for RivensView {
         let (heading, info, labels) = match mode {
             Owned => (
                 format!("{total} Rivens · {} equipados", stock.used),
-                "Mediana semanal por arma y ciclos. Sincroniza para desglosar grupos antiguos. Una raya indica que falta información.",
+                if stock
+                    .rows
+                    .iter()
+                    .any(|r| !r.raw && r.detail.group.is_empty())
+                {
+                    "Inventario antiguo · Pulsa SINCRONIZAR con Warframe abierto para ver armas y atributos individuales."
+                } else {
+                    "Valores estimados para el arma base. La variante equipada puede cambiar los atributos. La mediana agrupa tiradas distintas."
+                },
                 ["Arma / clase", "Rango · ciclos", "Mediana", "Popularidad"],
             ),
             Market => (
@@ -352,10 +396,37 @@ impl Render for RivensView {
                     } else if r.raw {
                         "Velado".into()
                     } else if d.traits.is_empty() {
-                        "Sin detalle de atributos".into()
+                        if d.group.is_empty() {
+                            "Pendiente de sincronización".into()
+                        } else {
+                            "Sin atributos revelados".into()
+                        }
                     } else {
-                        d.traits.join("   ")
+                        d.traits
+                            .iter()
+                            .enumerate()
+                            .map(|(i, tag)| match d.values.get(i).and_then(Option::as_ref) {
+                                Some(value) => {
+                                    format!("{value} {}", tag.trim_start_matches(['+', '−']))
+                                }
+                                None => tag.clone(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join("    ·    ")
                     };
+                    if let Some(mr) = d.mastery {
+                        sub.push_str(&format!("   ·   MR {mr}"))
+                    }
+                    if let Some(pol) = d.polarity.as_deref() {
+                        let label = match pol {
+                            "AP_ATTACK" => "Madurai",
+                            "AP_DEFENSE" => "Vazarin",
+                            "AP_TACTIC" => "Naramon",
+                            "AP_ANY" => "Sin polaridad",
+                            other => other,
+                        };
+                        sub.push_str(&format!("   ·   {label}"));
+                    }
                     if r.used > 0 {
                         sub.push_str("   ·   Grupo con copias equipadas")
                     }
@@ -377,7 +448,7 @@ impl Render for RivensView {
                         [
                             name,
                             format!(
-                                "R{}  ·  {}",
+                                "Rango {}/8  ·  {}",
                                 r.rank,
                                 d.rolls.map(|r| r.to_string()).unwrap_or("—".into())
                             ),
@@ -385,6 +456,7 @@ impl Render for RivensView {
                             pop,
                         ],
                         sub,
+                        d.image.as_deref(),
                     ));
                 }
             }
@@ -415,6 +487,7 @@ impl Render for RivensView {
                                 pop,
                             ],
                             String::new(),
+                            None,
                         ))
                     }
                 }
@@ -429,6 +502,7 @@ impl Render for RivensView {
                             0.,
                             [kind.into(), a.into(), b.into(), result.into()],
                             String::new(),
+                            None,
                         ))
                     }
                 }
@@ -457,6 +531,7 @@ impl Render for RivensView {
                             u.to_string(),
                         ],
                         String::new(),
+                        None,
                     ))
                 }
             }
@@ -465,15 +540,14 @@ impl Render for RivensView {
             rows.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1[0].cmp(&b.1[0])));
         }
         let size = (((f32::from(window.viewport_size().height) - 365.)
-            / if mode == Owned { 54. } else { 34. }) as usize)
+            / if mode == Owned { 86. } else { 34. }) as usize)
             .max(3);
         let pages = rows.len().div_ceil(size).max(1);
         self.page = self.page.min(pages - 1);
-        let mut table =
-            div()
-                .flex()
-                .flex_col()
-                .child(line(labels.map(String::from), String::new(), true));
+        let mut table = div().flex().flex_col().child(
+            line(labels.map(String::from), String::new(), true)
+                .when(mode == Owned, |r| r.ml(px(84.))),
+        );
         if rows.is_empty() {
             table = table.child(
                 mark(
@@ -491,8 +565,36 @@ impl Render for RivensView {
                 .mt(px(16.)),
             )
         }
-        for (_, cols, sub) in rows.into_iter().skip(self.page * size).take(size) {
-            table = table.child(line(cols, sub, false))
+        for (_, cols, sub, url) in rows.into_iter().skip(self.page * size).take(size) {
+            let item = line(cols, sub, false);
+            table = if mode == Owned {
+                let art = div()
+                    .flex_none()
+                    .size(px(76.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(p.plate));
+                let art = match url.and_then(|k| self.images.get(k)) {
+                    Some(image) => art.child(
+                        img(image.clone())
+                            .size(px(72.))
+                            .object_fit(ObjectFit::Contain),
+                    ),
+                    None => art.child(mark("RIVEN", 11., p.platinum_dim)),
+                };
+                table.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_h(px(82.))
+                        .child(art)
+                        .child(item.flex_1().min_w_0()),
+                )
+            } else {
+                table.child(item)
+            }
         }
         let footer = div()
             .flex()

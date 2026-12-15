@@ -360,7 +360,11 @@ pub fn sync(dir: &Path, shared: &Shared) -> SyncOutcome {
             drop(backend);
             if let Some(body) = body
                 && let Err(e) = crate::rivens::save(dir, at, &body, |path| {
-                    catalog.resolve(path).map(|item| item.name().to_owned())
+                    catalog.resolve(path).map(|item| crate::rivens::Weapon {
+                        name: item.name().to_owned(),
+                        image: item.image_name().map(str::to_owned),
+                        disposition: catalog.riven_disposition(path),
+                    })
                 })
             {
                 log::warn!("Error al guardar Rivens: {e}");

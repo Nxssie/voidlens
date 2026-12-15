@@ -70,8 +70,8 @@ En reposo, sin la presencia de warframe.market activada, Void Lens no mantiene c
 
 ## Qué guarda en disco
 
-- **Rivens** en `rivens.json` con fecha de la sincronización, clase, rango, arma, ciclos y nombres
-  de atributos. Se extraen del inventario ya recibido, sin guardar identificadores de instancia.
+- **Rivens** en `rivens.json` con fecha de la sincronización, clase, rango, arma, nombre de la imagen, ciclos, maestría, polaridad,
+  atributos y valores estimados. Se extraen del inventario ya recibido, sin guardar identificadores de instancia.
   `weekly-rivens.json` contiene las estadísticas públicas y se reutiliza durante 24 horas.
 
 Todo en `${XDG_DATA_HOME:-~/.local/share}/voidlens`. Void Lens deja la carpeta con permisos

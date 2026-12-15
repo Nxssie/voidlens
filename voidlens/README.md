@@ -98,7 +98,10 @@ ya estaba abierta.
 ### Rivens
 
 **Mis Rivens** permite ordenar por rango, popularidad o mediana semanal. Los inventarios antiguos
-agrupan copias por clase y rango hasta la próxima sincronización. **Ventas PC** consulta las
+agrupan copias por clase y rango hasta la próxima sincronización. Las ilustraciones y la disposición
+proceden del catálogo WFCD. Los valores estimados usan el rango del mod, la disposición del arma
+base y los [coeficientes de RivenParser](https://github.com/calamity-inc/warframe-riven-info/blob/senpai/RivenParser.js).
+Si falta un coeficiente, solo aparece el nombre del atributo. **Ventas PC** consulta las
 [estadísticas de DE](https://www-static.warframe.com/repos/weeklyRivensPC.json) por arma y por
 presencia de ciclos. El índice de popularidad es relativo. Los precios agrupan tiradas distintas.
 

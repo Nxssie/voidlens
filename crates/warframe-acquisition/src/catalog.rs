@@ -58,6 +58,7 @@ pub enum CatalogError {
 
 #[derive(Clone, Debug, Default)]
 pub struct CatalogIndex {
+    dispositions: BTreeMap<String, f64>,
     items: BTreeMap<String, CatalogMetadata>,
     recipes: BTreeMap<String, Recipe>,
     part_parents: BTreeMap<String, (String, usize)>,
@@ -197,6 +198,10 @@ pub fn holding_matches_reward(held_name: &str, reward_name: &str) -> bool {
 }
 
 impl CatalogIndex {
+    pub fn riven_disposition(&self, path: &str) -> Option<f64> {
+        self.dispositions.get(path).copied()
+    }
+
     pub fn from_wfcd_json(bytes: &[u8]) -> Result<Self, CatalogError> {
         let raw: Vec<WfcdItem> =
             serde_json::from_slice(bytes).map_err(|_| CatalogError::InvalidJson)?;
@@ -207,6 +212,9 @@ impl CatalogIndex {
             // inventory paths. They are useful to other consumers, but not to this index.
             if !valid_unique_name(&item.unique_name) {
                 continue;
+            }
+            if let Some(disposition) = item.omega_attenuation.filter(|d| *d > 0.0) {
+                index.dispositions.insert(item.unique_name.clone(), disposition);
             }
             let category = classify_item(item);
             index.insert(
@@ -522,6 +530,7 @@ impl CatalogIndex {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WfcdItem {
+    omega_attenuation: Option<f64>,
     unique_name: String,
     name: String,
     #[serde(rename = "type", default)]

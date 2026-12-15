@@ -8,7 +8,12 @@ pub fn is_riven(id: &str) -> bool {
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Detail {
+    pub image: Option<String>,
+    pub mastery: Option<u64>,
+    pub values: Vec<Option<String>>,
+    pub polarity: Option<String>,
     pub group: String,
     pub weapon: Option<String>,
     pub rolls: Option<u64>,
@@ -20,7 +25,65 @@ pub struct Snapshot {
     pub mods: Vec<Detail>,
 }
 
-fn parse(body: &[u8], name: impl Fn(&str) -> Option<String>) -> Option<Vec<Detail>> {
+pub struct Weapon {
+    pub name: String,
+    pub image: Option<String>,
+    pub disposition: Option<f64>,
+}
+
+// Base coefficients and roll scaling from the community RivenParser data:
+// https://github.com/calamity-inc/warframe-riven-info/blob/senpai/RivenParser.js
+fn estimate(
+    id: &str,
+    f: &Value,
+    tag: &str,
+    roll: u64,
+    negative: bool,
+    disposition: f64,
+) -> Option<String> {
+    static BASES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../assets/riven-bases.json"))
+            .expect("valid Riven coefficients")
+    });
+    let base = BASES[id.rsplit('/').next()?][tag].as_f64()?;
+    let positives = f["buffs"].as_array()?.len();
+    let negatives = f["curses"].as_array().map_or(0, Vec::len);
+    if roll > 0x3fff_ffff || negatives > 1 {
+        return None;
+    }
+    let scale = match (positives, negative) {
+        (2, true) => -0.33,
+        (3, true) => -0.5,
+        (2, false) => 0.66,
+        (3, false) => 0.5,
+        _ => return None,
+    };
+    let boost = if !negative && negatives == 1 {
+        1.25
+    } else {
+        1.0
+    };
+    let rank = f["lvl"].as_u64().unwrap_or_default();
+    if rank > 8 {
+        return None;
+    }
+    let value = base
+        * 15.0
+        * disposition
+        * scale
+        * boost
+        * (rank + 1) as f64
+        * (0.9 + 0.2 * roll as f64 / 1073741823.0);
+    Some(match tag {
+        "ComboDurationMod" => format!("{value:+.1} s"),
+        "WeaponMeleeRangeIncMod" => format!("{value:+.1} m"),
+        "WeaponMeleeComboInitialBonusMod" => format!("{value:+.1}"),
+        _ if tag.contains("FactionDamage") => format!("×{:.2}", 1.0 + value),
+        _ => format!("{:+.1} %", 100.0 * value),
+    })
+}
+
+fn parse(body: &[u8], name: impl Fn(&str) -> Option<Weapon>) -> Option<Vec<Detail>> {
     let data: Value = serde_json::from_slice(body).ok()?;
     Some(
         data["Upgrades"]
@@ -40,10 +103,25 @@ fn parse(body: &[u8], name: impl Fn(&str) -> Option<String>) -> Option<Vec<Detai
                     fp
                 };
                 let rank = f["lvl"].as_u64().unwrap_or_default();
+                let weapon = f["compat"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .and_then(&name);
+                let mut values = Vec::new();
                 let mut traits = Vec::new();
                 for (key, sign) in [("buffs", "+"), ("curses", "−")] {
                     for entry in f[key].as_array().into_iter().flatten() {
                         if let Some(tag) = entry["Tag"].as_str() {
+                            values.push(entry["Value"].as_u64().and_then(|roll| {
+                                estimate(
+                                    id,
+                                    f,
+                                    tag,
+                                    roll,
+                                    key == "curses",
+                                    weapon.as_ref()?.disposition?,
+                                )
+                            }));
                             traits.push(format!("{sign}{}", stat(tag, id.contains("Melee"))))
                         }
                     }
@@ -54,10 +132,11 @@ fn parse(body: &[u8], name: impl Fn(&str) -> Option<String>) -> Option<Vec<Detai
                     } else {
                         format!("{id}#{rank}")
                     },
-                    weapon: f["compat"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .and_then(&name),
+                    image: weapon.as_ref().and_then(|w| w.image.clone()),
+                    weapon: weapon.map(|w| w.name),
+                    mastery: f["lvlReq"].as_u64().filter(|v| *v > 0),
+                    polarity: f["pol"].as_str().map(str::to_owned),
+                    values,
                     rolls: f["rerolls"].as_u64(),
                     traits,
                 })
@@ -71,7 +150,7 @@ fn write(dir: &Path, file: &str, data: &impl Serialize) -> Result<()> {
     fs::rename(tmp, dir.join(file))?;
     Ok(())
 }
-pub fn save(dir: &Path, at: i64, body: &[u8], name: impl Fn(&str) -> Option<String>) -> Result<()> {
+pub fn save(dir: &Path, at: i64, body: &[u8], name: impl Fn(&str) -> Option<Weapon>) -> Result<()> {
     let mods = parse(body, name).unwrap_or_default();
     write(dir, "rivens.json", &Snapshot { at, mods })
 }
@@ -268,12 +347,33 @@ mod tests {
     use super::*;
     #[test]
     fn individual() {
-        let rows=parse(br#"{"Upgrades":[{"ItemType":"/Lotus/Upgrades/Mods/Randomized/AverageRandomMod","UpgradeFingerprint":"{\"lvl\":8,\"compat\":\"A\",\"rerolls\":2,\"curses\":[{\"Tag\":\"WeaponZoomMod\"}]}"},{"ItemType":"/Lotus/Upgrades/Mods/Randomized/AverageRandomMod","UpgradeFingerprint":{"lvl":8,"compat":"B"}},{"ItemType":"regular"}]}"#,|s|Some(s.into())).unwrap();
+        let rows=parse(br#"{"Upgrades":[{"ItemType":"/Lotus/Upgrades/Mods/Randomized/AverageRandomMod","UpgradeFingerprint":"{\"lvl\":8,\"compat\":\"A\",\"rerolls\":2,\"curses\":[{\"Tag\":\"WeaponZoomMod\"}]}"},{"ItemType":"/Lotus/Upgrades/Mods/Randomized/AverageRandomMod","UpgradeFingerprint":{"lvl":8,"compat":"B"}},{"ItemType":"regular"}]}"#,|s|Some(Weapon{name:s.into(),image:None,disposition:None})).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].traits, ["−Zoom"]);
         assert!(rows[0].group.ends_with("#8"));
         assert_eq!(rows[1].weapon.as_deref(), Some("B"));
         assert_eq!(rows[1].rolls, None);
+    }
+    #[test]
+    fn individual_stats_use_weapon_disposition_and_mod_rank() {
+        let body=br#"{"Upgrades":[{"ItemType":"/Lotus/Upgrades/Mods/Randomized/LotusRifleRandomModRare","UpgradeFingerprint":{"compat":"rifle","lvl":8,"lvlReq":12,"pol":"AP_ATTACK","buffs":[{"Tag":"WeaponCritChanceMod","Value":1073741823},{"Tag":"WeaponFireDamageMod","Value":0}]}}]}"#;
+        let rows = parse(body, |_| {
+            Some(Weapon {
+                name: "Braton".into(),
+                image: Some("Braton.png".into()),
+                disposition: Some(1.2),
+            })
+        })
+        .unwrap();
+        let d = &rows[0];
+        assert_eq!(d.weapon.as_deref(), Some("Braton"));
+        assert_eq!(d.image.as_deref(), Some("Braton.png"));
+        assert_eq!(d.mastery, Some(12));
+        assert_eq!(d.values[0].as_deref(), Some("+196.0 %"));
+        assert_eq!(d.traits[1], "+Calor");
+        let unknown = parse(body, |_| None).unwrap();
+        assert_eq!(unknown[0].values, [None, None]);
+        assert_eq!(unknown[0].traits, d.traits);
     }
     #[test]
     fn weekly() {
