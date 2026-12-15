@@ -17,6 +17,14 @@ mod riven_card;
 #[path = "riven_compare.rs"]
 mod riven_compare;
 
+// Manual watchlist (Dec 2026). Associations from DE updates 34, 35 and 36.
+// These are candidates, never a release schedule.
+const PRIME_WATCH: &[(&str, &[&str])] = &[
+    ("Dagath", &["Dorrclave"]),
+    ("Qorvex", &["Mandonel"]),
+    ("Jade", &["Harmony", "Cantare", "Evensong"]),
+];
+
 struct Row {
     class: String,
     rank: u32,
@@ -152,6 +160,19 @@ impl Row {
             other => other,
         })
     }
+    fn prime_candidate(&self) -> Option<&'static str> {
+        if self.raw {
+            return None;
+        }
+        let name = self.detail.weapon.as_deref()?.trim();
+        PRIME_WATCH.iter().find_map(|(frame, weapons)| {
+            weapons
+                .iter()
+                .any(|w| w.eq_ignore_ascii_case(name))
+                .then_some(*frame)
+        })
+    }
+
     fn matches_query(&self, q: &str) -> bool {
         let q = normalize(q);
         if q.is_empty() {
@@ -167,6 +188,9 @@ impl Row {
             self.metadata(),
             self.detail.traits.join(" "),
         );
+        if let Some(frame) = self.prime_candidate() {
+            hay.push_str(&format!(" posible prime {frame}"));
+        }
         hay.push(' ');
         hay.push_str(
             &recipes
@@ -274,6 +298,7 @@ pub struct RivensView {
     status: String,
     search: Entity<TextField>,
     mode: Mode,
+    only_prime_candidates: bool,
     only_splices: bool,
     page: usize,
     generation: u64,
@@ -331,6 +356,7 @@ impl RivensView {
             backend,
             search,
             mode: Mode::Owned,
+            only_prime_candidates: false,
             only_splices: false,
             page: 0,
             generation: 0,
@@ -419,6 +445,9 @@ impl RivensView {
             .iter()
             .enumerate()
             .filter(|(_, row)| {
+                if self.only_prime_candidates && row.prime_candidate().is_none() {
+                    return false;
+                }
                 if self.only_splices && row.suggestions().is_empty() {
                     return false;
                 }
@@ -575,6 +604,10 @@ impl RivensView {
 
     fn toggle_splices(&mut self, cx: &mut Context<Self>) {
         self.only_splices = !self.only_splices;
+        self.filters_changed(cx);
+    }
+
+    fn filters_changed(&mut self, cx: &mut Context<Self>) {
         self.page = 0;
         self.ensure_selection(cx);
         if self.compare {
@@ -584,14 +617,10 @@ impl RivensView {
     }
 
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
+        self.only_prime_candidates = false;
         self.only_splices = false;
         self.search.update(cx, |s, cx| s.clear(cx));
-        self.page = 0;
-        self.ensure_selection(cx);
-        if self.compare {
-            self.sync_compare(cx);
-        }
-        cx.notify();
+        self.filters_changed(cx);
     }
 
     fn step_owned(&mut self, delta: i32, cx: &mut Context<Self>) {
@@ -1630,7 +1659,16 @@ impl RivensView {
                 )
                 .truncate(),
             )
-            .child(upper(row.kind_spanish(), 9.5, p.platinum_deep).truncate())
+            .child(if row.prime_candidate().is_some() {
+                upper(
+                    format!("Posible Prime · {}", row.kind_spanish()),
+                    9.5,
+                    p.gold,
+                )
+                .truncate()
+            } else {
+                upper(row.kind_spanish(), 9.5, p.platinum_deep).truncate()
+            })
             .child(plain(meta, if compact { 10.5 } else { 11.2 }, p.platinum_dim).truncate())
             .child(bottom);
         div()
@@ -1846,6 +1884,31 @@ impl RivensView {
                 .on_click(cx.listener(|v, _, window, cx| {
                     window.focus(&v.focus);
                     v.toggle_splices(cx);
+                })),
+            )
+            .child(
+                chip_button(
+                    "prime-watch",
+                    if self.only_prime_candidates {
+                        "✓ Posible Prime"
+                    } else {
+                        "Posible Prime"
+                    },
+                    Some(
+                        self.stock
+                            .rows
+                            .iter()
+                            .filter(|r| r.prime_candidate().is_some())
+                            .map(|r| r.qty)
+                            .sum::<u32>()
+                            .to_string(),
+                    ),
+                    self.only_prime_candidates,
+                )
+                .on_click(cx.listener(|v, _, window, cx| {
+                    window.focus(&v.focus);
+                    v.only_prime_candidates = !v.only_prime_candidates;
+                    v.filters_changed(cx);
                 })),
             )
             .child(sort_group)
@@ -2536,7 +2599,8 @@ impl RivensView {
                             .whitespace_normal()
                             .w_full(),
                         )
-                        .child(badges),
+                        .child(badges)
+                        .when_some(row.prime_candidate(), |col,frame| col.child(note(format!("Posible Prime · Arma asociada a {frame}. Revisa los anuncios de DE antes de vender. Sin confirmar."),12.,p.gold))),
                 )
                 .child(div().flex().flex_col().w_full().child(facts).child(attrs))
                 .when(!row.raw && row.detail.weapon.is_some(), |c| {
@@ -2766,6 +2830,18 @@ impl RivensView {
                         p.platinum_deep,
                     ))),
             )
+            .when(self.only_prime_candidates, |g| {
+                let list = PRIME_WATCH
+                    .iter()
+                    .map(|(frame, weapons)| format!("{frame}: {}", weapons.join(", ")))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                g.child(div().flex_none().px(px(10.)).py(px(6.)).child(note(
+                    format!("Candidatas sin confirmar · dic 2026\n{list}"),
+                    12.,
+                    p.platinum_dim,
+                )))
+            })
             .child(grid);
         let inspector = self.render_inspector(&visible, width, height, compact, tight, cx);
         div()
@@ -3225,6 +3301,18 @@ mod tests {
             single: true,
             detail: Detail::default(),
         }
+    }
+    #[test]
+    fn prime_watch_matches_known_base_weapons_only() {
+        let mut r = rifle();
+        assert_eq!(r.prime_candidate(), None);
+        r.detail.weapon = Some("Harmony Prime".into());
+        assert_eq!(r.prime_candidate(), None);
+        r.detail.weapon = Some(" harmony ".into());
+        assert_eq!(r.prime_candidate(), Some("Jade"));
+        assert!(r.matches_query("jade") && r.matches_query("posible prime"));
+        r.raw = true;
+        assert_eq!(r.prime_candidate(), None);
     }
     #[test]
     fn same_riven_can_offer_three_splices() {
