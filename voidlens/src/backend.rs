@@ -306,15 +306,12 @@ pub fn sync(dir: &Path, shared: &Shared) -> SyncOutcome {
     };
     let (transport, body) = crate::loadouts::Keeping::new(transport);
     let attempt = InventoryAcquirer::new(&procfs, &procfs, transport).acquire(&catalog);
-    let loadouts = body
-        .lock()
-        .ok()
-        .and_then(|mut body| body.take())
-        .and_then(|body| {
-            crate::loadouts::parse(&body, |path| {
-                catalog.resolve(path).map(|item| item.name().to_owned())
-            })
-        });
+    let body = body.lock().ok().and_then(|mut body| body.take());
+    let loadouts = body.as_deref().and_then(|body| {
+        crate::loadouts::parse(body, |path| {
+            catalog.resolve(path).map(|item| item.name().to_owned())
+        })
+    });
     if let Some(loadouts) = &loadouts {
         if let Err(error) = crate::loadouts::save(dir, loadouts) {
             log::warn!("No se pudieron guardar las configuraciones: {error}");
@@ -350,13 +347,24 @@ pub fn sync(dir: &Path, shared: &Shared) -> SyncOutcome {
         backend.loadouts = loadouts;
         backend.loadouts_at = Some(std::time::Instant::now());
     }
-    let _ = backend
+    let at = meta.observed_at().unix_seconds();
+    let committed = backend
         .core
         .finish_inventory_refresh(attempt.map(|r| (r, meta)), Some((source, fetched)));
     match (synced, failure) {
         (Some((entries, parts)), _) => {
+            if let Err(e) = committed {
+                return SyncOutcome::Failed(e.to_string());
+            }
             backend.synced_pid = pid;
             drop(backend);
+            if let Some(body) = body
+                && let Err(e) = crate::rivens::save(dir, at, &body, |path| {
+                    catalog.resolve(path).map(|item| item.name().to_owned())
+                })
+            {
+                log::warn!("Error al guardar Rivens: {e}");
+            }
             match crate::store::replace_synced(dir, &parts) {
                 Ok(()) => SyncOutcome::Synced {
                     entries,

@@ -95,6 +95,18 @@ imprime lo mismo en la terminal.
 Solo corre una copia por carpeta de datos: abrir Void Lens otra vez trae al frente la ventana que
 ya estaba abierta.
 
+### Rivens
+
+**Mis Rivens** permite ordenar por rango, popularidad o mediana semanal. Los inventarios antiguos
+agrupan copias por clase y rango hasta la próxima sincronización. **Ventas PC** consulta las
+[estadísticas de DE](https://www-static.warframe.com/repos/weeklyRivensPC.json) por arma y por
+presencia de ciclos. El índice de popularidad es relativo. Los precios agrupan tiradas distintas.
+
+**Empalme** permite buscar parejas de atributos del mismo Riven y su resultado fijo.
+La lista personal sugiere combinaciones cuando reconoce los atributos. **Transmutación** cuenta
+lotes teóricos de cuatro de una clase sin descontar equipados ni consumibles. Confirma la
+compatibilidad en el juego. Void Lens no modifica los mods.
+
 ### Steam y `VOIDLENS_EE_LOG`
 
 El watcher busca `EE.log` en las rutas habituales de Steam y en la de Flatpak:

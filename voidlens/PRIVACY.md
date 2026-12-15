@@ -56,6 +56,7 @@ nonce.
 
 | Destino | Para qué | Qué envía |
 |---|---|---|
+| `www-static.warframe.com` | Estadísticas semanales de Rivens para PC al abrir la pestaña | Nada del jugador |
 | `api.warframestat.us` | Catálogo de objetos | Nada del jugador |
 | `raw.githubusercontent.com` (WFCD) | Reliquias, nodos del mapa estelar y miniaturas | Nada del jugador |
 | `relics.run` | Resumen diario de precios | Nada del jugador |
@@ -68,6 +69,10 @@ nonce.
 En reposo, sin la presencia de warframe.market activada, Void Lens no mantiene conexiones abiertas.
 
 ## Qué guarda en disco
+
+- **Rivens** en `rivens.json` con fecha de la sincronización, clase, rango, arma, ciclos y nombres
+  de atributos. Se extraen del inventario ya recibido, sin guardar identificadores de instancia.
+  `weekly-rivens.json` contiene las estadísticas públicas y se reutiliza durante 24 horas.
 
 Todo en `${XDG_DATA_HOME:-~/.local/share}/voidlens`. Void Lens deja la carpeta con permisos
 `700` en cada arranque, así que otros usuarios del equipo no pueden entrar en ella. La lista completa de archivos está en el

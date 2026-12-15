@@ -32,6 +32,8 @@ mod relics_view;
 mod report;
 mod reward_capture;
 mod reward_set;
+mod rivens;
+mod rivens_view;
 mod settings;
 mod settings_view;
 mod store;

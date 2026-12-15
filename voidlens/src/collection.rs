@@ -105,7 +105,7 @@ impl Part {
     /// Copies beyond the one kept. Resource stacks and relics are counted, not duplicated: a
     /// stack of Endo has no copy to spare, and relics have their own tab.
     fn spare(&self) -> u32 {
-        if self.stacks() {
+        if self.stacks() || self.name.ends_with(" Riven Mod") {
             return 0;
         }
         self.quantity.saturating_sub(1)
@@ -143,6 +143,7 @@ enum Tab {
     Market,
     Arsenal,
     Relics,
+    Rivens,
 }
 /// The finer filters of the INVENTARIO tab. Each narrows on its own and they combine.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -243,6 +244,7 @@ pub struct Collection {
     arsenal: Entity<ArsenalView>,
     /// The RELIQUIAS tab: the relic planner.
     relics: Entity<RelicsView>,
+    rivens: Entity<crate::rivens_view::RivensView>,
     /// The loadout hint over the game, while one is up, and the serial that retires it.
     hint: Option<WindowHandle<HintSlip>>,
     hint_serial: u64,
@@ -392,6 +394,8 @@ impl Collection {
         cx.observe(&market, |_, _, cx| cx.notify()).detach();
         let arsenal = cx.new(|_| ArsenalView::new(dir.clone(), backend.clone()));
         let relics = cx.new(|cx| RelicsView::new(dir.clone(), backend.clone(), cx));
+        let rivens =
+            cx.new(|cx| crate::rivens_view::RivensView::new(dir.clone(), backend.clone(), cx));
         cx.observe(&relics, |_, _, cx| cx.notify()).detach();
         let auto_check = backend.lock().settings.check_updates;
         let updater = updater::start(auto_check, cx);
@@ -445,6 +449,7 @@ impl Collection {
             marks: HashMap::new(),
             inventory,
             relics,
+            rivens,
             market,
             arsenal,
             hint: None,
@@ -485,6 +490,10 @@ impl Collection {
                 self.tab = Tab::Relics;
                 self.relics.update(cx, |relics, cx| relics.refresh(cx));
             }
+            "rivens" => {
+                self.tab = Tab::Rivens;
+                self.rivens.update(cx, |rivens, cx| rivens.refresh(cx));
+            }
             "diagnostics" => self.screen = Some(Screen::Diagnostics),
             "settings" => self.screen = Some(Screen::Settings),
             "about" => self.screen = Some(Screen::About),
@@ -509,6 +518,9 @@ impl Collection {
                 self.sync_line =
                     format!("Inventario sincronizado · {parts} piezas Prime de {entries} objetos");
                 self.reload(cx);
+                if self.tab == Tab::Rivens {
+                    self.rivens.update(cx, |v, cx| v.refresh(cx));
+                }
             }
             BackendEvent::Synced(SyncOutcome::Refused(reason)) => self.sync_line = reason.into(),
             BackendEvent::Synced(SyncOutcome::Failed(error)) => {
@@ -931,7 +943,9 @@ impl Collection {
             parts.push(Part {
                 name: item.name().to_owned(),
                 quantity: item.quantity(),
-                price: item.platinum(),
+                price: item
+                    .platinum()
+                    .filter(|_| !crate::rivens::is_riven(item.id())),
                 ducats: Row::ducats(item).filter(|d| *d > 0),
                 advice: old.as_ref().and_then(|o| o.advice.clone()),
                 loading: old.as_ref().is_some_and(|o| o.loading),
@@ -943,7 +957,8 @@ impl Collection {
                 mastered: item.mastered(),
                 rank,
                 equipped: Row::equipped(item),
-                priceable: item.priceable().then(|| item.id().to_owned()),
+                priceable: (item.priceable() && !crate::rivens::is_riven(item.id()))
+                    .then(|| item.id().to_owned()),
                 lowest: old.as_ref().and_then(|o| o.lowest),
             });
         }
@@ -1744,6 +1759,7 @@ impl Collection {
             ("market", "Mercado", Tab::Market),
             ("arsenal", "Arsenal", Tab::Arsenal),
             ("relics", "Reliquias", Tab::Relics),
+            ("rivens", "Rivens", Tab::Rivens),
         ]
         .map(|(id, label, tab)| {
             let active = self.screen.is_none() && self.tab == tab;
@@ -1752,6 +1768,14 @@ impl Collection {
                 Tab::Market => self.market.read(cx).badge(),
                 Tab::Arsenal => self.arsenal.read(cx).count(),
                 Tab::Relics => self.relics.read(cx).count(),
+                Tab::Rivens => self
+                    .inventory
+                    .read(cx)
+                    .items()
+                    .iter()
+                    .filter(|i| crate::rivens::is_riven(i.id()))
+                    .map(|i| i.quantity() as usize)
+                    .sum(),
             };
             navigation_tab(id, active)
                 .child(
@@ -1792,6 +1816,10 @@ impl Collection {
                         Tab::Relics => {
                             window.focus(&v.focus);
                             v.relics.update(cx, |relics, cx| relics.refresh(cx));
+                        }
+                        Tab::Rivens => {
+                            window.focus(&v.focus);
+                            v.rivens.update(cx, |rivens, cx| rivens.refresh(cx));
                         }
                         // The market's own fields take focus when it is shown.
                         Tab::Market => {
@@ -2785,6 +2813,16 @@ impl Render for Collection {
                                 .pt(px(22.))
                                 .pb(px(32.))
                                 .child(self.relics.clone()),
+                        )
+                    })
+                    .when(self.screen.is_none() && self.tab == Tab::Rivens, |sheet| {
+                        sheet.child(
+                            div()
+                                .w_full()
+                                .px(px(32.))
+                                .pt(px(22.))
+                                .pb(px(32.))
+                                .child(self.rivens.clone()),
                         )
                     })
                     .when(self.screen.is_none() && self.tab == Tab::Market, |sheet| {
