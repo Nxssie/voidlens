@@ -135,29 +135,32 @@ fn preset_cell(preset: &Preset, equipped: bool) -> Div {
                 }),
         )
         .child(mark(title, 19., palette().platinum))
-        .child(register(
+        .child(mark(
             preset.warframe.clone().unwrap_or_else(|| "—".into()),
-            10.,
+            14.,
             palette().platinum_dim,
         ))
-        .child(register(preset.weapons(), 9., palette().platinum_deep))
+        .child(mark(preset.weapons(), 13., palette().platinum_deep))
 }
 
 impl Render for ArsenalView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (loadouts, rules) = {
             let backend = self.backend.lock();
             (backend.loadouts.clone(), backend.rules.clone())
         };
-        let mut sheet = div().flex().flex_col().gap(px(18.)).child(
+        let width = f32::from(window.viewport_size().width);
+        let columns =
+            (((width - navigation_width(width) - 64.) / 265.).floor() as usize).clamp(2, 4);
+        let mut sheet = div().flex().flex_col().gap(px(14.)).child(
             div()
                 .flex()
                 .items_end()
                 .justify_between()
                 .gap(px(32.))
-                .child(mark("ARSENAL", 44., palette().platinum))
+                .child(title("Arsenal", 30.))
                 .child(div().max_w(px(380.)).child(prose(
-                    "Tus configuraciones guardadas y cuál usas en cada tipo de misión. Al elegir un nodo, Void Lens te dice cuál toca; nunca la cambia por ti.",
+                    "Al elegir un nodo verás la configuración sugerida. El cambio se hace en el juego.",
                 ))),
         );
         if loadouts.presets.is_empty() {
@@ -171,12 +174,12 @@ impl Render for ArsenalView {
             .gap(px(1.))
             .p(px(1.))
             .bg(rgb(palette().rule));
-        for line in loadouts.presets.chunks(4) {
+        for line in loadouts.presets.chunks(columns) {
             let mut row = div().flex().gap(px(1.));
             for preset in line {
                 row = row.child(preset_cell(preset, loadouts.current == Some(preset.slot)));
             }
-            for _ in line.len()..4 {
+            for _ in line.len()..columns {
                 row = row.child(div().flex_1().bg(rgb(palette().touchstone)));
             }
             grid = grid.child(row);
@@ -187,9 +190,9 @@ impl Render for ArsenalView {
                 .flex()
                 .items_end()
                 .justify_between()
-                .child(mark("POR TIPO DE MISIÓN", 24., palette().platinum))
+                .child(mark("Configuración por misión", 21., palette().platinum))
                 .child(div().max_w(px(380.)).child(prose(
-                    "Fíjala con las flechas. La regla de la facción va antes que la del tipo. AUTO vuelve a lo aprendido en versiones anteriores, si lo hay; ya no se aprende de cada misión.",
+                    "Usa las flechas para fijar una configuración. La facción tiene prioridad. AUTO recupera la sugerencia guardada.",
                 ))),
         );
         let mut table = div()

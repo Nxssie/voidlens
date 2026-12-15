@@ -4,6 +4,17 @@ pub use crate::theme::{Theme, apply, current, palette};
 use gpui::{prelude::*, *};
 use std::sync::{Arc, LazyLock};
 
+/// Space taken by the navigation rail. Compact windows use a horizontal tab strip.
+pub fn navigation_width(viewport: f32) -> f32 {
+    if viewport >= 1300. {
+        176.
+    } else if viewport >= 1100. {
+        144.
+    } else {
+        0.
+    }
+}
+
 pub fn backdrop() -> Div {
     static ORBITER: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(
@@ -91,10 +102,17 @@ pub fn hallmark(text: impl Into<SharedString>, color: u32, ground: impl Into<Hsl
         .bg(ground.into())
 }
 pub fn stamp(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    action_stamp(id, text, true)
+}
+
+pub fn action_stamp(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    enabled: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
-        .cursor_pointer()
         .px(px(12.))
         .py(px(8.))
         .bg(rgb(palette().plate))
@@ -107,12 +125,13 @@ pub fn stamp(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Statefu
         .text_color(rgb(palette().platinum))
         .whitespace_nowrap()
         .child(text.into())
-        // GPUI does not carry a hover text colour down to the label, so a gold fill left light
-        // text on gold. The hover lifts the plate and lights the edge; the label keeps its ink.
-        .hover(|style| {
-            style
-                .bg(rgb(palette().raised))
-                .border_color(rgb(palette().gold))
+        .when(!enabled, |b| b.opacity(0.5).cursor_default())
+        .when(enabled, |b| {
+            b.cursor_pointer().hover(|style| {
+                style
+                    .bg(rgb(palette().raised))
+                    .border_color(rgb(palette().gold))
+            })
         })
 }
 

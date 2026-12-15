@@ -168,6 +168,7 @@ fn chip(id: impl Into<ElementId>, label: &'static str, on: bool) -> Stateful<Div
         } else {
             palette().rule_control
         }))
+        .hover(|style| style.border_color(rgb(palette().gold)))
         .child(register(
             label,
             9.,
@@ -394,21 +395,24 @@ impl RelicsView {
 impl Render for RelicsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Masthead, title, filters, table head and pager; a row stands 37 px.
-        let height = f32::from(window.viewport_size().height) - 500.;
-        let rows = ((height.max(0.) / 37.).floor() as usize).clamp(10, 60);
+        let width = f32::from(window.viewport_size().width);
+        let content_width = width - navigation_width(width) - 64.;
+        let height = f32::from(window.viewport_size().height)
+            - if content_width < 1300. { 420. } else { 372. };
+        let rows = ((height.max(0.) / 37.).floor() as usize).clamp(3, 60);
         if rows != self.page_size {
             self.page = self.page * self.page_size / rows;
             self.page_size = rows;
         }
-        let mut sheet = div().flex().flex_col().gap(px(18.)).child(
+        let mut sheet = div().flex().flex_col().gap(px(12.)).child(
             div()
                 .flex()
                 .items_end()
                 .justify_between()
                 .gap(px(32.))
-                .child(mark("RELIQUIAS", 44., palette().platinum))
+                .child(title("Reliquias", 30.))
                 .child(div().max_w(px(420.)).child(prose(
-                    "Lo que paga de media cada reliquia que tienes, en platino y en ducados, con su mejor recompensa. RADIANTE es lo que gana de media si la refinas. Pulsa una para ver sus seis recompensas.",
+                    "Selecciona una reliquia para ver sus recompensas. Radiante indica cuánto mejora el valor medio al refinarla.",
                 ))),
         );
         if self.rows.is_empty() {
@@ -486,6 +490,7 @@ impl Render for RelicsView {
             .flex()
             .items_center()
             .gap(px(6.))
+            .flex_wrap()
             .child(register("ORDEN", 8., palette().platinum_deep).mr(px(4.)));
         for sort in PlanSort::ALL {
             sorts = sorts.child(
@@ -533,6 +538,27 @@ impl Render for RelicsView {
                 .child(sorts),
         );
         let visible = self.visible();
+        if visible.is_empty() {
+            return sheet.child(
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .items_center()
+                    .child(mark(
+                        "Ninguna reliquia coincide con los filtros.",
+                        14.,
+                        palette().platinum_dim,
+                    ))
+                    .child(
+                        stamp("clear-relics", "Limpiar filtros").on_click(cx.listener(
+                            |v, _, _, cx| {
+                                v.vaulted_only = false;
+                                v.set_era(None, cx);
+                            },
+                        )),
+                    ),
+            );
+        }
         let pages = visible.len().div_ceil(self.page_size).max(1);
         let page = self.page.min(pages - 1);
         let mut table = div()
@@ -569,17 +595,25 @@ impl Render for RelicsView {
                         9.,
                         palette().platinum_deep,
                     ))
+                    .child(action_stamp("relics-prev", "‹ Anterior", page > 0).when(
+                        page > 0,
+                        |b| {
+                            b.on_click(cx.listener(move |v, _, _, cx| {
+                                v.page = page.saturating_sub(1);
+                                cx.notify()
+                            }))
+                        },
+                    ))
                     .child(
-                        stamp("relics-prev", "‹").on_click(cx.listener(move |v, _, _, cx| {
-                            v.page = page.saturating_sub(1);
-                            cx.notify()
-                        })),
-                    )
-                    .child(
-                        stamp("relics-next", "›").on_click(cx.listener(move |v, _, _, cx| {
-                            v.page = (page + 1).min(pages - 1);
-                            cx.notify()
-                        })),
+                        action_stamp("relics-next", "Siguiente ›", page + 1 < pages).when(
+                            page + 1 < pages,
+                            |b| {
+                                b.on_click(cx.listener(move |v, _, _, cx| {
+                                    v.page = (page + 1).min(pages - 1);
+                                    cx.notify()
+                                }))
+                            },
+                        ),
                     ),
             );
         }

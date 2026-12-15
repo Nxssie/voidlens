@@ -41,32 +41,72 @@ const LOWEST_FRESH: Duration = Duration::from_secs(5 * 60);
 const PAGE: usize = 8;
 
 fn navigation_tab(id: &'static str, active: bool) -> Stateful<Div> {
+    let accent = palette().gold;
+    let border = if active {
+        rgb(accent)
+    } else {
+        rgba(0x00000000)
+    };
     div()
         .id(id)
         .relative()
         .cursor_pointer()
-        .px(px(7.))
-        .py(px(12.))
-        .border_b_1()
-        .border_color(rgb(if active {
-            palette().gold
-        } else {
-            palette().touchstone
-        }))
+        .border_color(border)
         .hover(|t| t.bg(rgb(palette().plate)))
         .when(active, |tab| {
             tab.bg(linear_gradient(
-                180.,
-                linear_color_stop(rgba(0xe4c78c00), 0.),
-                linear_color_stop(rgba(0xe4c78c14), 1.),
+                90.,
+                linear_color_stop(Hsla::from(rgb(accent)).opacity(0.14), 0.),
+                linear_color_stop(Hsla::from(rgb(accent)).opacity(0.0), 1.),
             ))
-            .child(
-                register("◆", 10., palette().gold)
-                    .absolute()
-                    .bottom(px(-6.))
-                    .left(relative(0.46)),
-            )
         })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum NavigationLayout {
+    Rail(f32),
+    Compact,
+}
+
+impl NavigationLayout {
+    fn for_width(width: f32) -> Self {
+        let rail = crate::desktop::navigation_width(width);
+        if rail > 0. {
+            Self::Rail(rail)
+        } else {
+            Self::Compact
+        }
+    }
+
+    fn rail_width(self) -> Option<f32> {
+        match self {
+            Self::Rail(width) => Some(width),
+            Self::Compact => None,
+        }
+    }
+
+    fn is_compact(self) -> bool {
+        self.rail_width().is_none()
+    }
+}
+
+fn office_action(id: &'static str, label: impl Into<SharedString>, quiet: bool) -> Stateful<Div> {
+    let p = palette();
+    div()
+        .id(id)
+        .flex_none()
+        .cursor_pointer()
+        .px(px(8.))
+        .py(px(4.))
+        .border_1()
+        .border_color(rgb(if quiet { p.rule } else { p.rule_control }))
+        .bg(rgb(if quiet { p.touchstone } else { p.well }))
+        .hover(|style| style.bg(rgb(p.raised)).border_color(rgb(p.gold)))
+        .child(register(
+            label,
+            9.,
+            if quiet { p.platinum_dim } else { p.platinum },
+        ))
 }
 
 // Missing quotes belong at the end in both directions.
@@ -209,6 +249,7 @@ pub struct Collection {
     view: View,
     category: Option<Category>,
     narrow: Narrow,
+    filters_open: bool,
     sort: (Column, bool),
     focus: FocusHandle,
     query: String,
@@ -419,9 +460,10 @@ impl Collection {
             grid_columns: 4,
             selected: 0,
             tab: Tab::Inventory,
-            view: View::Spare,
+            view: View::Owned,
             category: None,
             narrow: Narrow::default(),
+            filters_open: false,
             sort: (Column::Price, true),
             focus: cx.focus_handle(),
             query: String::new(),
@@ -466,6 +508,9 @@ impl Collection {
         window.focus(&view.focus);
         view.reload(cx);
         view.open_debug_page(cx);
+        if view.tab == Tab::Rivens {
+            view.rivens.read(cx).focus_view(window);
+        }
         view
     }
 
@@ -1035,7 +1080,10 @@ impl Collection {
                         palette().touchstone
                     }))
                     .when(!on, |x| x.border_color(gpui::transparent_black()))
-                    .hover(|x| x.bg(rgb(palette().raised)))
+                    .hover(|x| {
+                        x.bg(rgb(palette().raised))
+                            .border_color(rgb(palette().gold))
+                    })
                     .child(register(
                         label,
                         10.,
@@ -1062,7 +1110,10 @@ impl Collection {
                 .border_1()
                 .border_color(rgb(if on { palette().gold } else { palette().rule }))
                 .when(on, |x| x.bg(rgb(palette().raised)))
-                .hover(|x| x.bg(rgb(palette().raised)))
+                .hover(|x| {
+                    x.bg(rgb(palette().raised))
+                        .border_color(rgb(palette().gold))
+                })
                 .child(register(
                     label,
                     10.,
@@ -1075,7 +1126,59 @@ impl Collection {
         };
         let n = self.narrow;
         let equip_data = self.parts.iter().any(|p| p.equipped.is_some());
-        let mut flags = div()
+        let active_narrow = usize::from(n.mastered)
+            + usize::from(n.tradeable)
+            + usize::from(equip_data && n.unequipped)
+            + usize::from(n.unranked)
+            + usize::from(n.min_price != 0);
+        let trigger = div()
+            .id("more-filters")
+            .cursor_pointer()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(7.))
+            .border_1()
+            .border_color(rgb(if self.filters_open || active_narrow > 0 {
+                palette().gold
+            } else {
+                palette().rule_control
+            }))
+            .bg(rgb(if self.filters_open {
+                palette().raised
+            } else {
+                palette().touchstone
+            }))
+            .hover(|x| {
+                x.bg(rgb(palette().raised))
+                    .border_color(rgb(palette().gold))
+            })
+            .child(register(
+                if active_narrow == 0 {
+                    "FILTROS".to_owned()
+                } else {
+                    format!("FILTROS · {active_narrow}")
+                },
+                10.,
+                if self.filters_open || active_narrow > 0 {
+                    palette().gold
+                } else {
+                    palette().platinum_dim
+                },
+            ))
+            .child(register(
+                if self.filters_open { "▴" } else { "▾" },
+                10.,
+                palette().platinum_deep,
+            ))
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.filters_open = !v.filters_open;
+                cx.notify()
+            }));
+
+        let mut secondary = div()
             .flex()
             .flex_wrap()
             .items_center()
@@ -1113,8 +1216,13 @@ impl Collection {
                         v.refilter(cx)
                     },
                 )),
-            )
-            .child(register("PRECIO MÍN.", 9., palette().platinum_deep).ml(px(10.)));
+            );
+        let mut prices = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(register("PRECIO MÍN.", 9., palette().platinum_deep));
         for step in crate::inventory::MIN_PRICE_STEPS {
             let label = if step == 0 {
                 "CUALQUIERA".to_owned()
@@ -1123,7 +1231,7 @@ impl Collection {
             };
             let id = SharedString::from(format!("f-min-{step}"));
             let on = n.min_price == step;
-            flags = flags.child(
+            prices = prices.child(
                 div()
                     .id(id)
                     .cursor_pointer()
@@ -1132,7 +1240,10 @@ impl Collection {
                     .border_1()
                     .border_color(rgb(if on { palette().gold } else { palette().rule }))
                     .when(on, |x| x.bg(rgb(palette().raised)))
-                    .hover(|x| x.bg(rgb(palette().raised)))
+                    .hover(|x| {
+                        x.bg(rgb(palette().raised))
+                            .border_color(rgb(palette().gold))
+                    })
                     .child(register(
                         label,
                         10.,
@@ -1148,6 +1259,42 @@ impl Collection {
                     })),
             );
         }
+        secondary = secondary.child(prices);
+        let panel = div()
+            .id("more-filters-panel")
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(12.))
+            .bg(rgb(palette().plate))
+            .border_1()
+            .border_color(rgb(palette().rule_control))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(register(
+                        format!("FILTROS SECUNDARIOS · {active_narrow} ACTIVOS"),
+                        9.,
+                        palette().platinum_deep,
+                    ))
+                    .child(
+                        action_stamp("clear-narrow", "LIMPIAR", active_narrow > 0).when(
+                            active_narrow > 0,
+                            |button| {
+                                button.on_click(cx.listener(|v, _, _, cx| {
+                                    v.narrow = Narrow::default();
+                                    v.filters_open = false;
+                                    v.refilter(cx)
+                                }))
+                            },
+                        ),
+                    ),
+            )
+            .child(secondary);
+
         // Live prices for the rows on this page, through the inventory's own pass.
         let ids = self.page_priceable();
         let (progress, line) = self.inventory.read(cx).pricing_state();
@@ -1176,22 +1323,17 @@ impl Collection {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(18.))
+                    .gap(px(10.))
                     .child(switch)
-                    .child(chips),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .child(flags)
+                    .child(trigger)
                     .child(div().flex_1())
                     .when_some(line.map(str::to_owned), |row, line| {
                         row.child(register(line, 9., palette().platinum_deep))
                     })
                     .child(assay),
             )
+            .child(chips)
+            .when(self.filters_open, |column| column.child(panel))
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
@@ -1304,9 +1446,33 @@ impl Collection {
         }
         row
     }
+    fn section_shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        if !mods.control || mods.alt || mods.shift || mods.platform {
+            return;
+        }
+        let tab = match key.key.as_str() {
+            "1" => Tab::Inventory,
+            "2" => Tab::Market,
+            "3" => Tab::Arsenal,
+            "4" => Tab::Relics,
+            "5" => Tab::Rivens,
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.select_tab(tab, window, cx);
+    }
+
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if self.tab != Tab::Inventory
+        if self.screen.is_some()
+            || self.tab != Tab::Inventory
             || key.modifiers.control
             || key.modifiers.alt
             || key.modifiers.platform
@@ -1353,20 +1519,22 @@ impl Collection {
     /// grid and the carousel as many pieces across as the width does. The selection keeps its
     /// page when the size changes.
     fn fit_page(&mut self, viewport: Size<Pixels>) {
-        let width = f32::from(viewport.width) - 64.;
-        // Masthead, figures band, the two filter rows, search, sort line, pager and price line.
-        let height = f32::from(viewport.height) - 560.;
+        let viewport_width = f32::from(viewport.width);
+        let width = viewport_width - navigation_width(viewport_width) - 64.;
+        // The header takes at most 108 px; below it sit the figures band, filters, search,
+        // sort line, pager and price line.
+        let height = f32::from(viewport.height) - 440.;
         let fit = |space: f32, step: f32, low: usize, high: usize| {
             ((space / step).floor().max(0.) as usize).clamp(low, high)
         };
         let (columns, size) = match current() {
             // A list beside the detail card: one row per piece.
-            Theme::Orbiter => (1, fit(height, 59., 6, 40)),
+            Theme::Orbiter => (1, fit(height, 59., 3, 40)),
             // A grid beside the detail card.
             Theme::Tenno => {
                 let columns = fit(width - 270., 250., 3, 12);
-                // A tile with its stepper stands about 212 px; the grid opens 90 px lower.
-                (columns, columns * fit(height - 90., 212., 2, 10))
+                // A tile with its stepper stands about 212 px; the pager stays above the grid.
+                (columns, columns * fit(height, 212., 1, 10))
             }
             // One carousel row under the showcase.
             Theme::Orokin => {
@@ -1658,7 +1826,7 @@ pub(crate) fn band_cell(
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(mark(figure, 32., color));
+        .child(mark(figure, 24., color));
     if let Some((image, width)) = metal {
         figure_row = figure_row.child(
             img(image)
@@ -1674,7 +1842,7 @@ pub(crate) fn band_cell(
         .flex()
         .flex_col()
         .gap(px(4.))
-        .py(px(13.))
+        .py(px(7.))
         .pr(px(14.))
         .when(!first, |cell| {
             cell.pl(px(20.))
@@ -1682,7 +1850,7 @@ pub(crate) fn band_cell(
                 .border_color(rgb(palette().rule))
         })
         .child(figure_row)
-        .child(register(label, 9., palette().platinum_dim).mt(px(4.)))
+        .child(register(label, 9., palette().platinum_dim))
         .child(
             div()
                 .text_size(px(11.))
@@ -1752,209 +1920,331 @@ impl Collection {
         }
     }
 
-    fn office(&self, cx: &mut Context<Self>) -> Div {
-        let (state_color, state) = self.assay_state();
-        let tabs = [
-            ("inventory", "Inventario", Tab::Inventory),
-            ("market", "Mercado", Tab::Market),
-            ("arsenal", "Arsenal", Tab::Arsenal),
-            ("relics", "Reliquias", Tab::Relics),
-            ("rivens", "Rivens", Tab::Rivens),
+    fn collection_tabs(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> [(&'static str, &'static str, Tab, usize); 5] {
+        let inventory = self.parts.iter().filter(|p| p.quantity > 0).count();
+        let market = self.market.read(cx).badge();
+        let arsenal = self.arsenal.read(cx).count();
+        let relics = self.relics.read(cx).count();
+        let rivens = self
+            .inventory
+            .read(cx)
+            .items()
+            .iter()
+            .filter(|i| crate::rivens::is_riven(i.id()))
+            .map(|i| i.quantity() as usize)
+            .sum();
+        [
+            ("inventory", "Inventario", Tab::Inventory, inventory),
+            ("market", "Mercado", Tab::Market, market),
+            ("arsenal", "Arsenal", Tab::Arsenal, arsenal),
+            ("relics", "Reliquias", Tab::Relics, relics),
+            ("rivens", "Rivens", Tab::Rivens, rivens),
         ]
-        .map(|(id, label, tab)| {
-            let active = self.screen.is_none() && self.tab == tab;
-            let count = match tab {
-                Tab::Inventory => self.parts.iter().filter(|p| p.quantity > 0).count(),
-                Tab::Market => self.market.read(cx).badge(),
-                Tab::Arsenal => self.arsenal.read(cx).count(),
-                Tab::Relics => self.relics.read(cx).count(),
-                Tab::Rivens => self
-                    .inventory
-                    .read(cx)
-                    .items()
-                    .iter()
-                    .filter(|i| crate::rivens::is_riven(i.id()))
-                    .map(|i| i.quantity() as usize)
-                    .sum(),
-            };
-            navigation_tab(id, active)
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(register(
-                            label,
-                            13.,
-                            if active {
-                                palette().gold
-                            } else {
-                                palette().platinum_dim
-                            },
-                        ))
-                        .child(register(
-                            count.to_string(),
-                            9.,
-                            if active {
-                                palette().gold
-                            } else {
-                                palette().platinum_deep
-                            },
-                        )),
-                )
-                .on_click(cx.listener(move |v, _, window, cx| {
-                    v.screen = None;
-                    let entering = v.tab != tab;
-                    v.tab = tab;
-                    v.page = 0;
-                    v.selected = 0;
-                    match tab {
-                        Tab::Inventory => {
-                            window.focus(&v.focus);
-                            v.inventory
-                                .update(cx, |inventory, cx| inventory.refresh(cx));
-                        }
-                        Tab::Relics => {
-                            window.focus(&v.focus);
-                            v.relics.update(cx, |relics, cx| relics.refresh(cx));
-                        }
-                        Tab::Rivens => {
-                            window.focus(&v.focus);
-                            v.rivens.update(cx, |rivens, cx| rivens.refresh(cx));
-                        }
-                        // The market's own fields take focus when it is shown.
-                        Tab::Market => {
-                            if entering {
-                                v.market.update(cx, |market, cx| market.shown(cx));
-                            }
-                        }
-                        _ => window.focus(&v.focus),
-                    }
-                    v.inspect(cx)
-                }))
-        });
+    }
+
+    fn select_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let entering = self.tab != tab || self.screen.is_some();
+        if !entering {
+            return;
+        }
+        self.screen = None;
+        self.tab = tab;
+        window.focus(&self.focus);
+        match tab {
+            Tab::Inventory => {
+                self.inventory
+                    .update(cx, |inventory, cx| inventory.refresh(cx));
+            }
+            Tab::Relics => {
+                self.relics.update(cx, |relics, cx| relics.refresh(cx));
+            }
+            Tab::Rivens => {
+                self.rivens.read(cx).focus_view(window);
+                self.rivens.update(cx, |rivens, cx| rivens.refresh(cx));
+            }
+            // The market's own fields take focus when it is shown.
+            Tab::Market => {
+                self.market.update(cx, |market, cx| market.shown(cx));
+            }
+            Tab::Arsenal => {}
+        }
+        if tab == Tab::Inventory {
+            self.inspect(cx)
+        } else {
+            cx.notify()
+        }
+    }
+
+    fn nav_item(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        tab: Tab,
+        count: usize,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.screen.is_none() && self.tab == tab;
+        let gold = palette().gold;
+        let label_color = if active {
+            palette().platinum
+        } else {
+            palette().platinum_dim
+        };
+        let count_color = if active {
+            gold
+        } else {
+            palette().platinum_deep
+        };
+        let labels = div()
+            .flex()
+            .items_center()
+            .gap(px(if compact { 4. } else { 8. }))
+            .child(register(label, 11., label_color))
+            .when(active, |row| row.child(register("◆", 7., gold)))
+            .when(!compact, |row| row.flex_1().min_w_0());
+        navigation_tab(id, active)
+            .flex()
+            .items_center()
+            .justify_between()
+            .when(compact, |item| {
+                item.flex_none()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .gap(px(5.))
+                    .border_b_2()
+            })
+            .when(!compact, |item| {
+                item.w_full()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .gap(px(8.))
+                    .border_l_2()
+            })
+            .child(labels)
+            .child(register(count.to_string(), 8., count_color))
+            .on_click(cx.listener(move |v, _, window, cx| v.select_tab(tab, window, cx)))
+    }
+
+    fn rail(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let p = palette();
+        let mut tabs = Vec::with_capacity(5);
+        for (id, label, tab, count) in self.collection_tabs(cx) {
+            tabs.push(self.nav_item(id, label, tab, count, false, cx));
+        }
+        let utilities = self
+            .support_tabs(cx)
+            .map(|tab| tab.w_full().px(px(10.)).py(px(8.)).border_l_2());
         div()
-            .w_full()
+            .w(px(width))
+            .flex_none()
+            .h_full()
             .flex()
             .flex_col()
+            .bg(rgb(p.touchstone))
+            .border_r_1()
+            .border_color(rgb(p.rule))
+            .pt(px(10.))
+            .pb(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .pb(px(8.))
+                    .child(register("COLECCIÓN", 8., p.platinum_deep))
+                    .child(div().flex_1().h(px(1.)).bg(rgb(p.rule))),
+            )
+            .child(div().flex().flex_col().children(tabs))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .border_t_1()
+                    .border_color(rgb(p.rule))
+                    .pt(px(8.))
+                    .child(div().px(px(12.)).pb(px(4.)).child(register(
+                        "UTILIDADES",
+                        8.,
+                        p.platinum_deep,
+                    )))
+                    .children(utilities),
+            )
+    }
+
+    fn office(&self, layout: NavigationLayout, cx: &mut Context<Self>) -> Div {
+        let (state_color, state) = self.assay_state();
+        let p = palette();
+        let brand = div()
+            .flex()
             .items_center()
-            .bg(rgb(palette().touchstone))
+            .gap(px(8.))
+            .flex_none()
+            .pr(px(14.))
+            .border_r_1()
+            .border_color(rgb(p.rule))
+            .child(register("◆", 9., p.gold))
+            .child(register("VOID LENS", 10., p.platinum))
+            .when(!layout.is_compact(), |row| {
+                row.child(div().w(px(1.)).h(px(12.)).bg(rgb(p.rule)))
+                    .child(register("TENNO", 8., p.platinum_deep))
+            });
+
+        let monitor_width = if layout.is_compact() { 200. } else { 320. };
+        let status = div()
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_w_0()
+                    .child(div().flex_none().size(px(8.)).bg(rgb(state_color)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(register(state, 8., p.platinum))
+                            .child(
+                                div()
+                                    .max_w(px(monitor_width))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .line_height(px(14.))
+                                    .text_color(rgb(p.platinum_deep))
+                                    .child(self.monitor.clone()),
+                            ),
+                    ),
+            )
+            .child(div().flex_none().w(px(1.)).h(px(24.)).bg(rgb(p.rule)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(register("INVENTARIO", 8., p.platinum))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .line_height(px(14.))
+                            .text_color(rgb(p.platinum_deep))
+                            .child(self.sync_line.clone()),
+                    ),
+            );
+
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .flex_none()
+            .child(
+                office_action(
+                    "access",
+                    format!("ACCESO · {}", self.access().map_or("—", Access::name)),
+                    false,
+                )
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.proposed = Some(v.access().unwrap_or(Access::Full));
+                    cx.notify()
+                })),
+            )
+            .when(self.access() == Some(Access::Full), |row| {
+                row.child(
+                    office_action(
+                        "sync",
+                        if self.syncing.load(Ordering::SeqCst) {
+                            "SINCRONIZANDO…"
+                        } else {
+                            "SINCRONIZAR"
+                        },
+                        false,
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| v.sync_now(cx))),
+                )
+            })
+            .child(
+                office_action("demo", "PROBAR OVERLAY", true).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.monitor = if v.demo.send(()).is_ok() {
+                            "Preparando prueba…"
+                        } else {
+                            "Lector no disponible"
+                        }
+                        .into();
+                        cx.notify()
+                    },
+                )),
+            )
+            .child(
+                office_action(
+                    "reload",
+                    if self.refreshing {
+                        "ACTUALIZANDO…"
+                    } else {
+                        "↻ ACTUALIZAR"
+                    },
+                    true,
+                )
+                .on_click(cx.listener(|v, _, _, cx| v.reload(cx))),
+            );
+
+        let mut header = div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(rgb(p.plate))
             .border_b_1()
-            .border_color(rgb(palette().rule))
+            .border_color(rgb(p.rule_control))
             .child(
                 div()
                     .w_full()
                     .flex()
                     .items_center()
                     .gap(px(16.))
-                    .px(px(32.))
-                    .pt(px(14.))
-                    .pb(px(6.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(20.))
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(9.))
-                                    .min_w_0()
-                                    .child(div().flex_none().size(px(10.)).bg(rgb(state_color)))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .min_w_0()
-                                            .child(register(state, 9., palette().platinum))
-                                            .child(
-                                                div()
-                                                    .max_w(px(340.))
-                                                    .truncate()
-                                                    .text_size(px(12.))
-                                                    .text_color(rgb(palette().platinum_deep))
-                                                    .child(self.monitor.clone()),
-                                            ),
-                                    ),
-                            )
-                            .child(div().w(px(1.)).h(px(26.)).bg(rgb(palette().rule)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .min_w_0()
-                                    .child(register("INVENTARIO", 9., palette().platinum))
-                                    .child(
-                                        div()
-                                            .max_w(px(460.))
-                                            .truncate()
-                                            .text_size(px(12.))
-                                            .text_color(rgb(palette().platinum_deep))
-                                            .child(self.sync_line.clone()),
-                                    ),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                stamp(
-                                    "access",
-                                    format!("ACCESO · {}", self.access().map_or("—", Access::name)),
-                                )
-                                .on_click(cx.listener(
-                                    |v, _, _, cx| {
-                                        v.proposed = Some(v.access().unwrap_or(Access::Full));
-                                        cx.notify()
-                                    },
-                                )),
-                            )
-                            .when(self.access() == Some(Access::Full), |row| {
-                                row.child(
-                                    stamp(
-                                        "sync",
-                                        if self.syncing.load(Ordering::SeqCst) {
-                                            "SINCRONIZANDO…"
-                                        } else {
-                                            "SINCRONIZAR"
-                                        },
-                                    )
-                                    .on_click(cx.listener(|v, _, _, cx| v.sync_now(cx))),
-                                )
-                            })
-                            .child(stamp("demo", "PROBAR OVERLAY").on_click(cx.listener(
-                                |v, _, _, cx| {
-                                    v.monitor = if v.demo.send(()).is_ok() {
-                                        "Preparando prueba…"
-                                    } else {
-                                        "Lector no disponible"
-                                    }
-                                    .into();
-                                    cx.notify()
-                                },
-                            )))
-                            .child(
-                                stamp(
-                                    "reload",
-                                    if self.refreshing {
-                                        "ACTUALIZANDO…"
-                                    } else {
-                                        "↻ ACTUALIZAR"
-                                    },
-                                )
-                                .on_click(cx.listener(|v, _, _, cx| v.reload(cx))),
-                            ),
-                    ),
-            )
-            .child(
+                    .px(px(20.))
+                    .py(px(8.))
+                    .child(brand)
+                    .child(status)
+                    .child(actions),
+            );
+
+        if layout.is_compact() {
+            let mut tabs = Vec::with_capacity(5);
+            for (id, label, tab, count) in self.collection_tabs(cx) {
+                tabs.push(self.nav_item(id, label, tab, count, true, cx));
+            }
+            let utilities = self
+                .support_tabs(cx)
+                .map(|tab| tab.flex_none().px(px(8.)).py(px(6.)).border_b_2());
+            header = header.child(
                 div()
                     .w_full()
                     .flex()
-                    .gap(px(14.))
-                    .px(px(25.))
+                    .items_center()
+                    .gap(px(2.))
+                    .px(px(16.))
+                    .border_t_1()
+                    .border_color(rgb(p.rule))
+                    .bg(rgb(p.touchstone))
                     .children(tabs)
                     .child(div().flex_1())
-                    .children(self.support_tabs(cx)),
-            )
+                    .children(utilities),
+            );
+        }
+        header
     }
 
     /// DIAGNÓSTICO, AJUSTES and ACERCA DE, struck like the register's own tabs. A pending update
@@ -2215,6 +2505,8 @@ impl Collection {
             .count();
         div()
             .flex()
+            .min_w_0()
+            .overflow_hidden()
             .border_t_1()
             .border_b_1()
             .border_color(rgb(palette().rule))
@@ -2380,16 +2672,32 @@ impl Collection {
                     .px(px(7.))
                     .py(px(3.))
                     .border_1()
-                    .border_color(rgb(palette().rule))
+                    .border_color(rgb(if highlighted {
+                        palette().touchstone
+                    } else {
+                        palette().rule
+                    }))
                     .hover(move |s| {
-                        s.bg(rgb(if highlighted {
-                            palette().gold
+                        s.bg(if highlighted {
+                            Hsla::from(rgb(palette().touchstone)).opacity(0.14)
                         } else {
-                            palette().raised
+                            Hsla::from(rgb(palette().plate))
+                        })
+                        .border_color(rgb(if highlighted {
+                            palette().touchstone
+                        } else {
+                            palette().gold
                         }))
-                        .border_color(rgb(palette().rule_control))
                     })
-                    .child(register(if inc { "+" } else { "−" }, 11., secondary))
+                    .child(register(
+                        if inc { "+" } else { "−" },
+                        11.,
+                        if highlighted {
+                            palette().touchstone
+                        } else {
+                            secondary
+                        },
+                    ))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         cx.stop_propagation();
                         v.change(index, inc, cx)
@@ -2402,13 +2710,9 @@ impl Collection {
             .items_center()
             .cursor_pointer()
             .when(!selected, |x| {
-                x.hover(|x| match current() {
-                    // Over the theme's artwork a solid plate reads as a hole; a faint wash keeps
-                    // the art visible and still marks the piece under the pointer.
-                    Theme::Orbiter | Theme::Orokin => {
-                        x.bg(Hsla::from(rgb(palette().platinum)).opacity(0.06))
-                    }
-                    Theme::Tenno => x.bg(rgb(palette().plate)),
+                x.hover(|x| {
+                    x.bg(rgb(palette().raised))
+                        .border_color(rgb(palette().rule_control))
                 })
             })
             .on_click(cx.listener(move |v, _, _, cx| {
@@ -2416,7 +2720,6 @@ impl Collection {
                 v.inspect(cx)
             }));
         if tile {
-            let tenno = current() == Theme::Tenno;
             return item
                 .flex_col()
                 .justify_center()
@@ -2424,30 +2727,18 @@ impl Collection {
                 .h_full()
                 .py(px(6.))
                 .gap(px(3.))
-                .when(tenno, |x| x.border_1().border_color(rgb(palette().rule)))
-                .when(selected && tenno, |x| x.bg(rgb(0xe95940)))
-                .when(selected && !tenno, |x| {
-                    x.border_t_1()
-                        .border_color(rgb(palette().gold))
-                        .bg(linear_gradient(
-                            180.,
-                            linear_color_stop(rgba(0xe4c78c42), 0.),
-                            linear_color_stop(rgba(0xe4c78c00), 1.),
-                        ))
-                })
+                .border_1()
+                .border_color(rgb(if selected {
+                    palette().gold
+                } else {
+                    palette().rule
+                }))
+                .when(selected, |x| x.bg(rgb(palette().raised)))
                 .child(well)
                 .child(
-                    mark(
-                        subject,
-                        13.,
-                        if selected && !tenno {
-                            palette().gold
-                        } else {
-                            ink
-                        },
-                    )
-                    .max_w_full()
-                    .truncate(),
+                    mark(subject, 13., if selected { palette().gold } else { ink })
+                        .max_w_full()
+                        .truncate(),
                 )
                 // Component, sale advice and mastery each take 15 px, with two 2 px gaps.
                 // Keep the next row still when new advice arrives or the grid is sorted.
@@ -2475,13 +2766,7 @@ impl Collection {
         item.gap(px(14.))
             .h(px(58.))
             .px(px(10.))
-            .when(selected, |x| {
-                x.bg(linear_gradient(
-                    100.,
-                    linear_color_stop(rgb(0xffe9aa), 0.),
-                    linear_color_stop(rgb(0xdaba74), 1.),
-                ))
-            })
+            .when(selected, |x| x.bg(rgb(palette().gold)))
             .child(
                 div()
                     .flex_none()
@@ -2560,56 +2845,85 @@ impl Render for Collection {
         let visible = self.visible();
         let count = visible.len();
         let pages = count.div_ceil(self.page_size).max(1);
+        if self.page >= pages {
+            self.page = pages - 1;
+        }
+        let page_start = self.page * self.page_size;
+        let page_end = (page_start + self.page_size).min(count);
+        if count == 0 {
+            self.selected = 0;
+        } else if !(page_start..page_end).contains(&self.selected) {
+            self.selected = page_start.min(count - 1);
+        }
         let shown = visible
             .iter()
             .copied()
-            .skip(self.page * self.page_size)
+            .skip(page_start)
             .take(self.page_size)
             .collect::<Vec<_>>();
         self.request_thumbs(&shown);
 
+        let has_query = !self.query.is_empty();
         let search = div()
             .id("filter")
             .flex_1()
             .min_w_0()
-            .h(px(42.))
+            .max_w(px(420.))
+            .h(px(40.))
             .flex()
             .items_center()
             .gap(px(10.))
             .px(px(14.))
             .border_b_1()
             .border_color(rgb(palette().rule_control))
+            .hover(|x| x.border_color(rgb(palette().gold)))
             .cursor_pointer()
             .child(magnifier())
-            .child(if self.query.is_empty() {
-                register("Buscar pieza o conjunto", 14., palette().platinum_dim)
-            } else {
+            .child(div().flex_1().min_w_0().child(if has_query {
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(rgb(palette().platinum))
-                            .child(self.query.clone()),
-                    )
-                    .child(register("ESC PARA LIMPIAR ×", 8., palette().platinum_deep))
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .line_height(px(18.))
+                    .text_color(rgb(palette().platinum))
+                    .child(self.query.clone())
+            } else {
+                register("Buscar pieza o conjunto", 14., palette().platinum_dim)
+            }))
+            .when(has_query, |row| {
+                row.child(
+                    div()
+                        .id("clear-query")
+                        .flex_none()
+                        .cursor_pointer()
+                        .px(px(7.))
+                        .py(px(3.))
+                        .border_1()
+                        .border_color(rgb(palette().rule_control))
+                        .hover(|x| {
+                            x.bg(rgb(palette().raised))
+                                .border_color(rgb(palette().gold))
+                        })
+                        .child(register("LIMPIAR ×", 8., palette().platinum_deep))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            cx.stop_propagation();
+                            v.query.clear();
+                            v.selected = 0;
+                            v.page = 0;
+                            v.inspect(cx)
+                        })),
+                )
+            })
+            .when(!has_query, |row| {
+                row.child(register("ESC", 8., palette().platinum_deep))
             })
             .on_click(cx.listener(|v, _, w, cx| {
                 w.focus(&v.focus);
-                v.query.clear();
-                v.selected = 0;
-                v.page = 0;
-                v.inspect(cx)
+                cx.notify()
             }));
 
-        let first = if count == 0 {
-            0
-        } else {
-            self.page * self.page_size + 1
-        };
-        let last = (self.page * self.page_size + self.page_size).min(count);
+        let first = if count == 0 { 0 } else { page_start + 1 };
+        let last = page_end;
         let register_line = div()
             .flex()
             .items_center()
@@ -2625,12 +2939,49 @@ impl Render for Collection {
                 palette().platinum_deep,
             ));
 
+        let can_prev = self.page > 0;
+        let can_next = self.page + 1 < pages;
+        let range_line = if count == 0 {
+            "0 DE 0".to_owned()
+        } else {
+            format!(
+                "{first}–{last} DE {count} · PÁGINA {} / {pages}",
+                self.page + 1
+            )
+        };
+        let pager = div()
+            .flex()
+            .justify_between()
+            .items_center()
+            .gap(px(12.))
+            .py(px(4.))
+            .child(
+                action_stamp("prev", "‹ Anterior", can_prev).when(can_prev, |button| {
+                    button.on_click(cx.listener(|v, _, _, cx| {
+                        v.page = v.page.saturating_sub(1);
+                        v.selected = v.page * v.page_size;
+                        v.inspect(cx)
+                    }))
+                }),
+            )
+            .child(register(range_line, 9., palette().platinum_deep))
+            .child(
+                action_stamp("next", "Siguiente ›", can_next).when(can_next, |button| {
+                    button.on_click(cx.listener(move |v, _, _, cx| {
+                        v.page = (v.page + 1).min(pages - 1);
+                        v.selected = v.page * v.page_size;
+                        v.inspect(cx)
+                    }))
+                }),
+            );
+
         let mut list = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .child(search)
+            .when(pages > 1, |list| list.child(pager))
             .child(self.columns(cx));
         if count == 0 {
             list = list.child(div().py(px(28.)).px(px(4.)).child(prose(
@@ -2652,7 +3003,7 @@ impl Render for Collection {
             for (row, chunk) in shown.chunks(columns).enumerate() {
                 let mut strip = div().flex().w_full();
                 for (col, &index) in chunk.iter().enumerate() {
-                    let pos = self.page * self.page_size + row * columns + col;
+                    let pos = page_start + row * columns + col;
                     strip = strip.child(
                         div()
                             .w(relative(1. / columns as f32))
@@ -2667,33 +3018,6 @@ impl Render for Collection {
             }
             list = list.child(rows);
         }
-        list = list.child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .mt(px(14.))
-                .child(
-                    stamp("prev", "← ANTERIOR").on_click(cx.listener(|v, _, _, cx| {
-                        v.page = v.page.saturating_sub(1);
-                        v.selected = v.page * v.page_size;
-                        v.inspect(cx)
-                    })),
-                )
-                .child(register(
-                    format!("PÁGINA {} / {pages}", self.page + 1),
-                    9.,
-                    palette().platinum_deep,
-                ))
-                .child(
-                    stamp("next", "SIGUIENTE →").on_click(cx.listener(move |v, _, _, cx| {
-                        v.page = (v.page + 1).min(pages - 1);
-                        v.selected = v.page * v.page_size;
-                        v.inspect(cx)
-                    })),
-                ),
-        );
-
         let (detail, analysis) = if let Some(&i) = visible.get(self.selected) {
             let p = &self.parts[i];
             chart::detail(
@@ -2770,9 +3094,13 @@ impl Render for Collection {
             Screen::About => self.about.clone().into(),
         });
 
+        let navigation = NavigationLayout::for_width(f32::from(window.viewport_size().width));
+        let rail = navigation.rail_width().map(|width| self.rail(width, cx));
+
         div()
             .id("main")
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::section_shortcut))
             .on_key_down(cx.listener(Self::key))
             .size_full()
             .relative()
@@ -2790,79 +3118,112 @@ impl Render for Collection {
                     .top_0()
                     .left_0()
                     .size_full()
-                    .overflow_y_scroll()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(self.office(cx))
-                    .when(self.screen.is_none() && self.tab == Tab::Arsenal, |sheet| {
-                        sheet.child(
-                            div()
-                                .w_full()
-                                .px(px(32.))
-                                .pt(px(22.))
-                                .pb(px(32.))
-                                .child(self.arsenal.clone()),
-                        )
-                    })
-                    .when(self.screen.is_none() && self.tab == Tab::Relics, |sheet| {
-                        sheet.child(
-                            div()
-                                .w_full()
-                                .px(px(32.))
-                                .pt(px(22.))
-                                .pb(px(32.))
-                                .child(self.relics.clone()),
-                        )
-                    })
-                    .when(self.screen.is_none() && self.tab == Tab::Rivens, |sheet| {
-                        sheet.child(
-                            div()
-                                .w_full()
-                                .px(px(32.))
-                                .pt(px(22.))
-                                .pb(px(32.))
-                                .child(self.rivens.clone()),
-                        )
-                    })
-                    .when(self.screen.is_none() && self.tab == Tab::Market, |sheet| {
-                        sheet.child(
-                            div()
-                                .w_full()
-                                .px(px(32.))
-                                .pt(px(22.))
-                                .pb(px(32.))
-                                .child(self.market.clone()),
-                        )
-                    })
-                    .when(self.screen.is_none(), |sheet| {
-                        sheet.child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .flex_col()
-                                .gap(px(14.))
-                                .px(px(32.))
-                                .pt(px(14.))
-                                .pb(px(32.))
-                                // After `flex`, which would otherwise show it again.
-                                .when(self.tab != Tab::Inventory, |body| body.hidden())
-                                .child(self.band())
-                                .child(self.filters(cx))
-                                .child(body)
-                                .child(register_line),
-                        )
-                    })
-                    .when_some(support, |sheet, page| {
-                        sheet.child(
-                            div()
-                                .w_full()
-                                .px(px(32.))
-                                .pt(px(22.))
-                                .pb(px(32.))
-                                .child(page),
-                        )
-                    }),
+                    .child(self.office(navigation, cx))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .when_some(rail, |row, rail| row.child(rail))
+                            .child(
+                                div()
+                                    .id("sheet-body")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .when(
+                                        self.screen.is_none() && self.tab == Tab::Arsenal,
+                                        |sheet| {
+                                            sheet.child(
+                                                div()
+                                                    .w_full()
+                                                    .px(px(32.))
+                                                    .pt(px(22.))
+                                                    .pb(px(32.))
+                                                    .child(self.arsenal.clone()),
+                                            )
+                                        },
+                                    )
+                                    .when(
+                                        self.screen.is_none() && self.tab == Tab::Relics,
+                                        |sheet| {
+                                            sheet.child(
+                                                div()
+                                                    .w_full()
+                                                    .px(px(32.))
+                                                    .pt(px(22.))
+                                                    .pb(px(32.))
+                                                    .child(self.relics.clone()),
+                                            )
+                                        },
+                                    )
+                                    .when(
+                                        self.screen.is_none() && self.tab == Tab::Rivens,
+                                        |sheet| {
+                                            sheet.child(
+                                                div()
+                                                    .w_full()
+                                                    .px(px(32.))
+                                                    .pt(px(22.))
+                                                    .pb(px(32.))
+                                                    .child(self.rivens.clone()),
+                                            )
+                                        },
+                                    )
+                                    .when(
+                                        self.screen.is_none() && self.tab == Tab::Market,
+                                        |sheet| {
+                                            sheet.child(
+                                                div()
+                                                    .w_full()
+                                                    .px(px(32.))
+                                                    .pt(px(22.))
+                                                    .pb(px(32.))
+                                                    .child(self.market.clone()),
+                                            )
+                                        },
+                                    )
+                                    .when(self.screen.is_none(), |sheet| {
+                                        sheet.child(
+                                            div()
+                                                .w_full()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(14.))
+                                                .px(px(32.))
+                                                .pt(px(14.))
+                                                .pb(px(32.))
+                                                // After `flex`, which would otherwise show it again.
+                                                .when(self.tab != Tab::Inventory, |body| {
+                                                    body.hidden()
+                                                })
+                                                .child(self.band())
+                                                .child(self.filters(cx))
+                                                .child(body)
+                                                .child(register_line),
+                                        )
+                                    })
+                                    .when_some(support, |sheet, page| {
+                                        sheet.child(
+                                            div()
+                                                .w_full()
+                                                .px(px(32.))
+                                                .pt(px(22.))
+                                                .pb(px(32.))
+                                                .child(page),
+                                        )
+                                    }),
+                            ),
+                    ),
             )
             .when_some(self.proposed, |root, proposed| {
                 root.child(self.access_panel(proposed, cx))

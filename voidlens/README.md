@@ -48,6 +48,11 @@ La app abre la colección y su botón de prueba lanza la demo del overlay. El
 overlay real muestra precio en platino y ducados bajo cada tarjeta; los precios
 en vivo se consultan a warframe.market y las tarjetas no roban foco ni clics.
 
+Usa **Ctrl + 1** a **Ctrl + 5** para ir a Inventario, Mercado, Arsenal, Reliquias o Rivens,
+respectivamente. Al estrechar la ventana, las secciones pasan de la barra lateral a la fila
+superior. Inventario abre en **Tengo** y conserva la selección al cambiar de sección.
+**Filtros** agrupa el dominio, el comercio, el equipamiento, el rango y el precio mínimo.
+
 **Inventario** reúne en una pestaña las piezas Prime de tu colección y todo lo demás que leyó
 la última sincronización: mods, arcanos, armas, recursos… Arriba eliges qué ver:
 **Duplicados** (se reserva una copia de cada objeto; los recursos y las reliquias no cuentan),
@@ -97,7 +102,13 @@ ya estaba abierta.
 
 ### Rivens
 
-**Mis Rivens** permite ordenar por rango, popularidad o mediana semanal. Los inventarios antiguos
+En **Mis Rivens**, selecciona una ficha para abrir el inspector. Las flechas recorren la galería,
+**/** enfoca la búsqueda y **F** filtra las fusiones. Si tienes otra copia de la misma arma,
+pulsa **C** para comparar sus atributos y elegir la segunda copia. **Esc** cierra la comparación
+o limpia la búsqueda. La diferencia se calcula de izquierda a derecha (izquierda menos derecha)
+y se expresa en puntos porcentuales cuando ambos valores son porcentajes.
+
+La galería permite ordenar por rango, popularidad o mediana semanal. Los inventarios antiguos
 agrupan copias por clase y rango hasta la próxima sincronización. Las ilustraciones y la disposición
 proceden del catálogo WFCD. Los valores estimados usan el rango del mod, la disposición del arma
 base y los [coeficientes de RivenParser](https://github.com/calamity-inc/warframe-riven-info/blob/senpai/RivenParser.js).

@@ -69,7 +69,7 @@ pub fn palette() -> &'static Palette {
             platinum: 0x162426,
             platinum_dim: 0x30413e,
             platinum_deep: 0x3c4c48,
-            gold: 0xa8321c,
+            gold: 0x9c2d18,
             gold_dim: 0x923620,
             oxblood: 0x94251c,
         },
@@ -335,6 +335,36 @@ pub fn rule_for(mark: &warframe_domain::MasteryMark) -> Rule {
 mod tests {
     use super::*;
     use warframe_domain::MasteryMark;
+
+    #[::core::prelude::v1::test]
+    fn text_keeps_contrast_on_hover_and_selection() {
+        fn luminance(rgb: u32) -> f64 {
+            let channel = |shift: u32| {
+                let v = ((rgb >> shift) & 255) as f64 / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+        let previous = current();
+        for theme in [Theme::Tenno, Theme::Orbiter, Theme::Orokin] {
+            apply(theme);
+            let p = palette();
+            for text in [p.platinum, p.platinum_dim, p.platinum_deep, p.gold] {
+                for bg in [p.touchstone, p.plate, p.raised] {
+                    let (a, b) = (luminance(text), luminance(bg));
+                    assert!(
+                        (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                        "{text:06x} on {bg:06x}"
+                    );
+                }
+            }
+        }
+        apply(previous);
+    }
 
     fn unmastered(subject: Option<&str>, missing: bool, completes: bool) -> MasteryMark {
         MasteryMark::Unmastered {
