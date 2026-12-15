@@ -497,7 +497,7 @@ impl Render for RivensView {
         for (i, (m, s)) in [
             (Owned, "Mis Rivens"),
             (Market, "Ventas PC"),
-            (Splice, "Guía de empalmes"),
+            (Splice, "Guía de fusiones"),
             (Transmute, "Transmutación"),
         ]
         .into_iter()
@@ -537,7 +537,7 @@ impl Render for RivensView {
                 {
                     "Inventario antiguo · Pulsa SINCRONIZAR con Warframe abierto para ver armas y atributos individuales."
                 } else {
-                    "Cada empalme combina dos atributos del mismo Riven y añade otro aleatorio. Las cifras corresponden al arma base."
+                    "La fusión de atributos combina dos atributos del mismo Riven y añade otro aleatorio. Las cifras corresponden al arma base."
                 },
                 ["Arma / clase", "Rango · ciclos", "Mediana", "Popularidad"],
             ),
@@ -547,7 +547,10 @@ impl Render for RivensView {
                 ["Arma / clase", "Ciclos", "Mediana", "Popularidad"],
             ),
             Splice => (
-                format!("Empalmes · {} Riven Splicer disponibles", stock.splicers),
+                format!(
+                    "Fusión de atributos · Riven Splicer disponibles ({})",
+                    stock.splicers
+                ),
                 "Combina dos atributos del mismo Riven. Obtienes el resultado indicado y un atributo aleatorio, negativo si usaste uno negativo.",
                 [
                     "Resultado fijo",
@@ -578,9 +581,9 @@ impl Render for RivensView {
                 stamp(
                     "only-splices",
                     if self.only_splices {
-                        format!("✓ Con empalme ({count})")
+                        format!("✓ Fusionables ({count})")
                     } else {
-                        format!("Con empalme ({count})")
+                        format!("Fusionables ({count})")
                     },
                 )
                 .when(self.only_splices, |e| {
@@ -772,7 +775,7 @@ impl Render for RivensView {
                 width,
                 label("Arma y rango"),
                 label("Atributos estimados"),
-                label("Empalmes posibles"),
+                label("Fusiones disponibles"),
                 label("Mediana semanal"),
             )
             .bg(rgb(p.plate))

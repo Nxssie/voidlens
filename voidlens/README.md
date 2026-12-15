@@ -105,7 +105,7 @@ Si falta un coeficiente, solo aparece el nombre del atributo. **Ventas PC** cons
 [estadísticas de DE](https://www-static.warframe.com/repos/weeklyRivensPC.json) por arma y por
 presencia de ciclos. El índice de popularidad es relativo. Los precios agrupan tiradas distintas.
 
-**Empalme** permite buscar parejas de atributos del mismo Riven y su resultado fijo.
+La **Guía de fusiones** muestra qué pares admite la fusión de atributos de cada Riven y qué resultado produce cada par.
 La lista personal sugiere combinaciones cuando reconoce los atributos. **Transmutación** cuenta
 lotes teóricos de cuatro de una clase sin descontar equipados ni consumibles. Confirma la
 compatibilidad en el juego. Void Lens no modifica los mods.
