@@ -12,6 +12,7 @@ pub fn is_riven(id: &str) -> bool {
 pub struct Detail {
     pub image: Option<String>,
     pub mastery: Option<u64>,
+    pub analysis: Vec<Option<RollAnalysis>>,
     pub values: Vec<Option<String>>,
     pub polarity: Option<String>,
     pub group: String,
@@ -31,6 +32,41 @@ pub struct Weapon {
     pub disposition: Option<f64>,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct RollAnalysis {
+    pub grade: String,
+    pub range: String,
+}
+
+// Community scale from https://tome-wyrm.github.io/riven-calculator-site/src/engine.js
+// Use the original roll, before display rounding. Smaller curses score higher.
+fn grade(roll: u64, curse: bool) -> &'static str {
+    let score = (roll as f64 / 0x3fff_ffff as f64 - 0.5) * if curse { -20. } else { 20. };
+    [
+        (9.5, "S"),
+        (7.5, "A+"),
+        (5.5, "A"),
+        (3.5, "A-"),
+        (1.5, "B+"),
+        (-1.5, "B"),
+        (-3.5, "B-"),
+        (-5.5, "C+"),
+        (-7.5, "C"),
+        (-9.5, "C-"),
+    ]
+    .into_iter()
+    .find(|(min, _)| score >= *min)
+    .map_or("F", |(_, g)| g)
+}
+
+// https://tome-wyrm.github.io/riven-calculator-site/src/cycle.js
+pub fn kuva_cost(completed: u64, cycles: u32) -> u64 {
+    const COST: [u64; 10] = [900, 1000, 1200, 1400, 1700, 2000, 2350, 2750, 3150, 3500];
+    let start = completed.min(9) as usize;
+    let early = (9 - start).min(cycles as usize);
+    COST[start..start + early].iter().sum::<u64>() + (u64::from(cycles) - early as u64) * COST[9]
+}
+
 // Base coefficients and roll scaling from the community RivenParser data:
 // https://github.com/calamity-inc/warframe-riven-info/blob/senpai/RivenParser.js
 fn estimate(
@@ -40,7 +76,7 @@ fn estimate(
     roll: u64,
     negative: bool,
     disposition: f64,
-) -> Option<String> {
+) -> Option<(String, RollAnalysis)> {
     static BASES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
         serde_json::from_str(include_str!("../assets/riven-bases.json"))
             .expect("valid Riven coefficients")
@@ -48,7 +84,7 @@ fn estimate(
     let base = BASES[id.rsplit('/').next()?][tag].as_f64()?;
     let positives = f["buffs"].as_array()?.len();
     let negatives = f["curses"].as_array().map_or(0, Vec::len);
-    if roll > 0x3fff_ffff || negatives > 1 {
+    if !disposition.is_finite() || disposition <= 0. || roll > 0x3fff_ffff || negatives > 1 {
         return None;
     }
     let scale = match (positives, negative) {
@@ -67,20 +103,23 @@ fn estimate(
     if rank > 8 {
         return None;
     }
-    let value = base
-        * 15.0
-        * disposition
-        * scale
-        * boost
-        * (rank + 1) as f64
-        * (0.9 + 0.2 * roll as f64 / 1073741823.0);
-    Some(match tag {
+    let mid = base * 15.0 * disposition * scale * boost * (rank + 1) as f64;
+    let display = |value: f64| match tag {
         "ComboDurationMod" => format!("{value:+.1} s"),
         "WeaponMeleeRangeIncMod" => format!("{value:+.1} m"),
         "WeaponMeleeComboInitialBonusMod" => format!("{value:+.1}"),
         _ if tag.contains("FactionDamage") => format!("×{:.2}", 1.0 + value),
         _ => format!("{:+.1} %", 100.0 * value),
-    })
+    };
+    let span = mid.abs() * 0.1;
+    let analysis = RollAnalysis {
+        grade: grade(roll, negative).into(),
+        range: format!("{} … {}", display(mid - span), display(mid + span)),
+    };
+    Some((
+        display(mid * (0.9 + 0.2 * roll as f64 / 1073741823.0)),
+        analysis,
+    ))
 }
 
 fn parse(body: &[u8], name: impl Fn(&str) -> Option<Weapon>) -> Option<Vec<Detail>> {
@@ -108,11 +147,12 @@ fn parse(body: &[u8], name: impl Fn(&str) -> Option<Weapon>) -> Option<Vec<Detai
                     .filter(|s| !s.is_empty())
                     .and_then(&name);
                 let mut values = Vec::new();
+                let mut analysis = Vec::new();
                 let mut traits = Vec::new();
                 for (key, sign) in [("buffs", "+"), ("curses", "−")] {
                     for entry in f[key].as_array().into_iter().flatten() {
                         if let Some(tag) = entry["Tag"].as_str() {
-                            values.push(entry["Value"].as_u64().and_then(|roll| {
+                            let estimate = entry["Value"].as_u64().and_then(|roll| {
                                 estimate(
                                     id,
                                     f,
@@ -121,7 +161,10 @@ fn parse(body: &[u8], name: impl Fn(&str) -> Option<Weapon>) -> Option<Vec<Detai
                                     key == "curses",
                                     weapon.as_ref()?.disposition?,
                                 )
-                            }));
+                            });
+                            let (value, stats) = estimate.unzip();
+                            values.push(value);
+                            analysis.push(stats);
                             traits.push(format!("{sign}{}", stat(tag, id.contains("Melee"))))
                         }
                     }
@@ -136,6 +179,7 @@ fn parse(body: &[u8], name: impl Fn(&str) -> Option<Weapon>) -> Option<Vec<Detai
                     weapon: weapon.map(|w| w.name),
                     mastery: f["lvlReq"].as_u64().filter(|v| *v > 0),
                     polarity: f["pol"].as_str().map(str::to_owned),
+                    analysis,
                     values,
                     rolls: f["rerolls"].as_u64(),
                     traits,
@@ -370,10 +414,29 @@ mod tests {
         assert_eq!(d.image.as_deref(), Some("Braton.png"));
         assert_eq!(d.mastery, Some(12));
         assert_eq!(d.values[0].as_deref(), Some("+196.0 %"));
+        let a = d.analysis[0].as_ref().unwrap();
+        assert_eq!(a.grade, "S");
+        assert_eq!(a.range, "+160.4 % … +196.0 %");
+        assert_eq!(d.analysis[1].as_ref().unwrap().grade, "F");
         assert_eq!(d.traits[1], "+Calor");
         let unknown = parse(body, |_| None).unwrap();
         assert_eq!(unknown[0].values, [None, None]);
         assert_eq!(unknown[0].traits, d.traits);
+    }
+    #[test]
+    fn roll_analysis_and_legacy_data() {
+        assert_eq!(grade(0, true), "S");
+        assert_eq!(grade(0x3fff_ffff, true), "F");
+        assert_eq!(grade(0x2000_0000, false), "B");
+        let old: Detail = serde_json::from_str(r#"{"values":["+20 %"]}"#).unwrap();
+        assert!(old.analysis.is_empty());
+    }
+    #[test]
+    fn kuva_escalates_then_caps() {
+        assert_eq!(kuva_cost(0, 0), 0);
+        assert_eq!(kuva_cost(0, 3), 3100);
+        assert_eq!(kuva_cost(8, 3), 10150);
+        assert_eq!(kuva_cost(u64::MAX, 10), 35000);
     }
     #[test]
     fn weekly() {

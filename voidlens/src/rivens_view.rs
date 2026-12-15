@@ -279,6 +279,7 @@ pub struct RivensView {
     generation: u64,
     focus: FocusHandle,
     selected: Option<usize>,
+    analysis_open: bool,
     compare: bool,
     compare_idx: Option<usize>,
     stock_loaded: bool,
@@ -338,6 +339,7 @@ impl RivensView {
             status: String::new(),
             focus: cx.focus_handle(),
             selected: None,
+            analysis_open: false,
             compare: false,
             compare_idx: None,
             stock_loaded: false,
@@ -1943,6 +1945,98 @@ impl RivensView {
             .child(chips)
     }
 
+    fn analysis_panel(&self, row: &Row, cx: &mut Context<Self>) -> Div {
+        let p = palette();
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(6.))
+            .py(px(6.))
+            .child(
+                stamp(
+                    "riven-analysis",
+                    if self.analysis_open {
+                        "− Tirada y Kuva"
+                    } else {
+                        "+ Tirada y Kuva"
+                    },
+                )
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.analysis_open = !v.analysis_open;
+                    cx.notify();
+                })),
+            );
+        if !self.analysis_open {
+            return panel;
+        }
+        let d = &row.detail;
+        if d.analysis.iter().any(Option::is_some) {
+            panel = panel.child(small_label(
+                "Nota · intervalo al rango actual",
+                p.platinum_deep,
+            ));
+            for (i, tag) in d.traits.iter().enumerate() {
+                let stat = d.analysis.get(i).and_then(Option::as_ref);
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(4.))
+                        .child(strong(
+                            format!("{}  {}", stat.map_or("—", |a| a.grade.as_str()), tag),
+                            12.,
+                            p.platinum,
+                        ))
+                        .child(plain(
+                            stat.map_or("—", |a| a.range.as_str()).to_owned(),
+                            12.,
+                            p.platinum_dim,
+                        )),
+                );
+            }
+            panel = panel.child(note("De F a S para el arma base. Una penalización menor recibe mejor nota. La nota mide la tirada, no la utilidad del atributo.",11.,p.platinum_deep));
+        } else {
+            panel = panel.child(note("Sin notas disponibles. Sincroniza el inventario para actualizar los atributos compatibles.",12.,p.platinum_dim));
+        }
+        if let Some(done) = d.rolls {
+            panel = panel.child(small_label(
+                "Kuva para los próximos ciclos",
+                p.platinum_deep,
+            ));
+            for n in [0, 1, 5, 10, 50] {
+                let cost = kuva_cost(done, n);
+                let mut line = div().flex().w_full();
+                for label in if n == 0 {
+                    ["Ciclos".into(), "Normal".into(), "Con bloqueo".into()]
+                } else {
+                    [n.to_string(), cost.to_string(), (cost * 2).to_string()]
+                } {
+                    line = line.child(div().flex_1().text_center().child(plain(
+                        label,
+                        12.,
+                        if n == 0 { p.platinum_deep } else { p.platinum },
+                    )));
+                }
+                panel = panel.child(line);
+            }
+            panel = panel.child(note(
+                "Bloquear un atributo duplica el coste de cada ciclo.",
+                11.,
+                p.platinum_dim,
+            ));
+        } else {
+            panel = panel.child(note(
+                "Falta el número de ciclos para calcular el coste en Kuva.",
+                12.,
+                p.platinum_dim,
+            ));
+        }
+        panel
+    }
+
     fn render_inspector(
         &self,
         visible: &[usize],
@@ -2445,6 +2539,9 @@ impl RivensView {
                         .child(badges),
                 )
                 .child(div().flex().flex_col().w_full().child(facts).child(attrs))
+                .when(!row.raw && row.detail.weapon.is_some(), |c| {
+                    c.child(self.analysis_panel(row, cx))
+                })
                 .child(fusions)
                 .child(trade_row);
 
