@@ -60,6 +60,7 @@ nonce.
 | `api.warframestat.us` | Catálogo de objetos | Nada del jugador |
 | `wiki.warframe.com` | Armas distintivas y variantes Prime para el filtro de Rivens | Nada del jugador |
 | `docs.google.com` | La hoja comunitaria Rolls & Resources, exportada como CSV, con las tiradas recomendadas | Nada del jugador |
+| `overframe.gg` (API no documentada) | Tier lists de la comunidad una vez al día y, al abrir las recomendaciones de un Riven, las builds más votadas de esa arma | Nombre del arma |
 | `tome-wyrm.github.io` | Tabla pública de armas y copia de Rolls & Resources si la hoja no responde | Nada del jugador |
 | `raw.githubusercontent.com` (WFCD) | Reliquias, nodos del mapa estelar y miniaturas | Nada del jugador |
 | `relics.run` | Resumen diario de precios | Nada del jugador |
@@ -77,7 +78,8 @@ En reposo, sin la presencia de warframe.market activada, Void Lens no mantiene c
   atributos y valores estimados. Se extraen del inventario ya recibido, sin guardar identificadores de instancia.
   `weekly-rivens.json` contiene las estadísticas públicas y se reutiliza durante 24 horas.
   `prime-watch.json` conserva la última lista pública de candidatas Prime. Al abrir o refrescar Rivens se revisa si han pasado 24 horas. Se muestran hasta cuatro Warframes por antigüedad de lanzamiento, sin fecha prevista ni confirmación oficial.
-  `riven-guide.json` guarda las recomendaciones de Rolls & Resources (Megrim, Valkyrial y Lia), leídas de la hoja comunitaria o, si no responde, de la copia de [Riven Calculator](https://tome-wyrm.github.io/riven-calculator-site/), con la tabla de armas de esta. Se revisan al abrir o refrescar Rivens tras 24 horas. Las subastas de warframe.market no se guardan en disco. Las comparaciones y probabilidades se calculan localmente.
+  `riven-guide.json` guarda las recomendaciones de Rolls & Resources (Megrim, Valkyrial y Lia), leídas de la hoja comunitaria o, si no responde, de la copia de [Riven Calculator](https://tome-wyrm.github.io/riven-calculator-site/), con la tabla de armas de esta. Se revisan al abrir o refrescar Rivens tras 24 horas. Las subastas de warframe.market no se guardan en disco.
+  `overframe-tiers.json` guarda las tier lists públicas de Overframe y se renueva tras 24 horas; las builds de cada arma solo se guardan en memoria durante la sesión. Las comparaciones y probabilidades se calculan localmente.
 
 Todo en `${XDG_DATA_HOME:-~/.local/share}/voidlens`. Void Lens deja la carpeta con permisos
 `700` en cada arranque, así que otros usuarios del equipo no pueden entrar en ella. La lista completa de archivos está en el

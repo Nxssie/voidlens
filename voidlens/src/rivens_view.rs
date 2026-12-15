@@ -307,6 +307,11 @@ pub struct RivensView {
     /// `None` once the market had nothing to say.
     demand: HashMap<String, Option<auctions::Demand>>,
     asking: HashSet<String>,
+    /// Overframe's tier list standings (read once a day) and each weapon's most voted builds.
+    tiers: Option<overframe::Tiers>,
+    loading_tiers: bool,
+    builds: HashMap<String, Option<overframe::Meta>>,
+    asking_builds: HashSet<String>,
     analysis_open: bool,
     compare: bool,
     compare_idx: Option<usize>,
@@ -378,6 +383,10 @@ impl RivensView {
             tips: vec![],
             demand: HashMap::new(),
             asking: HashSet::new(),
+            tiers: None,
+            loading_tiers: false,
+            builds: HashMap::new(),
+            asking_builds: HashSet::new(),
             analysis_open: false,
             compare: false,
             compare_idx: None,
@@ -2111,6 +2120,32 @@ impl RivensView {
             return;
         };
         let key = weapon.to_lowercase();
+        if self.tiers.is_none() && !self.loading_tiers {
+            self.loading_tiers = true;
+            let dir = self.dir.clone();
+            let task = cx.background_spawn(async move { overframe::tiers(&dir) });
+            cx.spawn(async move |this, cx| {
+                let tiers = task.await;
+                let _ = this.update(cx, |v, cx| {
+                    v.tiers = tiers;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if !self.builds.contains_key(&key) && self.asking_builds.insert(key.clone()) {
+            let (name, k) = (weapon.clone(), key.clone());
+            let task = cx.background_spawn(async move { overframe::meta(&name, 2).ok() });
+            cx.spawn(async move |this, cx| {
+                let found = task.await;
+                let _ = this.update(cx, |v, cx| {
+                    v.asking_builds.remove(&k);
+                    v.builds.insert(k, found);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         if self.demand.contains_key(&key) || !self.asking.insert(key.clone()) {
             return;
         }
@@ -2198,6 +2233,7 @@ impl RivensView {
         };
         // Overframe has no public search URL and its weapon pages need an internal id, so this is a
         // web search limited to the site.
+        block = block.child(self.overframe_block(weapon, cx));
         let query = weapon.replace('&', "%26").replace(' ', "+");
         block.child(div().flex().child(
             stamp("riven-overframe", "Buscar builds en Overframe ↗").on_click(cx.listener(
@@ -2208,6 +2244,69 @@ impl RivensView {
                 },
             )),
         ))
+    }
+
+    /// Overframe's community signal: the weapon's tier list standing and its most voted builds,
+    /// with what their authors ask of the riven. Each build opens on Overframe.
+    fn overframe_block(&self, weapon: &str, cx: &mut Context<Self>) -> Div {
+        let p = palette();
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .pt(px(4.))
+            .child(small_label(
+                "Comunidad · Overframe (fuente no oficial)",
+                p.platinum_deep,
+            ));
+        let meta = self.builds.get(&weapon.to_lowercase());
+        let standing = meta
+            .and_then(Option::as_ref)
+            .and_then(|m| self.tiers.as_ref()?.standings.get(&m.item_id));
+        if let Some(s) = standing {
+            let [sh, a, ..] = s.shares;
+            block = block.child(note(
+                format!(
+                    "Tier list: puesto {} de {} en {} · S {sh} % · A {a} % · {} votos",
+                    s.place, s.of, s.list, s.votes
+                ),
+                12.,
+                p.platinum,
+            ));
+        } else if self.tiers.is_none() && self.loading_tiers {
+            block = block.child(note("Consultando la tier list…", 12., p.platinum_dim));
+        }
+        match meta {
+            None => block.child(note("Consultando builds…", 12., p.platinum_dim)),
+            Some(None) => block.child(note(
+                "Overframe no tiene builds legibles de esta arma.",
+                12.,
+                p.platinum_dim,
+            )),
+            Some(Some(m)) => {
+                for (i, b) in m.builds.iter().enumerate() {
+                    let url = b.url.clone();
+                    block = block.child(
+                        div()
+                            .id(SharedString::from(format!("overframe-build-{i}")))
+                            .cursor_pointer()
+                            .hover(|x| x.bg(rgb(p.raised)))
+                            .px(px(6.))
+                            .py(px(3.))
+                            .child(note(
+                                format!("▲ {} · {} · {} ↗", b.score, b.title, b.updated),
+                                12.,
+                                p.platinum,
+                            ))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                    );
+                    if let Some(riven) = &b.riven {
+                        block = block.child(note(format!("Riven: {riven}"), 11.5, p.gold));
+                    }
+                }
+                block
+            }
+        }
     }
 
     fn advice_panel(&self, idx: usize, cx: &mut Context<Self>) -> Div {
