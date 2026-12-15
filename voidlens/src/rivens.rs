@@ -1,3 +1,9 @@
+#[path = "riven_advice.rs"]
+pub mod advice;
+#[path = "riven_market.rs"]
+pub mod auctions;
+#[path = "prime_watch.rs"]
+pub mod prime_watch;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

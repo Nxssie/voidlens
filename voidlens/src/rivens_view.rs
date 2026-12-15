@@ -17,14 +17,6 @@ mod riven_card;
 #[path = "riven_compare.rs"]
 mod riven_compare;
 
-// Manual watchlist (Dec 2026). Associations from DE updates 34, 35 and 36.
-// These are candidates, never a release schedule.
-const PRIME_WATCH: &[(&str, &[&str])] = &[
-    ("Dagath", &["Dorrclave"]),
-    ("Qorvex", &["Mandonel"]),
-    ("Jade", &["Harmony", "Cantare", "Evensong"]),
-];
-
 struct Row {
     class: String,
     rank: u32,
@@ -160,20 +152,20 @@ impl Row {
             other => other,
         })
     }
-    fn prime_candidate(&self) -> Option<&'static str> {
+    fn prime_candidate<'a>(&self, watch: &'a prime_watch::Watch) -> Option<&'a str> {
         if self.raw {
             return None;
         }
         let name = self.detail.weapon.as_deref()?.trim();
-        PRIME_WATCH.iter().find_map(|(frame, weapons)| {
+        watch.list.iter().find_map(|(frame, weapons)| {
             weapons
                 .iter()
                 .any(|w| w.eq_ignore_ascii_case(name))
-                .then_some(*frame)
+                .then_some(frame.as_str())
         })
     }
 
-    fn matches_query(&self, q: &str) -> bool {
+    fn matches_query(&self, q: &str, watch: &prime_watch::Watch) -> bool {
         let q = normalize(q);
         if q.is_empty() {
             return true;
@@ -188,7 +180,7 @@ impl Row {
             self.metadata(),
             self.detail.traits.join(" "),
         );
-        if let Some(frame) = self.prime_candidate() {
+        if let Some(frame) = self.prime_candidate(watch) {
             hay.push_str(&format!(" posible prime {frame}"));
         }
         hay.push(' ');
@@ -298,12 +290,23 @@ pub struct RivensView {
     status: String,
     search: Entity<TextField>,
     mode: Mode,
+    watch: prime_watch::Watch,
+    checking_watch: bool,
     only_prime_candidates: bool,
     only_splices: bool,
     page: usize,
     generation: u64,
     focus: FocusHandle,
     selected: Option<usize>,
+    tier_filter: Option<u8>,
+    advice_open: bool,
+    guide: Option<advice::Guide>,
+    loading_guide: bool,
+    tips: Vec<Option<advice::Advice>>,
+    /// warframe.market auction demand per weapon (lower case), asked when its advice is opened:
+    /// `None` once the market had nothing to say.
+    demand: HashMap<String, Option<auctions::Demand>>,
+    asking: HashSet<String>,
     analysis_open: bool,
     compare: bool,
     compare_idx: Option<usize>,
@@ -348,6 +351,7 @@ impl RivensView {
             }
         })
         .detach();
+        let watch = prime_watch::cached(&dir);
         Self {
             images: HashMap::new(),
             requested: HashSet::new(),
@@ -356,6 +360,8 @@ impl RivensView {
             backend,
             search,
             mode: Mode::Owned,
+            watch,
+            checking_watch: false,
             only_prime_candidates: false,
             only_splices: false,
             page: 0,
@@ -365,6 +371,13 @@ impl RivensView {
             status: String::new(),
             focus: cx.focus_handle(),
             selected: None,
+            tier_filter: None,
+            advice_open: false,
+            guide: None,
+            loading_guide: false,
+            tips: vec![],
+            demand: HashMap::new(),
+            asking: HashSet::new(),
             analysis_open: false,
             compare: false,
             compare_idx: None,
@@ -380,7 +393,62 @@ impl RivensView {
         window.focus(&self.focus);
     }
 
+    fn update_tips(&mut self) {
+        self.tips = self
+            .stock
+            .rows
+            .iter()
+            .map(|row| {
+                if row.raw {
+                    return None;
+                }
+                self.guide.as_ref()?.analyze(&row.detail)
+            })
+            .collect();
+    }
+    fn tip(&self, i: usize) -> Option<&advice::Advice> {
+        self.tips.get(i)?.as_ref()
+    }
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.loading_guide {
+            self.loading_guide = true;
+            let dir = self.dir.clone();
+            let task = cx.background_spawn(async move { advice::load(&dir) });
+            cx.spawn(async move |this, cx| {
+                let guide = task.await;
+                let _ = this.update(cx, |v, cx| {
+                    v.loading_guide = false;
+                    if let Some(guide) = guide {
+                        v.guide = Some(guide);
+                        v.update_tips();
+                        v.ensure_selection(cx);
+                        if v.compare {
+                            v.sync_compare(cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if !self.checking_watch {
+            self.checking_watch = true;
+            let dir = self.dir.clone();
+            let task = cx.background_spawn(async move { prime_watch::refresh(&dir) });
+            cx.spawn(async move |this, cx| {
+                let watch = task.await;
+                let _ = this.update(cx, |v, cx| {
+                    v.checking_watch = false;
+                    v.watch = watch;
+                    v.ensure_selection(cx);
+                    if v.compare {
+                        v.sync_compare(cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         self.generation += 1;
         let generation = self.generation;
         let (dir, backend) = (self.dir.clone(), self.backend.clone());
@@ -400,6 +468,7 @@ impl RivensView {
                         }
                     }
                     v.stock = stock;
+                    v.update_tips();
                     v.stock_loaded = true;
                     v.ensure_selection(cx);
                     if v.compare {
@@ -444,8 +513,13 @@ impl RivensView {
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| {
-                if self.only_prime_candidates && row.prime_candidate().is_none() {
+            .filter(|(i, row)| {
+                if let Some(t) = self.tier_filter
+                    && self.tip(*i).map(|a| a.tier) != Some(t)
+                {
+                    return false;
+                }
+                if self.only_prime_candidates && row.prime_candidate(&self.watch).is_none() {
                     return false;
                 }
                 if self.only_splices && row.suggestions().is_empty() {
@@ -454,7 +528,7 @@ impl RivensView {
                 if nq.is_empty() {
                     return true;
                 }
-                if row.matches_query(q) {
+                if row.matches_query(q, &self.watch) {
                     return true;
                 }
                 self.market
@@ -473,6 +547,11 @@ impl RivensView {
         rows.sort_by(|&a, &b| {
             let (ra, rb) = (&rows_ref[a], &rows_ref[b]);
             let order = match key {
+                3 => compare_opt(
+                    self.tip(a).map(|t| t.tier as f64),
+                    self.tip(b).map(|t| t.tier as f64),
+                    desc,
+                ),
                 0 => compare_opt(
                     market.and_then(|m| ra.quote(m)).map(|t| t.pop),
                     market.and_then(|m| rb.quote(m)).map(|t| t.pop),
@@ -617,6 +696,7 @@ impl RivensView {
     }
 
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
+        self.tier_filter = None;
         self.only_prime_candidates = false;
         self.only_splices = false;
         self.search.update(cx, |s, cx| s.clear(cx));
@@ -1653,13 +1733,16 @@ impl RivensView {
             .when(!compact, |i| i.gap(px(2.)).py(px(8.)).px(px(11.)))
             .child(
                 strong(
-                    row.title_name(),
+                    self.tip(idx).map_or_else(
+                        || row.title_name(),
+                        |t| format!("{} · {}", advice::TIERS[t.tier as usize], row.title_name()),
+                    ),
                     if compact { 14. } else { 16. },
                     p.platinum,
                 )
                 .truncate(),
             )
-            .child(if row.prime_candidate().is_some() {
+            .child(if row.prime_candidate(&self.watch).is_some() {
                 upper(
                     format!("Posible Prime · {}", row.kind_spanish()),
                     9.5,
@@ -1835,11 +1918,17 @@ impl RivensView {
         if !compact {
             sort_group = sort_group.child(plain("Ordenar por", 10.5, p.platinum_deep).mr(px(3.)));
         }
-        for (key, label) in [(0, "Popularidad"), (1, "Mediana"), (2, "Rango")] {
+        for (key, label) in [
+            (0, "Popularidad"),
+            (1, "Mediana"),
+            (2, "Rango"),
+            (3, "Tier"),
+        ] {
             let active = self.owned_sort.0 == key;
             let id = match key {
                 0 => "riven-order-0",
                 1 => "riven-order-1",
+                3 => "riven-order-3",
                 _ => "riven-order-2",
             };
             sort_group =
@@ -1869,6 +1958,7 @@ impl RivensView {
             .py(px(if compact { 4. } else { 7. }))
             .border_y_1()
             .border_color(rgb(p.rule))
+            .flex_wrap()
             .child(self.render_search(search_w, compact, q, cx))
             .child(
                 chip_button(
@@ -1898,7 +1988,7 @@ impl RivensView {
                         self.stock
                             .rows
                             .iter()
-                            .filter(|r| r.prime_candidate().is_some())
+                            .filter(|r| r.prime_candidate(&self.watch).is_some())
                             .map(|r| r.qty)
                             .sum::<u32>()
                             .to_string(),
@@ -2006,6 +2096,196 @@ impl RivensView {
                     }),
             )
             .child(chips)
+    }
+
+    /// With the advice open, ask warframe.market once per weapon and session what its riven
+    /// auctions carry. One request, off the window's thread.
+    fn ensure_demand(&mut self, cx: &mut Context<Self>) {
+        if !self.advice_open {
+            return;
+        }
+        let Some(row) = self.selected.and_then(|i| self.stock.rows.get(i)) else {
+            return;
+        };
+        let Some(weapon) = row.detail.weapon.clone().filter(|_| !row.raw) else {
+            return;
+        };
+        let key = weapon.to_lowercase();
+        if self.demand.contains_key(&key) || !self.asking.insert(key.clone()) {
+            return;
+        }
+        let mine: Vec<String> = row
+            .detail
+            .traits
+            .iter()
+            .filter_map(|t| t.strip_prefix('+'))
+            .map(|t| t.trim().to_owned())
+            .collect();
+        let task = cx.background_spawn(async move { auctions::fetch(&weapon, &mine).ok() });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            let _ = this.update(cx, |v, cx| {
+                v.asking.remove(&key);
+                v.demand.insert(key, found);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The live market beside the sheet: what the dearer auctions carry and what rolls like this
+    /// one are listed at, plus a link to the weapon's builds on Overframe.
+    fn market_block(&self, weapon: &str, cx: &mut Context<Self>) -> Div {
+        let p = palette();
+        let mut block = div().flex().flex_col().gap(px(4.)).child(small_label(
+            "Lo que se vende ahora · warframe.market",
+            p.platinum_deep,
+        ));
+        block = match self.demand.get(&weapon.to_lowercase()) {
+            None => block.child(note("Consultando subastas…", 12., p.platinum_dim)),
+            Some(None) => block.child(note(
+                "Sin subastas legibles para esta arma ahora mismo.",
+                12.,
+                p.platinum_dim,
+            )),
+            Some(Some(d)) if d.listings == 0 => block.child(note(
+                "Nadie subasta Rivens de esta arma.",
+                12.,
+                p.platinum_dim,
+            )),
+            Some(Some(d)) => {
+                let mut b = block.child(note(
+                    format!(
+                        "{} subastas · mediana {} pl",
+                        d.listings,
+                        d.median.map_or("—".into(), |m| m.to_string())
+                    ),
+                    12.,
+                    p.platinum,
+                ));
+                if !d.wanted.is_empty() {
+                    b = b.child(note(
+                        format!(
+                            "En el 25 % más caro: {}",
+                            d.wanted
+                                .iter()
+                                .map(|(n, s)| format!("{n} {s} %"))
+                                .collect::<Vec<_>>()
+                                .join(" · ")
+                        ),
+                        12.,
+                        p.platinum,
+                    ));
+                }
+                if let Some(curse) = &d.curse {
+                    b = b.child(note(
+                        format!("Negativo más repetido: −{curse}"),
+                        12.,
+                        p.platinum_dim,
+                    ));
+                }
+                b.child(note(
+                    match d.similar {
+                        Some((n, m)) => format!(
+                            "Con dos o más positivos como los tuyos: {n} subastas · mediana {m} pl"
+                        ),
+                        None => "Ninguna subasta comparte dos positivos con tu tirada.".into(),
+                    },
+                    12.,
+                    p.gold,
+                ))
+            }
+        };
+        // Overframe has no public search URL and its weapon pages need an internal id, so this is a
+        // web search limited to the site.
+        let query = weapon.replace('&', "%26").replace(' ', "+");
+        block.child(div().flex().child(
+            stamp("riven-overframe", "Buscar builds en Overframe ↗").on_click(cx.listener(
+                move |_, _, _, cx| {
+                    cx.open_url(&format!(
+                        "https://duckduckgo.com/?q=site%3Aoverframe.gg+{query}+build"
+                    ))
+                },
+            )),
+        ))
+    }
+
+    fn advice_panel(&self, idx: usize, cx: &mut Context<Self>) -> Div {
+        let p = palette();
+        let tip = self.tip(idx);
+        let mut panel = div().flex().flex_col().w_full().gap(px(5.));
+        let label = tip.map_or_else(
+            || "Potencial y recomendaciones".to_string(),
+            |t| {
+                format!(
+                    "Tier {} · {}",
+                    advice::TIERS[t.tier as usize],
+                    if t.tier >= 4 {
+                        "Conservar"
+                    } else if t.tier == 3 {
+                        "Revisar"
+                    } else {
+                        "Volver a tirar"
+                    }
+                )
+            },
+        );
+        panel = panel.child(
+            stamp(
+                "riven-goals",
+                format!("{} {label}", if self.advice_open { "−" } else { "+" }),
+            )
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.advice_open = !v.advice_open;
+                cx.notify();
+            })),
+        );
+        if !self.advice_open {
+            return panel;
+        }
+        if let Some(weapon) = self
+            .stock
+            .rows
+            .get(idx)
+            .filter(|row| !row.raw)
+            .and_then(|row| row.detail.weapon.clone())
+        {
+            panel = panel.child(self.market_block(&weapon, cx));
+        }
+        let Some(t) = tip else {
+            return panel.child(note(if self.guide.is_none() && self.loading_guide {"Consultando recomendaciones…"}else if self.guide.is_none(){"Guía no disponible. Vuelve a abrir Rivens para reintentar."}else{"Sin referencia compatible para esta arma o combinación. Las fusiones requieren una evaluación aparte."},12.,p.platinum_dim));
+        };
+        panel = panel
+            .child(note(t.reason.clone(), 12., p.platinum_dim))
+            .child(small_label("Ejemplos de objetivos", p.platinum_deep));
+        for g in &t.goals {
+            panel = panel.child(note(g.clone(), 12.5, p.platinum));
+        }
+        if t.special {
+            panel = panel.child(note(
+                "Busca −Prob. crítica solo si tu evolución Incarnon premia los golpes no críticos.",
+                12.,
+                p.gold,
+            ));
+        }
+        if t.tier >= 4 {
+            panel=panel.child(note("Ya tienes una combinación objetivo. Si no encaja en tu configuración, revisa el mercado antes de vender.",12.,p.platinum));
+        } else {
+            panel = panel
+                .child(note(t.odds.clone(), 12., p.platinum))
+                .child(note(t.lock.clone(), 12., p.gold));
+            if t.tier == 3 {
+                panel=panel.child(note("Dos o más atributos encajan. Valora conservar la copia o venderla antes de invertir más Kuva.",12.,p.platinum_dim));
+            }
+        }
+        let source = self
+            .guide
+            .as_ref()
+            .map(|g| g.source.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Rolls & Resources".into());
+        panel.child(note(format!("{source} · Rolls & Resources (Megrim, Valkyrial, Lia)."), 11., p.platinum_dim))
+            .child(note("Void Lens puntúa la combinación del arma base. S exige tres positivos y un negativo preferentes. A admite alternativas. Cálculo para todos los objetivos A y S, sin mínimos numéricos ni fusiones. Se suponen cuatro estructuras equiprobables y atributos uniformes.",11.,p.platinum_deep))
     }
 
     fn analysis_panel(&self, row: &Row, cx: &mut Context<Self>) -> Div {
@@ -2600,11 +2880,11 @@ impl RivensView {
                             .w_full(),
                         )
                         .child(badges)
-                        .when_some(row.prime_candidate(), |col,frame| col.child(note(format!("Posible Prime · Arma asociada a {frame}. Revisa los anuncios de DE antes de vender. Sin confirmar."),12.,p.gold))),
+                        .when_some(row.prime_candidate(&self.watch), |col,frame| col.child(note(format!("Posible Prime · Arma asociada a {frame}. Revisa los anuncios de DE antes de vender. Sin confirmar."),12.,p.gold))),
                 )
                 .child(div().flex().flex_col().w_full().child(facts).child(attrs))
                 .when(!row.raw && row.detail.weapon.is_some(), |c| {
-                    c.child(self.analysis_panel(row, cx))
+                    c.child(self.advice_panel(idx,cx)).child(self.analysis_panel(row, cx))
                 })
                 .child(fusions)
                 .child(trade_row);
@@ -2830,14 +3110,51 @@ impl RivensView {
                         p.platinum_deep,
                     ))),
             )
+            .when(
+                self.tips.iter().any(Option::is_some) || self.tier_filter.is_some(),
+                |g| {
+                    let mut bar = div()
+                        .flex()
+                        .flex_none()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(3.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .child(small_label("Tier", p.platinum_deep));
+                    for (id, label, t) in [
+                        ("tier-all", "Todos", None),
+                        ("tier-s", "S", Some(5)),
+                        ("tier-a", "A", Some(4)),
+                        ("tier-b", "B", Some(3)),
+                        ("tier-c", "C", Some(2)),
+                        ("tier-d", "D", Some(1)),
+                        ("tier-f", "F", Some(0)),
+                    ] {
+                        bar = bar.child(
+                            chip_button(id, label, None, self.tier_filter == t)
+                                .px(px(7.))
+                                .py(px(3.))
+                                .on_click(cx.listener(move |v, _, window, cx| {
+                                    window.focus(&v.focus);
+                                    v.tier_filter = t;
+                                    v.filters_changed(cx);
+                                })),
+                        );
+                    }
+                    g.child(bar)
+                },
+            )
             .when(self.only_prime_candidates, |g| {
-                let list = PRIME_WATCH
+                let list = self
+                    .watch
+                    .list
                     .iter()
                     .map(|(frame, weapons)| format!("{frame}: {}", weapons.join(", ")))
                     .collect::<Vec<_>>()
                     .join(" · ");
                 g.child(div().flex_none().px(px(10.)).py(px(6.)).child(note(
-                    format!("Candidatas sin confirmar · dic 2026\n{list}"),
+                    format!("Candidatas sin confirmar · {}\n{list}", self.watch.status),
                     12.,
                     p.platinum_dim,
                 )))
@@ -3220,6 +3537,7 @@ fn right_index(view: &RivensView, active: Option<usize>, alts: &[usize]) -> Opti
 
 impl Render for RivensView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_demand(cx);
         let p = palette();
         let viewport = window.viewport_size();
         let vw = f32::from(viewport.width);
@@ -3305,14 +3623,17 @@ mod tests {
     #[test]
     fn prime_watch_matches_known_base_weapons_only() {
         let mut r = rifle();
-        assert_eq!(r.prime_candidate(), None);
+        assert_eq!(r.prime_candidate(&Default::default()), None);
         r.detail.weapon = Some("Harmony Prime".into());
-        assert_eq!(r.prime_candidate(), None);
+        assert_eq!(r.prime_candidate(&Default::default()), None);
         r.detail.weapon = Some(" harmony ".into());
-        assert_eq!(r.prime_candidate(), Some("Jade"));
-        assert!(r.matches_query("jade") && r.matches_query("posible prime"));
+        assert_eq!(r.prime_candidate(&Default::default()), Some("Jade"));
+        assert!(
+            r.matches_query("jade", &Default::default())
+                && r.matches_query("posible prime", &Default::default())
+        );
         r.raw = true;
-        assert_eq!(r.prime_candidate(), None);
+        assert_eq!(r.prime_candidate(&Default::default()), None);
     }
     #[test]
     fn same_riven_can_offer_three_splices() {
@@ -3322,7 +3643,7 @@ mod tests {
             r.suggestions().iter().map(|r| r.3).collect::<Vec<_>>(),
             ["Gas", "Viral", "Explosión"]
         );
-        assert!(r.matches_query("viral"));
+        assert!(r.matches_query("viral", &Default::default()));
         r.detail.traits = vec!["+Daño".into(), "−Zoom".into()];
         assert_eq!(
             r.suggestions(),
