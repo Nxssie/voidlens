@@ -12,6 +12,8 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+#[path = "riven_card.rs"]
+mod riven_card;
 #[path = "riven_compare.rs"]
 mod riven_compare;
 
@@ -2104,26 +2106,15 @@ impl RivensView {
             }
         } else if let Some(idx) = active {
             let row = &self.stock.rows[idx];
-            let image = row
-                .detail
-                .image
-                .as_ref()
-                .and_then(|url| self.images.get(url));
             let trade = self.market.as_ref().and_then(|m| row.quote(m));
             let recipes = row.suggestions();
-            let hero = if compact {
-                let hero_h = if tight {
-                    106.
-                } else if height < 560. {
-                    118.
-                } else {
-                    128.
-                };
-                art_panel(row, idx, image, true, true, None, Some(hero_h))
+            let stacked = inner_w < 510.;
+            let card_width = if stacked {
+                inner_w.min(268.)
             } else {
-                let hero_w = ((inner_w - 24.) * 0.40).max(220.);
-                art_panel(row, idx, image, false, true, Some(hero_w), None)
+                (inner_w * 0.42).clamp(238., 303.)
             };
+            let hero = riven_card::card(row, card_width);
 
             let overline = format!("Riven mod · {}", row.kind_spanish());
             let mut badges =
@@ -2457,13 +2448,13 @@ impl RivensView {
                 .child(fusions)
                 .child(trade_row);
 
-            let dossier = if compact {
+            let dossier = if stacked {
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(9.))
                     .w_full()
-                    .child(hero)
+                    .child(div().flex().w_full().justify_center().child(hero))
                     .child(idcol)
             } else {
                 div().flex().w_full().gap(px(24.)).child(hero).child(idcol)
