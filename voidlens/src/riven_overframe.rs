@@ -153,11 +153,16 @@ pub struct Build {
     pub url: String,
     /// What the author writes about the riven, trimmed, when the description says anything.
     pub riven: Option<String>,
+    /// The attributes that note asks for, in the panel's words (Spanish), read by the glossary
+    /// from the whole riven section rather than the trimmed quote.
+    pub reading: Option<super::glossary::Reading>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Meta {
     pub item_id: u64,
+    /// The weapon's page on Overframe.
+    pub page: String,
     pub builds: Vec<Build>,
 }
 
@@ -233,13 +238,19 @@ pub fn meta(weapon: &str, details: usize) -> Result<Meta> {
     let mut builds = vec![];
     for (i, row) in rows.iter().enumerate() {
         let id = row["id"].as_u64().unwrap_or(0);
-        let riven = if i < details {
+        let description = if i < details {
             get(&client, &format!("{API}/builds/{id}/"))
                 .ok()
-                .and_then(|d| d["description"].as_str().and_then(|s| riven_note(s, 320)))
+                .and_then(|d| d["description"].as_str().map(str::to_owned))
         } else {
             None
         };
+        let riven = description.as_deref().and_then(|s| riven_note(s, 320));
+        let reading = description
+            .as_deref()
+            .and_then(|s| riven_note(s, 4000))
+            .map(|full| super::glossary::read(&full))
+            .filter(|r| !r.is_empty());
         builds.push(Build {
             title: row["title"].as_str().unwrap_or_default().trim().to_owned(),
             score: row["score"].as_u64().unwrap_or(0),
@@ -254,9 +265,14 @@ pub fn meta(weapon: &str, details: usize) -> Result<Meta> {
                 row["url"].as_str().unwrap_or_default()
             ),
             riven,
+            reading,
         });
     }
-    Ok(Meta { item_id, builds })
+    Ok(Meta {
+        item_id,
+        page: format!("https://overframe.gg/items/arsenal/{item_id}/{want}/"),
+        builds,
+    })
 }
 
 #[cfg(test)]
@@ -300,6 +316,28 @@ mod tests {
                 .unwrap()
                 .ends_with('…')
         );
+    }
+
+    #[test]
+    #[ignore = "public data integration"]
+    fn live_riven_notes() {
+        for w in [
+            "Phenmor",
+            "Kuva Bramma",
+            "Torid",
+            "Laetum",
+            "Rubico Prime",
+            "Nikana Prime",
+        ] {
+            if let Ok(m) = meta(w, 3) {
+                for b in &m.builds {
+                    if let Some(r) = &b.riven {
+                        println!("{w}: {:?} <- {r}", b.reading);
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
     }
 
     #[test]

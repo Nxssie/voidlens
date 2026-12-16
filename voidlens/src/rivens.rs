@@ -2,6 +2,8 @@
 pub mod advice;
 #[path = "riven_market.rs"]
 pub mod auctions;
+#[path = "riven_glossary.rs"]
+pub mod glossary;
 #[path = "riven_overframe.rs"]
 pub mod overframe;
 #[path = "prime_watch.rs"]

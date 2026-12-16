@@ -610,6 +610,23 @@ impl RivensView {
             return;
         }
         self.selected = Some(visible[0]);
+        // Debug builds only: `VOIDLENS_RIVEN` picks the first riven whose weapon contains it and
+        // opens its advice, so the inspector can be captured without pointer input.
+        if cfg!(debug_assertions)
+            && let Ok(want) = std::env::var("VOIDLENS_RIVEN")
+        {
+            let want = want.to_lowercase();
+            if let Some(&idx) = visible.iter().find(|&&i| {
+                self.stock.rows[i]
+                    .detail
+                    .weapon
+                    .as_deref()
+                    .is_some_and(|w| w.to_lowercase().contains(&want))
+            }) {
+                self.selected = Some(idx);
+                self.advice_open = true;
+            }
+        }
     }
 
     fn active_owned(&self, cx: &App) -> Option<usize> {
@@ -946,6 +963,85 @@ fn alpha_text(text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
 
 fn small_label(text: impl Into<SharedString>, color: u32) -> Div {
     upper(text, 11., color)
+}
+
+/// A titled band inside the advice: a rule above, the title left, an optional control right.
+fn section(title: &str, right: Option<AnyElement>) -> Div {
+    let p = palette();
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .mt(px(6.))
+        .pt(px(8.))
+        .border_t_1()
+        .border_color(rgb(p.rule))
+        .child(small_label(title.to_owned(), p.platinum_deep))
+        .children(right)
+}
+
+/// Whole months since a `YYYY-MM-DD` date, against the system clock.
+fn months_since(date: &str) -> Option<i64> {
+    let mut parts = date.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let now = (crate::store::now() as i64) / 2_629_746;
+    Some(now - ((year - 1970) * 12 + month - 1))
+}
+
+/// A note's reading as chips, in the panel's words. A chip the riven on screen already carries
+/// is lit and ticked, so what is missing stands out.
+fn reading_chips(r: &glossary::Reading, traits: &[String]) -> Div {
+    let p = palette();
+    let has = |sign: char, name: &str| {
+        traits
+            .iter()
+            .any(|t| t.strip_prefix(sign).is_some_and(|n| n.trim() == name))
+    };
+    let chip = |text: String, mine: bool, color: u32| {
+        div()
+            .px(px(6.))
+            .py(px(2.))
+            .border_1()
+            .border_color(rgb(if mine { p.gold } else { p.rule_control }))
+            .bg(if mine {
+                alpha(p.gold, 0.12)
+            } else {
+                Hsla::from(rgb(p.well))
+            })
+            .child(alpha_text(
+                if mine { format!("✓ {text}") } else { text },
+                10.5,
+                Hsla::from(rgb(if mine { p.gold } else { color })),
+            ))
+    };
+    let matched = r.positives.iter().filter(|n| has('+', n)).count();
+    let mut chips = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.))
+        .mt(px(3.));
+    chips = chips.child(alpha_text(
+        if r.positives.is_empty() {
+            "RIVEN".to_owned()
+        } else {
+            format!("RIVEN · TIENES {matched} DE {}", r.positives.len())
+        },
+        10.,
+        Hsla::from(rgb(p.platinum_deep)),
+    ));
+    for &n in &r.splice {
+        chips = chips.child(chip(format!("Fusionar {n}"), false, p.gold));
+    }
+    for &n in &r.positives {
+        chips = chips.child(chip(format!("+{n}"), has('+', n), p.platinum));
+    }
+    for &n in &r.negatives {
+        chips = chips.child(chip(format!("−{n}"), has('−', n), p.oxblood));
+    }
+    chips
 }
 
 fn line(cols: [String; 4], heading: bool) -> Div {
@@ -2168,15 +2264,12 @@ impl RivensView {
         .detach();
     }
 
-    /// The live market beside the sheet: what the dearer auctions carry and what rolls like this
-    /// one are listed at, plus a link to the weapon's builds on Overframe.
-    fn market_block(&self, weapon: &str, cx: &mut Context<Self>) -> Div {
+    /// The live market beside the sheet: how many auctions there are, what the dearer ones carry
+    /// and what rolls like this one are listed at.
+    fn market_block(&self, weapon: &str) -> Div {
         let p = palette();
-        let mut block = div().flex().flex_col().gap(px(4.)).child(small_label(
-            "Lo que se vende ahora · warframe.market",
-            p.platinum_deep,
-        ));
-        block = match self.demand.get(&weapon.to_lowercase()) {
+        let block = div().flex().flex_col().gap(px(4.));
+        match self.demand.get(&weapon.to_lowercase()) {
             None => block.child(note("Consultando subastas…", 12., p.platinum_dim)),
             Some(None) => block.child(note(
                 "Sin subastas legibles para esta arma ahora mismo.",
@@ -2230,35 +2323,43 @@ impl RivensView {
                     p.gold,
                 ))
             }
+        }
+    }
+
+    /// The link at the head of the community section: the weapon's page once Overframe answered,
+    /// else a web search limited to the site.
+    fn overframe_link(&self, weapon: &str, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette();
+        let url = match self.builds.get(&weapon.to_lowercase()) {
+            Some(Some(m)) => m.page.clone(),
+            _ => format!(
+                "https://duckduckgo.com/?q=site%3Aoverframe.gg+{}+build",
+                weapon.replace('&', "%26").replace(' ', "+")
+            ),
         };
-        // Overframe has no public search URL and its weapon pages need an internal id, so this is a
-        // web search limited to the site.
-        block = block.child(self.overframe_block(weapon, cx));
-        let query = weapon.replace('&', "%26").replace(' ', "+");
-        block.child(div().flex().child(
-            stamp("riven-overframe", "Buscar builds en Overframe ↗").on_click(cx.listener(
-                move |_, _, _, cx| {
-                    cx.open_url(&format!(
-                        "https://duckduckgo.com/?q=site%3Aoverframe.gg+{query}+build"
-                    ))
-                },
-            )),
-        ))
+        div()
+            .id("riven-overframe")
+            .cursor_pointer()
+            .px(px(6.))
+            .py(px(2.))
+            .border_1()
+            .border_color(rgb(p.rule))
+            .hover(|x| x.bg(rgb(p.raised)).border_color(rgb(p.gold)))
+            .child(alpha_text(
+                "Abrir en Overframe ↗",
+                10.5,
+                Hsla::from(rgb(p.platinum)),
+            ))
+            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+            .into_any_element()
     }
 
     /// Overframe's community signal: the weapon's tier list standing and its most voted builds,
-    /// with what their authors ask of the riven. Each build opens on Overframe.
-    fn overframe_block(&self, weapon: &str, cx: &mut Context<Self>) -> Div {
+    /// with what their authors ask of the riven, set against the riven on screen. Each build
+    /// opens on Overframe.
+    fn overframe_block(&self, weapon: &str, traits: &[String], cx: &mut Context<Self>) -> Div {
         let p = palette();
-        let mut block = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .pt(px(4.))
-            .child(small_label(
-                "Comunidad · Overframe (fuente no oficial)",
-                p.platinum_deep,
-            ));
+        let mut block = div().flex().flex_col().gap(px(6.));
         let meta = self.builds.get(&weapon.to_lowercase());
         let standing = meta
             .and_then(Option::as_ref)
@@ -2276,37 +2377,68 @@ impl RivensView {
         } else if self.tiers.is_none() && self.loading_tiers {
             block = block.child(note("Consultando la tier list…", 12., p.platinum_dim));
         }
-        match meta {
-            None => block.child(note("Consultando builds…", 12., p.platinum_dim)),
-            Some(None) => block.child(note(
+        let Some(found) = meta else {
+            return block.child(note("Consultando builds…", 12., p.platinum_dim));
+        };
+        let Some(m) = found else {
+            return block.child(note(
                 "Overframe no tiene builds legibles de esta arma.",
                 12.,
                 p.platinum_dim,
-            )),
-            Some(Some(m)) => {
-                for (i, b) in m.builds.iter().enumerate() {
-                    let url = b.url.clone();
-                    block = block.child(
-                        div()
-                            .id(SharedString::from(format!("overframe-build-{i}")))
-                            .cursor_pointer()
-                            .hover(|x| x.bg(rgb(p.raised)))
-                            .px(px(6.))
-                            .py(px(3.))
-                            .child(note(
-                                format!("▲ {} · {} · {} ↗", b.score, b.title, b.updated),
-                                12.,
-                                p.platinum,
-                            ))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
-                    );
-                    if let Some(riven) = &b.riven {
-                        block = block.child(note(format!("Riven: {riven}"), 11.5, p.gold));
-                    }
-                }
-                block
+            ));
+        };
+        for (i, b) in m.builds.iter().enumerate() {
+            let url = b.url.clone();
+            let old = months_since(&b.updated).is_some_and(|n| n > 24);
+            let mut build = div()
+                .id(SharedString::from(format!("overframe-build-{i}")))
+                .cursor_pointer()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .px(px(8.))
+                .py(px(5.))
+                .border_l_2()
+                .border_color(rgb(if b.reading.is_some() { p.gold } else { p.rule }))
+                .hover(|x| x.bg(rgb(p.raised)))
+                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(strong(format!("▲ {}", b.score), 11.5, p.platinum_dim))
+                        .child(
+                            plain(b.title.clone(), 12.5, p.platinum)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .child(plain("↗", 12., p.platinum_dim)),
+                )
+                .child(note(
+                    if old {
+                        format!("Actualizada {} · antigua", b.updated)
+                    } else {
+                        format!("Actualizada {}", b.updated)
+                    },
+                    11.,
+                    if old { p.platinum_dim } else { p.platinum_deep },
+                ));
+            // Only a note that names attributes is shown: the rest says nothing about the roll.
+            if let (Some(r), Some(text)) = (&b.reading, &b.riven) {
+                build = build.child(reading_chips(r, traits)).child(
+                    div()
+                        .mt(px(2.))
+                        .pl(px(8.))
+                        .border_l_1()
+                        .border_color(rgb(p.rule))
+                        .child(note(text.clone(), 11., p.platinum_deep)),
+                );
             }
+            block = block.child(build);
         }
+        block
     }
 
     fn advice_panel(&self, idx: usize, cx: &mut Context<Self>) -> Div {
@@ -2342,40 +2474,52 @@ impl RivensView {
         if !self.advice_open {
             return panel;
         }
-        if let Some(weapon) = self
-            .stock
-            .rows
-            .get(idx)
-            .filter(|row| !row.raw)
-            .and_then(|row| row.detail.weapon.clone())
-        {
-            panel = panel.child(self.market_block(&weapon, cx));
-        }
-        let Some(t) = tip else {
-            return panel.child(note(if self.guide.is_none() && self.loading_guide {"Consultando recomendaciones…"}else if self.guide.is_none(){"Guía no disponible. Vuelve a abrir Rivens para reintentar."}else{"Sin referencia compatible para esta arma o combinación. Las fusiones requieren una evaluación aparte."},12.,p.platinum_dim));
-        };
-        panel = panel
-            .child(note(t.reason.clone(), 12., p.platinum_dim))
-            .child(small_label("Ejemplos de objetivos", p.platinum_deep));
-        for g in &t.goals {
-            panel = panel.child(note(g.clone(), 12.5, p.platinum));
-        }
-        if t.special {
-            panel = panel.child(note(
-                "Busca −Prob. crítica solo si tu evolución Incarnon premia los golpes no críticos.",
-                12.,
-                p.gold,
-            ));
-        }
-        if t.tier >= 4 {
-            panel=panel.child(note("Ya tienes una combinación objetivo. Si no encaja en tu configuración, revisa el mercado antes de vender.",12.,p.platinum));
-        } else {
-            panel = panel
-                .child(note(t.odds.clone(), 12., p.platinum))
-                .child(note(t.lock.clone(), 12., p.gold));
-            if t.tier == 3 {
-                panel=panel.child(note("Dos o más atributos encajan. Valora conservar la copia o venderla antes de invertir más Kuva.",12.,p.platinum_dim));
+        // What to aim for first, then what the market and the community say about it.
+        panel = panel.child(section("Recomendación", None));
+        match tip {
+            None => {
+                panel = panel.child(note(if self.guide.is_none() && self.loading_guide {"Consultando recomendaciones…"}else if self.guide.is_none(){"Guía no disponible. Vuelve a abrir Rivens para reintentar."}else{"Sin referencia compatible para esta arma o combinación. Las fusiones requieren una evaluación aparte."},12.,p.platinum_dim));
             }
+            Some(t) => {
+                panel = panel
+                    .child(note(t.reason.clone(), 12., p.platinum_dim))
+                    .child(small_label("Ejemplos de objetivos", p.platinum_deep));
+                for g in &t.goals {
+                    panel = panel.child(note(g.clone(), 12.5, p.platinum));
+                }
+                if t.special {
+                    panel = panel.child(note(
+                        "Busca −Prob. crítica solo si tu evolución Incarnon premia los golpes no críticos.",
+                        12.,
+                        p.gold,
+                    ));
+                }
+                if t.tier >= 4 {
+                    panel=panel.child(note("Ya tienes una combinación objetivo. Si no encaja en tu configuración, revisa el mercado antes de vender.",12.,p.platinum));
+                } else {
+                    panel = panel
+                        .child(note(t.odds.clone(), 12., p.platinum))
+                        .child(note(t.lock.clone(), 12., p.gold));
+                    if t.tier == 3 {
+                        panel=panel.child(note("Dos o más atributos encajan. Valora conservar la copia o venderla antes de invertir más Kuva.",12.,p.platinum_dim));
+                    }
+                }
+            }
+        }
+        if let Some(row) = self.stock.rows.get(idx).filter(|row| !row.raw)
+            && let Some(weapon) = row.detail.weapon.clone()
+        {
+            panel = panel
+                .child(section("Mercado · warframe.market", None))
+                .child(self.market_block(&weapon))
+                .child(section(
+                    "Comunidad · Overframe (fuente no oficial)",
+                    Some(self.overframe_link(&weapon, cx)),
+                ))
+                .child(self.overframe_block(&weapon, &row.detail.traits, cx));
+        }
+        if tip.is_none() {
+            return panel;
         }
         let source = self
             .guide
@@ -2383,7 +2527,9 @@ impl RivensView {
             .map(|g| g.source.clone())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Rolls & Resources".into());
-        panel.child(note(format!("{source} · Rolls & Resources (Megrim, Valkyrial, Lia)."), 11., p.platinum_dim))
+        panel
+            .child(section("Fuentes", None))
+            .child(note(format!("{source} · Rolls & Resources (Megrim, Valkyrial, Lia)."), 11., p.platinum_dim))
             .child(note("Void Lens puntúa la combinación del arma base. S exige tres positivos y un negativo preferentes. A admite alternativas. Cálculo para todos los objetivos A y S, sin mínimos numéricos ni fusiones. Se suponen cuatro estructuras equiprobables y atributos uniformes.",11.,p.platinum_deep))
     }
 
