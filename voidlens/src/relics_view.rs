@@ -7,7 +7,7 @@ use crate::{
     catalog,
     collection::{prose, thousands},
     desktop::*,
-    relic_plan::{self, Era, Market, PlanRow, PlanSort, Rarity, Table},
+    relic_plan::{self, Basis, Era, Market, PlanRow, PlanSort, Rarity, Table},
 };
 use gpui::{prelude::*, *};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
@@ -24,6 +24,8 @@ pub struct RelicsView {
     sort: PlanSort,
     /// The order that settles the first one's ties, if any.
     then: Option<PlanSort>,
+    /// Every stack valued intact, or as if maxed to radiant.
+    basis: Basis,
     era: Option<Era>,
     vaulted_only: bool,
     page: usize,
@@ -79,6 +81,7 @@ impl RelicsView {
             owned: HashMap::new(),
             sort: PlanSort::default(),
             then: None,
+            basis: Basis::default(),
             era: None,
             vaulted_only: false,
             page: 0,
@@ -111,7 +114,7 @@ impl RelicsView {
                 v.table = loaded.table;
                 v.rows = loaded.rows;
                 v.owned = loaded.owned;
-                relic_plan::sort_then(&mut v.rows, v.sort, v.then);
+                relic_plan::sort_then(&mut v.rows, v.sort, v.then, v.basis);
                 cx.notify();
             });
         })
@@ -139,7 +142,14 @@ impl RelicsView {
         // A second order equal to the first adds nothing.
         self.then = then.filter(|then| *then != sort);
         self.page = 0;
-        relic_plan::sort_then(&mut self.rows, self.sort, self.then);
+        relic_plan::sort_then(&mut self.rows, self.sort, self.then, self.basis);
+        cx.notify()
+    }
+
+    fn set_basis(&mut self, basis: Basis, cx: &mut Context<Self>) {
+        self.basis = basis;
+        self.page = 0;
+        relic_plan::sort_then(&mut self.rows, self.sort, self.then, self.basis);
         cx.notify()
     }
 
@@ -226,8 +236,9 @@ impl RelicsView {
     fn row(&self, row: &PlanRow, cx: &mut Context<Self>) -> AnyElement {
         let open = self.open.as_deref() == Some(row.path.as_str());
         let path = row.path.clone();
-        let best = row.rewards.first();
-        let radiant = row.radiant.map(|radiant| radiant - row.platinum);
+        let payout = row.payout(self.basis);
+        let best = payout.rewards.first();
+        let gain = row.maxed.platinum - row.intact.platinum;
         let line = div()
             .id(SharedString::from(format!("relic-{}", row.path)))
             .flex()
@@ -274,14 +285,14 @@ impl RelicsView {
             .child(cell(
                 78.,
                 register(
-                    format!("{}p", relic_plan::plat(row.platinum)),
+                    format!("{}p", relic_plan::plat(payout.platinum)),
                     11.,
                     palette().gold,
                 ),
             ))
             .child(cell(
                 70.,
-                register(format!("{:.0}d", row.ducats), 10., palette().platinum_dim),
+                register(format!("{:.0}d", payout.ducats), 10., palette().platinum_dim),
             ))
             .child(cell(
                 250.,
@@ -303,12 +314,9 @@ impl RelicsView {
             .child(cell(
                 86.,
                 register(
-                    radiant.map_or_else(
-                        || "—".into(),
-                        |gain| format!("+{}p", relic_plan::plat(gain.max(0.))),
-                    ),
+                    format!("+{}p", relic_plan::plat(gain.max(0.))),
                     9.,
-                    if radiant.is_some_and(|gain| gain >= 5.) {
+                    if gain >= 5. {
                         palette().gold
                     } else {
                         palette().platinum_deep
@@ -329,7 +337,7 @@ impl RelicsView {
                 .pr(px(14.))
                 .py(px(8.))
                 .bg(rgb(palette().well));
-            for valued in &row.rewards {
+            for valued in &payout.rewards {
                 let owned = self.owned(&valued.reward.name);
                 detail = detail.child(
                     div()
@@ -412,7 +420,7 @@ impl Render for RelicsView {
                 .gap(px(32.))
                 .child(title("Reliquias", 30.))
                 .child(div().max_w(px(420.)).child(prose(
-                    "Selecciona una reliquia para ver sus recompensas. Radiante indica cuánto mejora el valor medio al refinarla.",
+                    "Todas se valoran con el mismo refinamiento: intactas, o maxeadas a radiante. Radiante indica cuánto sube el valor medio al refinar. Selecciona una para ver sus recompensas.",
                 ))),
         );
         if self.rows.is_empty() {
@@ -426,19 +434,37 @@ impl Render for RelicsView {
             return sheet.child(div().py(px(28.)).child(prose(note)));
         }
         let held = self.rows.iter().map(|row| row.count as u64).sum::<u64>();
-        let platinum = self
-            .rows
-            .iter()
-            .map(|row| row.platinum * row.count as f32)
-            .sum::<f32>();
-        let ducats = self
-            .rows
-            .iter()
-            .map(|row| row.ducats * row.count as f32)
-            .sum::<f32>();
+        let total = |basis: Basis| {
+            self.rows.iter().fold((0f32, 0f32), |(plat, ducats), row| {
+                let payout = row.payout(basis);
+                let count = row.count as f32;
+                (
+                    plat + payout.platinum * count,
+                    ducats + payout.ducats * count,
+                )
+            })
+        };
+        let (platinum, ducats) = total(self.basis);
+        let gain = total(Basis::Radiant).0 - total(Basis::Intact).0;
+        let mut basis = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(register("VALOR", 8., palette().platinum_deep).mr(px(4.)));
+        for (choice, label) in [(Basis::Intact, "INTACTAS"), (Basis::Radiant, "MAXEADAS")] {
+            basis = basis.child(
+                chip(
+                    SharedString::from(format!("basis-{label}")),
+                    label,
+                    self.basis == choice,
+                )
+                .on_click(cx.listener(move |v, _, _, cx| v.set_basis(choice, cx))),
+            );
+        }
         sheet = sheet.child(
             div()
                 .flex()
+                .items_center()
                 .gap(px(28.))
                 .child(register(
                     format!("{} RELIQUIAS · {} TIPOS", thousands(held), self.rows.len()),
@@ -454,7 +480,16 @@ impl Render for RelicsView {
                     format!("~{} DUCADOS", thousands(ducats.round() as u64)),
                     10.,
                     palette().platinum_dim,
-                )),
+                ))
+                .when(self.basis == Basis::Radiant, |line| {
+                    line.child(register(
+                        format!("+{}p FRENTE A INTACTAS", thousands(gain.max(0.).round() as u64)),
+                        10.,
+                        palette().platinum_dim,
+                    ))
+                })
+                .child(div().flex_1())
+                .child(basis),
         );
         let mut eras = div().flex().gap(px(6.)).child(
             chip("era-all", "TODAS", self.era.is_none())

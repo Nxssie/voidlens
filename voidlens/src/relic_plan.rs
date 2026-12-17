@@ -348,10 +348,51 @@ pub struct PlanRow {
     pub ducats: f32,
     /// The average platinum once refined to radiant, when this one is not radiant already.
     pub radiant: Option<f32>,
+    /// What the relic pays opened intact and maxed to radiant, whatever this stack is refined to,
+    /// so stacks compare on the same footing.
+    pub intact: Payout,
+    pub maxed: Payout,
     /// What the relic itself sells for.
     pub price: Option<u32>,
     /// Best first.
     pub rewards: Vec<Valued>,
+}
+
+/// A relic's average payout at one refinement, with its rewards best first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Payout {
+    pub platinum: f32,
+    pub ducats: f32,
+    pub rewards: Vec<Valued>,
+}
+
+impl Payout {
+    fn of(relic: &Relic, valuer: &impl Valuer) -> Self {
+        let (platinum, ducats) = expected(relic, valuer);
+        Self {
+            platinum,
+            ducats,
+            rewards: value(relic, valuer),
+        }
+    }
+}
+
+/// The refinement every stack is valued at, so a radiant stack does not outrank an intact one
+/// only for being refined.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Basis {
+    #[default]
+    Intact,
+    Radiant,
+}
+
+impl PlanRow {
+    pub fn payout(&self, basis: Basis) -> &Payout {
+        match basis {
+            Basis::Intact => &self.intact,
+            Basis::Radiant => &self.maxed,
+        }
+    }
 }
 
 /// One row per relic stack held. `holdings` are inventory ids (the projection path) and counts.
@@ -366,7 +407,12 @@ pub fn plan(table: &Table, holdings: &[(String, u32)], valuer: &impl Valuer) -> 
                 .then(|| table.refined(path, Refinement::Radiant))
                 .flatten()
                 .map(|radiant| expected(radiant, valuer).0);
+            let at = |to: Refinement| {
+                Payout::of(table.refined(path, to).unwrap_or(relic), valuer)
+            };
             Some(PlanRow {
+                intact: at(Refinement::Intact),
+                maxed: at(Refinement::Radiant),
                 path: path.clone(),
                 name: relic.name.clone(),
                 era: relic.era,
@@ -406,18 +452,22 @@ impl PlanSort {
 }
 
 pub fn sort(rows: &mut [PlanRow], by: PlanSort) {
-    sort_then(rows, by, None)
+    sort_then(rows, by, None, Basis::Intact)
 }
 
 /// Sort by `by`, settle its ties by `then` when given, and the rest by name. Count first and
 /// platinum second answers which relics to open first: the ones held most, the richest of those.
-pub fn sort_then(rows: &mut [PlanRow], by: PlanSort, then: Option<PlanSort>) {
+/// Platinum and ducats are compared at `basis`.
+pub fn sort_then(rows: &mut [PlanRow], by: PlanSort, then: Option<PlanSort>, basis: Basis) {
     let name = |a: &PlanRow, b: &PlanRow| {
         (a.era, &a.name, a.refinement).cmp(&(b.era, &b.name, b.refinement))
     };
     let key = |sort: PlanSort, a: &PlanRow, b: &PlanRow| match sort {
-        PlanSort::Platinum => b.platinum.total_cmp(&a.platinum),
-        PlanSort::Ducats => b.ducats.total_cmp(&a.ducats),
+        PlanSort::Platinum => b
+            .payout(basis)
+            .platinum
+            .total_cmp(&a.payout(basis).platinum),
+        PlanSort::Ducats => b.payout(basis).ducats.total_cmp(&a.payout(basis).ducats),
         PlanSort::Count => b.count.cmp(&a.count),
         PlanSort::Name => name(a, b),
     };
@@ -774,12 +824,25 @@ mod tests {
     }
 
     #[test]
+    fn stacks_compare_at_one_refinement_whatever_they_are_refined_to() {
+        const S14_RADIANT: &str =
+            "/Lotus/Types/Game/Projections/T1VoidProjectionRevenantPrimeCPlatinum";
+        let table = table();
+        let rows = plan(&table, &[(S14.into(), 1), (S14_RADIANT.into(), 1)], &Prices);
+        let (intact, radiant) = (&rows[0], &rows[1]);
+        assert!(radiant.platinum > intact.platinum, "own refinement differs");
+        assert_eq!(intact.payout(Basis::Intact), radiant.payout(Basis::Intact));
+        assert_eq!(intact.payout(Basis::Radiant), radiant.payout(Basis::Radiant));
+        assert!(intact.maxed.platinum > intact.intact.platinum);
+    }
+
+    #[test]
     fn a_second_order_settles_the_first_one_s_ties() {
         let table = table();
         let mut rows = plan(&table, &[(S14.into(), 2), (B6.into(), 2)], &Prices);
-        sort_then(&mut rows, PlanSort::Count, Some(PlanSort::Platinum));
+        sort_then(&mut rows, PlanSort::Count, Some(PlanSort::Platinum), Basis::Intact);
         assert!(rows[0].platinum >= rows[1].platinum);
-        sort_then(&mut rows, PlanSort::Count, Some(PlanSort::Name));
+        sort_then(&mut rows, PlanSort::Count, Some(PlanSort::Name), Basis::Intact);
         assert_eq!(rows[0].name, "Lith S14");
     }
 }
