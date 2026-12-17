@@ -612,6 +612,11 @@ impl Worker<'_> {
                 return;
             };
             let pool = catalog.pool(&job.paths);
+            log::info!(
+                "recompensas: pool de {} objetos de {} reliquias",
+                pool.len(),
+                job.paths.len()
+            );
             let candidates = CardCandidates {
                 pool: &pool,
                 catalog: &catalog.entries,

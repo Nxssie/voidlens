@@ -272,6 +272,7 @@ pub fn read_cards_in(
             return Ok(read);
         }
     }
+    log::info!("recompensas: captura de {width}x{height} sin lectura completa");
     widest.map_err(|(_, reason)| reason)
 }
 
@@ -371,7 +372,17 @@ fn read_slots(
         // ambiguous is a pool miss, and a pool miss is routine.
         match reading {
             CardReading::Named { name, score, .. } => read.push((name, score)),
-            unnamed => return Err((slot, unnamed_reason(&unnamed))),
+            unnamed => {
+                // Kept in release too: without the text a screen that never got its overlay
+                // cannot be told apart as a misplaced crop, a card outside the pool or a
+                // translation gap. Only the card title is logged, never the pixels.
+                log::info!(
+                    "recompensas: con {cards} tarjetas, la {} leyó {:?} ({unnamed:?})",
+                    slot + 1,
+                    text.trim()
+                );
+                return Err((slot, unnamed_reason(&unnamed)));
+            }
         }
     }
     Ok(read)

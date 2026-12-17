@@ -31,7 +31,8 @@ Nunca se sube a ningún sitio.
 
 Cuando el registro anuncia la pantalla de recompensas o el kiosco, se captura la ventana del juego
 y Tesseract lee los nombres en la máquina. Los recortes son PNG temporales en `$TMPDIR` que se
-borran en release. No se guardan capturas.
+borran en release. No se guardan capturas. Si una tarjeta no se identifica, el registro guarda el
+texto que leyó Tesseract de su título, nada más.
 
 ### Memoria del proceso y sincronización del inventario (solo Completo)
 
