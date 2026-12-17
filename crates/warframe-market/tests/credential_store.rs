@@ -130,7 +130,7 @@ fn probing_the_keyring_is_cheap_and_repeatable() {
 /// each one is cheaper than restructuring who owns the connection.
 fn database_path() -> (tempfile::TempDir, std::path::PathBuf) {
     let directory = tempfile::tempdir().expect("temporary directory");
-    let path = directory.path().join("tennoscope.sqlite3");
+    let path = directory.path().join("voidlens.sqlite3");
     // Created up front so the store's own open finds a migrated schema rather than making one.
     local_store::SqliteStore::open(&path).expect("database initialises");
     (directory, path)

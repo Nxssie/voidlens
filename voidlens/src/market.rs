@@ -841,7 +841,7 @@ mod tests {
         }
         let fake = Fake::default();
         let transport = fake.clone();
-        let database = dir.path().join("tennoscope.sqlite3");
+        let database = dir.path().join(crate::store::DATABASE);
         let market = Market::with_parts(
             backend,
             Box::new(move || Ok(Box::new(transport.clone()) as Box<dyn MarketTransport>)),

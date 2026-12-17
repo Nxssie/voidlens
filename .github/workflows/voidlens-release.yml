@@ -142,7 +142,7 @@ jobs:
           name: voidlens-release
           path: dist
 
-      # A draft, as with TennoScope: nothing is public until a maintainer has checked it and
+      # A draft: nothing is public until a maintainer has checked it and
       # pressed Publish (RELEASING.md). Re-running the workflow replaces the assets.
       - name: Create or update the draft
         env:

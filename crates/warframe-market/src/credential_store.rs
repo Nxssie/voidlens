@@ -10,9 +10,12 @@ use serde::Serialize;
 
 use crate::{MarketError, MarketToken};
 
-/// The keyring service name. Matches the application identifier already used for the local data
-/// directory, so a player looking through their keyring finds it under the name they installed.
-pub const KEYRING_SERVICE: &str = "io.github.deftera186.tennoscope";
+/// The keyring service name, so a player looking through their keyring finds it under the name
+/// they installed.
+pub const KEYRING_SERVICE: &str = "io.github.nxssie.voidlens";
+/// The service name the token was stored under before the rename to Void Lens. Read once and
+/// moved to `KEYRING_SERVICE`, so an account linked before the rename stays linked.
+pub const LEGACY_KEYRING_SERVICE: &str = "io.github.deftera186.tennoscope";
 /// The entry name. Not the player's email: the keyring is a place a credential can be read from,
 /// and putting an address in the key would store an identifier that nothing needs.
 pub const KEYRING_ENTRY: &str = "warframe-market-token";
@@ -57,9 +60,27 @@ impl KeyringStore {
     pub fn available() -> Option<Self> {
         let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ENTRY).ok()?;
         match entry.get_password() {
-            Ok(_) | Err(keyring::Error::NoEntry) => Some(Self { entry }),
+            Ok(_) => Some(Self { entry }),
+            Err(keyring::Error::NoEntry) => {
+                adopt_legacy_entry(&entry);
+                Some(Self { entry })
+            }
             Err(_) => None,
         }
+    }
+}
+
+/// Moves a token held under `LEGACY_KEYRING_SERVICE` to the current entry. The old entry is
+/// deleted only after the new one is written, so a failure leaves the token where it was.
+fn adopt_legacy_entry(entry: &keyring::Entry) {
+    let Ok(legacy) = keyring::Entry::new(LEGACY_KEYRING_SERVICE, KEYRING_ENTRY) else {
+        return;
+    };
+    let Ok(token) = legacy.get_password() else {
+        return;
+    };
+    if entry.set_password(&token).is_ok() {
+        let _ = legacy.delete_credential();
     }
 }
 

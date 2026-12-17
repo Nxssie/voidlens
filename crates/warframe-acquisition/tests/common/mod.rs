@@ -12,9 +12,9 @@ use std::sync::Mutex;
 pub fn install_test_logger() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let path = std::env::var_os("TENNOSCOPE_TEST_LOG")
+        let path = std::env::var_os("VOIDLENS_TEST_LOG")
             .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join("tennoscope-test.log"));
+            .unwrap_or_else(|| std::env::temp_dir().join("voidlens-test.log"));
         let file = Mutex::new(
             OpenOptions::new()
                 .create(true)

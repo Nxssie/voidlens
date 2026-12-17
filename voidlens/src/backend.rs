@@ -49,7 +49,7 @@ pub struct Shared(Arc<Mutex<Backend>>);
 
 impl Shared {
     pub fn open(dir: &Path) -> Result<Self> {
-        let mut core = AppCore::open(&dir.join("tennoscope.sqlite3"))
+        let mut core = AppCore::open(&dir.join(crate::store::DATABASE))
             .context("No se pudo abrir la base de datos de la colección")?;
         let settings = Settings::load(dir);
         crate::ee_log::configure(settings.ee_log.as_deref());

@@ -23,8 +23,8 @@ makedepends=('cargo' 'clang')
 # Los tests del lector de recompensas que no están marcados #[ignore] ejecutan tesseract.
 checkdepends=('tesseract' 'tesseract-data-eng')
 conflicts=('voidlens-bin')
-# GitHub nombra el directorio del archivo como <repo>-<tag>: tennoscope-voidlens-v0.1.0.
-_srcdir="tennoscope-voidlens-v${pkgver}"
+# GitHub nombra el directorio del archivo como <repo>-<tag>: voidlens-voidlens-v0.1.0.
+_srcdir="voidlens-voidlens-v${pkgver}"
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/voidlens-v${pkgver}.tar.gz")
 # Se fija con packaging/voidlens/update-pkgbuild-sums.sh cuando el tag es público.
 sha256sums=('SKIP')

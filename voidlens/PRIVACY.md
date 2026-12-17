@@ -86,14 +86,14 @@ Todo en `${XDG_DATA_HOME:-~/.local/share}/voidlens`. Void Lens deja la carpeta c
 [README](README.md#datos-y-caché).
 
 - **Inventario sincronizado** y un historial de sincronizaciones (fecha, origen y número de
-  objetos) en `tennoscope.sqlite3`.
+  objetos) en `voidlens.sqlite3`.
 - **Configuraciones del arsenal** de la última sincronización en `loadouts.json`, y las reglas
   fijadas por tipo de misión en `loadout-rules.json`.
 - **Colección, precios y catálogos** en caché.
 - **Registro** en `logs/voidlens.log`: eventos de la app, nodos, resultados del OCR y recuentos.
   Sin ID de cuenta, nonce ni token.
 - **Token de warframe.market**, si vinculas la cuenta, en el llavero del sistema; sin servicio de
-  secretos, en `tennoscope.sqlite3`. Diagnóstico indica cuál de los dos se usa. El correo y la
+  secretos, en `voidlens.sqlite3`. Diagnóstico indica cuál de los dos se usa. El correo y la
   contraseña no se guardan.
 
 Borrar esa carpeta elimina todo lo que Void Lens guarda.

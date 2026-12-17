@@ -185,8 +185,7 @@ Hay PKGBUILD para Arch y CachyOS (`voidlens` y `voidlens-bin`). Instrucciones y 
 ./install-local.sh --debug  # debug
 ```
 
-El script no usa `sudo` y solo instala estos tres archivos, sin tocar TennoScope
-ni sus datos:
+El script no usa `sudo` y solo instala estos tres archivos:
 
 ```text
 ~/.local/bin/voidlens
@@ -209,8 +208,8 @@ voidlens/collection-prices.json  resumen diario de precios
 voidlens/catalog/                catálogo de objetos y reliquias
 voidlens/thumbs/                 miniaturas de warframe.market, descargadas una vez
 voidlens/settings.json           acceso y ajustes
-voidlens/tennoscope.sqlite3      inventario sincronizado y estado del mercado
-voidlens/logs/voidlens.log          registro de la app; rota a voidlens.log.1 al pasar de 1 MiB
+voidlens/voidlens.sqlite3        inventario sincronizado y estado del mercado
+voidlens/logs/voidlens.log       registro de la app; rota a voidlens.log.1 al pasar de 1 MiB
 voidlens/reports/                informes de Diagnóstico guardados (los cinco últimos)
 voidlens/loadouts.json           configuraciones del arsenal de la última sincronización
 voidlens/loadout-rules.json      configuración aprendida y fijada por tipo de misión y facción
@@ -255,7 +254,7 @@ detalle de qué se lee, a dónde se conecta, qué envía y qué guarda está en 
   nonce. Con ellos se descarga el inventario de `mobile.warframe.com` y de ningún otro sitio.
   Ni el ID ni el nonce se guardan ni aparecen en los informes.
 - Si vinculas warframe.market, el token de la cuenta se guarda en el llavero del sistema; sin
-  servicio de secretos, en `tennoscope.sqlite3`, y Diagnóstico dice cuál de los dos usa.
+  servicio de secretos, en `voidlens.sqlite3`, y Diagnóstico dice cuál de los dos usa.
   El correo y la contraseña no se guardan.
 - Peticiones de red:
   - catálogo de objetos (`api.warframestat.us`) y de reliquias (`raw.githubusercontent.com/WFCD`);

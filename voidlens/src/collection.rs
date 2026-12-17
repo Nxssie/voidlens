@@ -430,7 +430,7 @@ impl Collection {
         cx.observe(&inventory, |v, _, cx| v.merge_inventory(cx))
             .detach();
         inventory.update(cx, |inventory, cx| inventory.refresh(cx));
-        let database = dir.join("tennoscope.sqlite3");
+        let database = dir.join(crate::store::DATABASE);
         let market = cx.new(|cx| MarketView::new(backend.clone(), database, pacer.clone(), cx));
         cx.observe(&market, |_, _, cx| cx.notify()).detach();
         let arsenal = cx.new(|_| ArsenalView::new(dir.clone(), backend.clone()));

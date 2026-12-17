@@ -214,7 +214,9 @@ impl CatalogIndex {
                 continue;
             }
             if let Some(disposition) = item.omega_attenuation.filter(|d| *d > 0.0) {
-                index.dispositions.insert(item.unique_name.clone(), disposition);
+                index
+                    .dispositions
+                    .insert(item.unique_name.clone(), disposition);
             }
             let category = classify_item(item);
             index.insert(

@@ -296,8 +296,8 @@ mod tests {
     #[test]
     #[ignore = "needs tesseract spa+eng models"]
     fn a_spanish_screen_reads_under_the_english_names() {
-        let body = std::fs::read(std::env::var("TENNOSCOPE_MARKET_ITEMS_ES").expect(
-            "TENNOSCOPE_MARKET_ITEMS_ES: a GET /v2/items body fetched with `Language: es`",
+        let body = std::fs::read(std::env::var("VOIDLENS_MARKET_ITEMS_ES").expect(
+            "VOIDLENS_MARKET_ITEMS_ES: a GET /v2/items body fetched with `Language: es`",
         ))
         .unwrap();
         let names = LocalizedNames::from_market_items("es", &body).unwrap();

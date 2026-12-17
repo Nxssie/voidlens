@@ -23,7 +23,28 @@ pub fn data_dir() -> Result<PathBuf> {
         .context("Falta HOME")?;
     let dir = base.join("voidlens");
     adopt_legacy(&base.join("vigia"), &dir);
+    adopt_legacy_database(&dir);
     Ok(dir)
+}
+
+/// The app's own database: the synced inventory, market state and, without a keyring, the token.
+pub const DATABASE: &str = "voidlens.sqlite3";
+
+/// The database kept TennoScope's file name until the rename. It moves over once, with its WAL
+/// and shared-memory files, so the next open finds every committed row under the new name.
+fn adopt_legacy_database(dir: &Path) {
+    let new = dir.join(DATABASE);
+    let old = dir.join("tennoscope.sqlite3");
+    if new.exists() || !old.is_file() {
+        return;
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let from = dir.join(format!("tennoscope.sqlite3{suffix}"));
+        if from.exists() {
+            let _ = fs::rename(from, dir.join(format!("{DATABASE}{suffix}")));
+        }
+    }
+    let _ = fs::rename(old, new);
 }
 
 /// The app was called Vigía before. Its folder moves over whole on the first start under the new

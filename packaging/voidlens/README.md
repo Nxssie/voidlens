@@ -1,8 +1,7 @@
 # Empaquetado de Void Lens
 
 Void Lens es la app nativa GPUI de `voidlens` (binario `voidlens`). Este directorio
-contiene todo lo necesario para distribuirla. El empaquetado de TennoScope (Tauri) que está en
-`packaging/` es la referencia heredada y no se usa aquí.
+contiene todo lo necesario para distribuirla.
 
 | Archivo | Para qué |
 | --- | --- |
@@ -151,7 +150,7 @@ distrobox create --name voidlens --image archlinux:latest
 distrobox enter voidlens
 # dentro del contenedor:
 sudo pacman -S --needed base-devel git tesseract tesseract-data-eng tesseract-data-spa
-git clone https://github.com/Nxssie/voidlens && cd tennoscope/packaging/voidlens/bin && makepkg -si
+git clone https://github.com/Nxssie/voidlens && cd voidlens/packaging/voidlens/bin && makepkg -si
 distrobox-export --app voidlens   # crea el lanzador en el menú del escritorio
 ```
 
