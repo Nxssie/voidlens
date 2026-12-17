@@ -22,6 +22,8 @@ const ASSETS: &str = "https://warframe.market/static/assets/";
 const MAX_BYTES: u64 = 512 * 1024;
 /// The WFCD item images: the only URLs the loader follows.
 const WFCD_IMAGES: &str = "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/img/";
+/// The wiki's white polarity icons, the only wiki files the loader follows.
+const WIKI_IMAGES: &str = "https://wiki.warframe.com/images/";
 /// WFCD's art is full-size, not a 128 px thumbnail.
 const MAX_URL_BYTES: u64 = 2 * 1024 * 1024;
 const USER_AGENT: &str = concat!("voidlens/", env!("CARGO_PKG_VERSION"));
@@ -107,6 +109,15 @@ fn wfcd_file(url: &str) -> Option<&str> {
     safe.then_some(file)
 }
 
+/// The polarity a wiki icon URL names (`Madurai` from `Madurai_Pol%28xWhite%29.png`), when the URL
+/// is exactly one of those icons and nothing else.
+fn polarity_icon(url: &str) -> Option<&str> {
+    let name = url
+        .strip_prefix(WIKI_IMAGES)?
+        .strip_suffix("_Pol%28xWhite%29.png")?;
+    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic())).then_some(name)
+}
+
 /// Read a cached file, or fetch it once and keep it.
 fn cached(
     client: Option<&reqwest::blocking::Client>,
@@ -148,7 +159,15 @@ pub fn start(dir: PathBuf) -> (mpsc::Sender<String>, Answers) {
                 .ok();
             let mut items = None;
             while let Ok(name) = rx.recv() {
-                let bytes = if name.starts_with("https://") {
+                let bytes = if let Some(polarity) = polarity_icon(&name) {
+                    let _ = fs::create_dir_all(cache.join("polarity"));
+                    cached(
+                        client.as_ref(),
+                        cache.join("polarity").join(format!("{polarity}.png")),
+                        &name,
+                        MAX_BYTES,
+                    )
+                } else if name.starts_with("https://") {
                     wfcd_file(&name).and_then(|file| {
                         let _ = fs::create_dir_all(cache.join("wfcd"));
                         cached(
@@ -186,6 +205,20 @@ pub fn start(dir: PathBuf) -> (mpsc::Sender<String>, Answers) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_wiki_polarity_icons_are_followed() {
+        assert_eq!(
+            polarity_icon("https://wiki.warframe.com/images/Madurai_Pol%28xWhite%29.png"),
+            Some("Madurai")
+        );
+        assert_eq!(
+            polarity_icon("https://wiki.warframe.com/images/../x_Pol%28xWhite%29.png"),
+            None
+        );
+        assert_eq!(polarity_icon("https://wiki.warframe.com/images/Other.png"), None);
+        assert_eq!(polarity_icon("https://example.com/Madurai_Pol%28xWhite%29.png"), None);
+    }
 
     #[test]
     fn the_index_keeps_safe_slugs_with_thumbnails() {

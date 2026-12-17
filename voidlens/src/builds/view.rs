@@ -24,6 +24,8 @@ use warframe_domain::Category;
 const FILE: &str = "builds.json";
 /// WFCD's image folder, the one host `thumbs` fetches item art from.
 const ART: &str = "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/img/";
+/// The wiki's polarity icons, the one other host `thumbs` fetches from.
+const WIKI_ICONS: &str = "https://wiki.warframe.com/images/";
 /// Rows of the mod list shown at once; the search narrows the rest.
 const LIST: usize = 60;
 const POLARITIES: [Polarity; 8] = [
@@ -251,7 +253,10 @@ impl BuildsView {
 
     /// The image for a WFCD file name, asking for it once when it is not loaded yet.
     fn art(&self, file: Option<&str>) -> Option<Arc<Image>> {
-        let url = format!("{ART}{}", file?);
+        self.fetched(format!("{ART}{}", file?))
+    }
+
+    fn fetched(&self, url: String) -> Option<Arc<Image>> {
         if let Some(image) = self.art.get(&url) {
             return Some(image.clone());
         }
@@ -259,6 +264,33 @@ impl BuildsView {
             let _ = self.thumbs.send(url);
         }
         None
+    }
+
+    /// The game's own polarity glyph, from the wiki's white icons, or the slot's letter until it
+    /// has loaded. An unpolarized slot shows a dot.
+    fn polarity_icon(&self, polarity: Option<Polarity>, size: f32) -> AnyElement {
+        let icon = polarity.and_then(|polarity| {
+            let name = match polarity {
+                Polarity::Madurai => "Madurai",
+                Polarity::Vazarin => "Vazarin",
+                Polarity::Naramon => "Naramon",
+                Polarity::Zenurik => "Zenurik",
+                Polarity::Unairu => "Unairu",
+                Polarity::Penjaga => "Penjaga",
+                Polarity::Umbra => "Umbra",
+                Polarity::Universal => "Any",
+            };
+            self.fetched(format!("{WIKI_ICONS}{name}_Pol%28xWhite%29.png"))
+        });
+        match icon {
+            Some(icon) => img(icon)
+                .size(px(size))
+                .flex_none()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => register(polarity_short(polarity), size * 0.7, palette().platinum)
+                .into_any_element(),
+        }
     }
 
     fn store(&mut self) {
@@ -518,7 +550,7 @@ fn pips(rank: u8, max: u8) -> Div {
 fn face(
     module: &ModDef,
     rank: u8,
-    polarity: Option<Polarity>,
+    polarity: AnyElement,
     cost: String,
     width: f32,
     art: Option<Arc<Image>>,
@@ -558,7 +590,8 @@ fn face(
                 .px(px(5.))
                 .py(px(2.))
                 .bg(rgba(0x00000099))
-                .child(register(polarity_short(polarity), 10., palette().platinum))
+                .items_center()
+                .child(polarity)
                 .child(register(cost, 10., palette().gold)),
         );
     div()
@@ -678,7 +711,7 @@ impl BuildsView {
             (Some(slotted), Some(module)) => face(
                 module,
                 slotted.rank,
-                polarity,
+                self.polarity_icon(polarity, 14.),
                 cost,
                 width,
                 self.art(module.image.as_deref()),
@@ -694,16 +727,11 @@ impl BuildsView {
                 .bg(rgb(palette().well))
                 .border_1()
                 .border_color(rgb(palette().rule_control))
-                .child(register(
-                    polarity_short(polarity),
-                    16.,
-                    if forma {
-                        palette().gold
-                    } else {
-                        palette().platinum_deep
-                    },
-                ))
-                .child(register(slot_label(slot), 8., palette().platinum_deep)),
+                .child(div().opacity(0.7).child(self.polarity_icon(polarity, 30.)))
+                .child(register(slot_label(slot), 8., palette().platinum_deep))
+                .when(forma, |empty| {
+                    empty.child(register("FORMA", 7., palette().gold))
+                }),
         };
         let id = SharedString::from(format!("build-slot-{}", slot_label(slot)));
         let mut card = div()
@@ -775,13 +803,37 @@ impl BuildsView {
             )),
         );
         for polarity in POLARITIES {
+            let on = current == Some(polarity);
             forma = forma.child(
-                chip(
-                    SharedString::from(format!("forma-{}", polarity_name(polarity))),
-                    polarity_name(polarity),
-                    current == Some(polarity),
-                )
-                .on_click(cx.listener(move |v, _, _, cx| {
+                div()
+                    .id(SharedString::from(format!("forma-{}", polarity_name(polarity))))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(3.))
+                    .w(px(62.))
+                    .py(px(5.))
+                    .cursor_pointer()
+                    .bg(rgb(if on { palette().raised } else { palette().plate }))
+                    .border_1()
+                    .border_color(rgb(if on {
+                        palette().gold
+                    } else {
+                        palette().rule_control
+                    }))
+                    .hover(|style| style.border_color(rgb(palette().gold)))
+                    .child(self.polarity_icon(Some(polarity), 22.))
+                    .child(register(
+                        polarity_name(polarity),
+                        6.,
+                        if on {
+                            palette().gold
+                        } else {
+                            palette().platinum_deep
+                        },
+                    ))
+                    .on_click(cx.listener(move |v, _, _, cx| {
                     v.edit(cx, |build| {
                         if let Some(place) = Self::forma_mut(build, slot) {
                             *place = Some(polarity);
@@ -1165,7 +1217,7 @@ impl Render for BuildsView {
                     .child(face(
                         module,
                         max,
-                        module.polarity,
+                        self.polarity_icon(module.polarity, 14.),
                         cost,
                         library_card,
                         self.art(module.image.as_deref()),
