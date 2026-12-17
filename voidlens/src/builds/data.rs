@@ -18,7 +18,7 @@ const FRAMES_URL: &str =
     "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/json/Warframes.json";
 const MODS_URL: &str =
     "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/json/Mods.json";
-const FILE: &str = "build-data.json";
+const FILE: &str = "build-data-2.json";
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 #[derive(Deserialize)]
@@ -80,6 +80,8 @@ struct FrameJson {
     exilus_polarity: Option<String>,
     #[serde(default)]
     abilities: Vec<AbilityJson>,
+    #[serde(rename = "imageName", default)]
+    image_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +113,8 @@ struct ModJson {
     mod_set: Option<String>,
     #[serde(rename = "levelStats", default)]
     level_stats: Option<Vec<LevelStatJson>>,
+    #[serde(rename = "imageName", default)]
+    image_name: Option<String>,
 }
 
 fn polarity(name: &str) -> Option<Polarity> {
@@ -201,6 +205,7 @@ pub fn parse(warframes: &[u8], mods: &[u8]) -> Result<BuildData> {
                 .filter(|ability| !ability.name.is_empty())
                 .map(|ability| ability.name)
                 .collect(),
+            image: frame.image_name,
         })
         .collect();
 
@@ -253,6 +258,7 @@ pub fn parse(warframes: &[u8], mods: &[u8]) -> Result<BuildData> {
                 only_for,
                 set: module.mod_set,
                 ranks,
+                image: module.image_name,
             })
         })
         .collect();

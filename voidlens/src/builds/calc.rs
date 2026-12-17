@@ -550,6 +550,7 @@ mod tests {
             only_for: None,
             set: None,
             ranks,
+            image: None,
         }
     }
 
@@ -588,6 +589,7 @@ mod tests {
                 "Radial Javelin".to_string(),
                 "Exalted Blade".to_string(),
             ],
+            image: None,
         }
     }
 

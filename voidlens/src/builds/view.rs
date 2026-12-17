@@ -13,7 +13,8 @@ use crate::{
 use gpui::{prelude::*, *};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -21,6 +22,8 @@ use std::{
 use warframe_domain::Category;
 
 const FILE: &str = "builds.json";
+/// WFCD's image folder, the one host `thumbs` fetches item art from.
+const ART: &str = "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/img/";
 /// Rows of the mod list shown at once; the search narrows the rest.
 const LIST: usize = 60;
 const POLARITIES: [Polarity; 8] = [
@@ -75,6 +78,10 @@ pub struct BuildsView {
     owned_only: bool,
     /// Mod names held in the synced inventory.
     owned: HashSet<String>,
+    /// Card art and portraits by URL, fetched once through `thumbs` and cached on disk.
+    art: HashMap<String, Arc<Image>>,
+    asked: RefCell<HashSet<String>>,
+    thumbs: std::sync::mpsc::Sender<String>,
 }
 
 fn polarity_name(polarity: Polarity) -> &'static str {
@@ -154,6 +161,24 @@ impl BuildsView {
             .detach();
         cx.subscribe(&mod_search, |_, _, _: &FieldEvent, cx| cx.notify())
             .detach();
+        let (thumbs, answers) = crate::thumbs::start(dir.clone());
+        cx.spawn(async move |this, cx| {
+            while let Ok((url, bytes)) = answers.recv().await {
+                let image = bytes.and_then(crate::thumbs::image);
+                if this
+                    .update(cx, |v, cx| {
+                        if let Some(image) = image {
+                            v.art.insert(url, image);
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let saved = Saved::load(&dir);
         let build = saved
             .current
@@ -173,6 +198,9 @@ impl BuildsView {
             mod_search,
             owned_only: false,
             owned: HashSet::new(),
+            art: HashMap::new(),
+            asked: RefCell::new(HashSet::new()),
+            thumbs,
         };
         view.refresh(cx);
         view
@@ -219,6 +247,18 @@ impl BuildsView {
             });
         })
         .detach();
+    }
+
+    /// The image for a WFCD file name, asking for it once when it is not loaded yet.
+    fn art(&self, file: Option<&str>) -> Option<Arc<Image>> {
+        let url = format!("{ART}{}", file?);
+        if let Some(image) = self.art.get(&url) {
+            return Some(image.clone());
+        }
+        if self.asked.borrow_mut().insert(url.clone()) {
+            let _ = self.thumbs.send(url);
+        }
+        None
     }
 
     fn store(&mut self) {
@@ -475,36 +515,70 @@ fn pips(rank: u8, max: u8) -> Div {
 
 /// The face every mod shows, in a slot and in the library: polarity and cost on top, the name,
 /// its first effect, and the rank pips.
-fn face(module: &ModDef, rank: u8, polarity: Option<Polarity>, cost: String, width: f32) -> Div {
+fn face(
+    module: &ModDef,
+    rank: u8,
+    polarity: Option<Polarity>,
+    cost: String,
+    width: f32,
+    art: Option<Arc<Image>>,
+) -> Div {
     let line = module
         .ranks
         .get(rank as usize)
         .and_then(|rank| rank.text.first().cloned())
         .unwrap_or_default();
+    // The art fills the top of the card, as the game's mod cards show it, with the polarity and
+    // the cost over its corners.
+    let picture = div()
+        .relative()
+        .w_full()
+        .h(px(ART_HEIGHT))
+        .flex_none()
+        .overflow_hidden()
+        .bg(rgb(palette().well))
+        .when_some(art, |frame, art| {
+            frame.child(
+                img(art)
+                    .absolute()
+                    .inset_0()
+                    .w_full()
+                    .h_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_between()
+                .px(px(5.))
+                .py(px(2.))
+                .bg(rgba(0x00000099))
+                .child(register(polarity_short(polarity), 10., palette().platinum))
+                .child(register(cost, 10., palette().gold)),
+        );
     div()
         .w(px(width))
         .h(px(CARD_HEIGHT))
         .flex()
         .flex_col()
         .justify_between()
-        .px(px(8.))
-        .py(px(6.))
+        .pb(px(5.))
         .bg(rgb(palette().plate))
         .border_2()
         .border_color(rgb(rarity_color(&module.rarity)))
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .child(register(polarity_short(polarity), 10., palette().platinum_dim))
-                .child(register(cost, 10., palette().gold)),
-        )
+        .child(picture)
         .child(
             div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(2.))
+                .px(px(6.))
                 .overflow_hidden()
                 .child(
                     div()
@@ -522,7 +596,8 @@ fn face(module: &ModDef, rank: u8, polarity: Option<Polarity>, cost: String, wid
         .child(pips(rank, module.max_rank))
 }
 
-const CARD_HEIGHT: f32 = 92.;
+const CARD_HEIGHT: f32 = 132.;
+const ART_HEIGHT: f32 = 62.;
 
 impl BuildsView {
     /// Drop `dragged` on `target`: from the library it replaces what is there; from another slot
@@ -600,7 +675,14 @@ impl BuildsView {
             _ => String::new(),
         };
         let inner = match (&slotted, module) {
-            (Some(slotted), Some(module)) => face(module, slotted.rank, polarity, cost, width),
+            (Some(slotted), Some(module)) => face(
+                module,
+                slotted.rank,
+                polarity,
+                cost,
+                width,
+                self.art(module.image.as_deref()),
+            ),
             _ => div()
                 .w(px(width))
                 .h(px(CARD_HEIGHT))
@@ -931,6 +1013,13 @@ impl Render for BuildsView {
             .flex_wrap()
             .items_center()
             .gap(px(18.))
+            .when_some(self.art(frame.image.as_deref()), |head, portrait| {
+                head.child(
+                    img(portrait)
+                        .size(px(64.))
+                        .object_fit(ObjectFit::Contain),
+                )
+            })
             .child(mark(frame.name.clone(), 26., palette().platinum))
             .child(
                 chip("reactor", "REACTOR OROKIN", reactor).on_click(cx.listener(
@@ -1073,7 +1162,14 @@ impl Render for BuildsView {
                             cx.new(|_| dragged)
                         },
                     )
-                    .child(face(module, max, module.polarity, cost, library_card))
+                    .child(face(
+                        module,
+                        max,
+                        module.polarity,
+                        cost,
+                        library_card,
+                        self.art(module.image.as_deref()),
+                    ))
                     .when(module.only_for.is_some(), |card| {
                         card.child(
                             div()

@@ -78,6 +78,9 @@ pub struct ModDef {
     pub set: Option<String>,
     /// Index = rank, `0..=max_rank`.
     pub ranks: Vec<Rank>,
+    /// The card art's file name in WFCD's image folder (`AbilityStrengthMod.jpg`).
+    #[serde(default)]
+    pub image: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,6 +98,9 @@ pub struct FrameDef {
     pub aura: Option<Polarity>,
     pub exilus: Option<Polarity>,
     pub abilities: Vec<String>,
+    /// The portrait's file name in WFCD's image folder (`WispPrime.png`).
+    #[serde(default)]
+    pub image: Option<String>,
 }
 
 /// Everything the editor needs, as `data` reads it.
