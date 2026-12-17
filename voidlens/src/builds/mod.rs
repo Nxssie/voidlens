@@ -7,6 +7,7 @@
 
 pub mod calc;
 pub mod data;
+pub mod view;
 
 use serde::{Deserialize, Serialize};
 

@@ -184,6 +184,7 @@ enum Tab {
     Arsenal,
     Relics,
     Rivens,
+    Builds,
 }
 /// The finer filters of the INVENTARIO tab. Each narrows on its own and they combine.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -283,6 +284,7 @@ pub struct Collection {
     market: Entity<MarketView>,
     /// The ARSENAL tab: saved loadouts and which one each mission type is played with.
     arsenal: Entity<ArsenalView>,
+    builds: Entity<crate::builds::view::BuildsView>,
     /// The RELIQUIAS tab: the relic planner.
     relics: Entity<RelicsView>,
     rivens: Entity<crate::rivens_view::RivensView>,
@@ -434,6 +436,8 @@ impl Collection {
         let market = cx.new(|cx| MarketView::new(backend.clone(), database, pacer.clone(), cx));
         cx.observe(&market, |_, _, cx| cx.notify()).detach();
         let arsenal = cx.new(|_| ArsenalView::new(dir.clone(), backend.clone()));
+        let builds =
+            cx.new(|cx| crate::builds::view::BuildsView::new(dir.clone(), backend.clone(), cx));
         let relics = cx.new(|cx| RelicsView::new(dir.clone(), backend.clone(), cx));
         let rivens =
             cx.new(|cx| crate::rivens_view::RivensView::new(dir.clone(), backend.clone(), cx));
@@ -494,6 +498,7 @@ impl Collection {
             rivens,
             market,
             arsenal,
+            builds,
             hint: None,
             hint_serial: 0,
             pool: None,
@@ -531,6 +536,7 @@ impl Collection {
                 self.market.update(cx, |market, cx| market.shown(cx));
             }
             "arsenal" => self.tab = Tab::Arsenal,
+            "builds" => self.tab = Tab::Builds,
             "relics" => {
                 self.tab = Tab::Relics;
                 self.relics.update(cx, |relics, cx| relics.refresh(cx));
@@ -1463,6 +1469,7 @@ impl Collection {
             "3" => Tab::Arsenal,
             "4" => Tab::Relics,
             "5" => Tab::Rivens,
+            "6" => Tab::Builds,
             _ => return,
         };
         cx.stop_propagation();
@@ -1923,7 +1930,7 @@ impl Collection {
     fn collection_tabs(
         &self,
         cx: &mut Context<Self>,
-    ) -> [(&'static str, &'static str, Tab, usize); 5] {
+    ) -> [(&'static str, &'static str, Tab, usize); 6] {
         let inventory = self.parts.iter().filter(|p| p.quantity > 0).count();
         let market = self.market.read(cx).badge();
         let arsenal = self.arsenal.read(cx).count();
@@ -1942,6 +1949,7 @@ impl Collection {
             ("arsenal", "Arsenal", Tab::Arsenal, arsenal),
             ("relics", "Reliquias", Tab::Relics, relics),
             ("rivens", "Rivens", Tab::Rivens, rivens),
+            ("builds", "Builds", Tab::Builds, 0),
         ]
     }
 
@@ -1970,6 +1978,9 @@ impl Collection {
                 self.market.update(cx, |market, cx| market.shown(cx));
             }
             Tab::Arsenal => {}
+            Tab::Builds => {
+                self.builds.update(cx, |builds, cx| builds.refresh(cx));
+            }
         }
         if tab == Tab::Inventory {
             self.inspect(cx)
@@ -3150,6 +3161,19 @@ impl Render for Collection {
                                                     .pt(px(22.))
                                                     .pb(px(32.))
                                                     .child(self.arsenal.clone()),
+                                            )
+                                        },
+                                    )
+                                    .when(
+                                        self.screen.is_none() && self.tab == Tab::Builds,
+                                        |sheet| {
+                                            sheet.child(
+                                                div()
+                                                    .w_full()
+                                                    .px(px(32.))
+                                                    .pt(px(22.))
+                                                    .pb(px(32.))
+                                                    .child(self.builds.clone()),
                                             )
                                         },
                                     )
