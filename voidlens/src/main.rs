@@ -1,6 +1,7 @@
 mod about_view;
 mod arsenal_view;
 mod backend;
+mod builds;
 mod catalog;
 mod chart;
 use gpui::{
