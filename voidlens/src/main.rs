@@ -123,7 +123,7 @@ fn main() -> anyhow::Result<()> {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     app_id: Some("voidlens".into()),
-                    window_min_size: Some(size(px(990.), px(605.))),
+                    window_min_size: Some(size(px(380.), px(420.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some(WINDOW_TITLE.into()),
                         ..Default::default()

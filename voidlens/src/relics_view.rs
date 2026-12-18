@@ -233,19 +233,59 @@ fn heading_row() -> Div {
 }
 
 impl RelicsView {
-    fn row(&self, row: &PlanRow, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, row: &PlanRow, cx: &mut Context<Self>, narrow: bool) -> AnyElement {
         let open = self.open.as_deref() == Some(row.path.as_str());
         let path = row.path.clone();
         let payout = row.payout(self.basis);
         let best = payout.rewards.first();
         let gain = row.maxed.platinum - row.intact.platinum;
-        let line = div()
-            .id(SharedString::from(format!("relic-{}", row.path)))
+        let name_cell = move |row: &PlanRow| {
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .items_center()
+                .gap(px(if narrow { 6. } else { 10. }))
+                .child(mark(
+                    row.name.clone(),
+                    if narrow { 13. } else { 15. },
+                    palette().platinum,
+                ))
+                .child(register(row.refinement.name(), 8., palette().platinum_deep))
+                .when(row.vaulted, |name| {
+                    name.child(hallmark(
+                        "BÓVEDA",
+                        palette().touchstone,
+                        rgb(palette().gold_dim),
+                    ))
+                })
+        };
+        let best_cell = div()
             .flex()
-            .items_center()
-            .gap(px(14.))
-            .px(px(14.))
-            .py(px(9.))
+            .gap(px(8.))
+            .overflow_hidden()
+            .child(register(
+                best.map_or_else(String::new, |best| best.reward.name.clone()),
+                9.,
+                palette().platinum_dim,
+            ))
+            .child(register(
+                figure(best.and_then(|best| best.platinum), "p"),
+                9.,
+                palette().platinum,
+            ));
+        let gain_cell = register(
+            format!("+{}p", relic_plan::plat(gain.max(0.))),
+            9.,
+            if gain >= 5. {
+                palette().gold
+            } else {
+                palette().platinum_deep
+            },
+        );
+        let price_cell = register(figure(row.price, "p"), 9., palette().platinum_dim);
+        let base = div()
+            .id(SharedString::from(format!("relic-{}", row.path)))
             .cursor_pointer()
             .bg(rgb(if open {
                 palette().raised
@@ -260,73 +300,80 @@ impl RelicsView {
                     Some(path.clone())
                 };
                 cx.notify()
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(mark(row.name.clone(), 15., palette().platinum))
-                    .child(register(row.refinement.name(), 8., palette().platinum_deep))
-                    .when(row.vaulted, |name| {
-                        name.child(hallmark(
-                            "BÓVEDA",
-                            palette().touchstone,
-                            rgb(palette().gold_dim),
+            }));
+        let line = if narrow {
+            // A window docked beside the game: the relic and its count above, the four figures
+            // and the radiant gain below.
+            base.flex()
+                .flex_col()
+                .gap(px(4.))
+                .px(px(10.))
+                .py(px(7.))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(name_cell(row))
+                        .child(register(
+                            format!("×{}", row.count),
+                            10.,
+                            palette().platinum_dim,
                         ))
-                    }),
-            )
-            .child(cell(
-                54.,
-                register(format!("×{}", row.count), 10., palette().platinum_dim),
-            ))
-            .child(cell(
-                78.,
-                register(
-                    format!("{}p", relic_plan::plat(payout.platinum)),
-                    11.,
-                    palette().gold,
-                ),
-            ))
-            .child(cell(
-                70.,
-                register(format!("{:.0}d", payout.ducats), 10., palette().platinum_dim),
-            ))
-            .child(cell(
-                250.,
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .overflow_hidden()
-                    .child(register(
-                        best.map_or_else(String::new, |best| best.reward.name.clone()),
-                        9.,
+                        .child(price_cell),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(register(
+                            format!("{}p", relic_plan::plat(payout.platinum)),
+                            11.,
+                            palette().gold,
+                        ))
+                        .child(register(
+                            format!("{:.0}d", payout.ducats),
+                            10.,
+                            palette().platinum_dim,
+                        ))
+                        .child(best_cell)
+                        .child(gain_cell),
+                )
+        } else {
+            base.flex()
+                .items_center()
+                .gap(px(14.))
+                .px(px(14.))
+                .py(px(9.))
+                .child(name_cell(row))
+                .child(cell(
+                    54.,
+                    register(format!("×{}", row.count), 10., palette().platinum_dim),
+                ))
+                .child(cell(
+                    78.,
+                    register(
+                        format!("{}p", relic_plan::plat(payout.platinum)),
+                        11.,
+                        palette().gold,
+                    ),
+                ))
+                .child(cell(
+                    70.,
+                    register(
+                        format!("{:.0}d", payout.ducats),
+                        10.,
                         palette().platinum_dim,
-                    ))
-                    .child(register(
-                        figure(best.and_then(|best| best.platinum), "p"),
-                        9.,
-                        palette().platinum,
-                    )),
-            ))
-            .child(cell(
-                86.,
-                register(
-                    format!("+{}p", relic_plan::plat(gain.max(0.))),
-                    9.,
-                    if gain >= 5. {
-                        palette().gold
-                    } else {
-                        palette().platinum_deep
-                    },
-                ),
-            ))
-            .child(cell(
-                62.,
-                register(figure(row.price, "p"), 9., palette().platinum_dim),
-            ));
+                    ),
+                ))
+                .child(cell(250., best_cell))
+                .child(cell(86., gain_cell))
+                .child(cell(62., price_cell))
+        };
         let mut block = div().flex().flex_col().child(line);
         if open {
             let mut detail = div()
@@ -404,10 +451,22 @@ impl Render for RelicsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Masthead, title, filters, table head and pager; a row stands 37 px.
         let width = f32::from(window.viewport_size().width);
-        let content_width = width - navigation_width(width) - 64.;
+        let narrow = compact(width);
+        let content = content_width(width);
         let height = f32::from(window.viewport_size().height)
-            - if content_width < 1300. { 420. } else { 372. };
-        let rows = ((height.max(0.) / 37.).floor() as usize).clamp(3, 60);
+            - if narrow {
+                300.
+            } else if content < 1300. {
+                420.
+            } else {
+                372.
+            };
+        // A two-line row stands about 62 px; the table's heading is gone in a docked window.
+        let rows = if narrow {
+            ((height.max(0.) / 62.).floor() as usize).clamp(2, 60)
+        } else {
+            ((height.max(0.) / 37.).floor() as usize).clamp(3, 60)
+        };
         if rows != self.page_size {
             self.page = self.page * self.page_size / rows;
             self.page_size = rows;
@@ -415,13 +474,15 @@ impl Render for RelicsView {
         let mut sheet = div().flex().flex_col().gap(px(12.)).child(
             div()
                 .flex()
-                .items_end()
-                .justify_between()
-                .gap(px(32.))
-                .child(title("Reliquias", 30.))
-                .child(div().max_w(px(420.)).child(prose(
-                    "Todas se valoran con el mismo refinamiento: intactas, o maxeadas a radiante. Radiante indica cuánto sube el valor medio al refinar. Selecciona una para ver sus recompensas.",
-                ))),
+                .when(narrow, |head| head.flex_col().items_start())
+                .when(!narrow, |head| head.flex_row().items_end().justify_between())
+                .gap(px(if narrow { 6. } else { 32. }))
+                .child(title("Reliquias", if narrow { 22. } else { 30. }))
+                .when(!narrow, |head| {
+                    head.child(div().max_w(px(420.)).child(prose(
+                        "Todas se valoran con el mismo refinamiento: intactas, o maxeadas a radiante. Radiante indica cuánto sube el valor medio al refinar. Selecciona una para ver sus recompensas.",
+                    )))
+                }),
         );
         if self.rows.is_empty() {
             let note = if !self.loaded || self.loading {
@@ -464,8 +525,9 @@ impl Render for RelicsView {
         sheet = sheet.child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(px(28.))
+                .gap(px(if narrow { 12. } else { 28. }))
                 .child(register(
                     format!("{} RELIQUIAS · {} TIPOS", thousands(held), self.rows.len()),
                     10.,
@@ -483,7 +545,10 @@ impl Render for RelicsView {
                 ))
                 .when(self.basis == Basis::Radiant, |line| {
                     line.child(register(
-                        format!("+{}p FRENTE A INTACTAS", thousands(gain.max(0.).round() as u64)),
+                        format!(
+                            "+{}p FRENTE A INTACTAS",
+                            thousands(gain.max(0.).round() as u64)
+                        ),
                         10.,
                         palette().platinum_dim,
                     ))
@@ -491,7 +556,7 @@ impl Render for RelicsView {
                 .child(div().flex_1())
                 .child(basis),
         );
-        let mut eras = div().flex().gap(px(6.)).child(
+        let mut eras = div().flex().flex_wrap().gap(px(6.)).child(
             chip("era-all", "TODAS", self.era.is_none())
                 .on_click(cx.listener(|v, _, _, cx| v.set_era(None, cx))),
         );
@@ -602,7 +667,7 @@ impl Render for RelicsView {
             .gap(px(1.))
             .p(px(1.))
             .bg(rgb(palette().rule))
-            .child(heading_row());
+            .when(!narrow, |table| table.child(heading_row()));
         let shown = visible
             .iter()
             .skip(page * self.page_size)
@@ -611,7 +676,7 @@ impl Render for RelicsView {
             .collect::<Vec<_>>();
         let count = visible.len();
         for row in &shown {
-            table = table.child(self.row(row, cx));
+            table = table.child(self.row(row, cx, narrow));
         }
         sheet = sheet.child(table);
         if pages > 1 {

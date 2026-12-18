@@ -19,6 +19,8 @@ pub struct Portrait<'a> {
     pub image: Option<std::sync::Arc<gpui::Image>>,
     pub quantity: u32,
     pub ducats: Option<u32>,
+    /// A window docked beside the game: the panel takes the full width under the list.
+    pub narrow: bool,
 }
 
 /// Panel de detalle de una pieza. `price` manda sobre `advice.current` cuando existe.
@@ -31,6 +33,7 @@ pub fn detail(
     vaulted: Option<bool>,
     lowest: Option<Option<u32>>,
 ) -> (Div, Div) {
+    let narrow = portrait.narrow;
     let price = price.filter(|price| *price > 0);
     let reference = price.or_else(|| advice.map(|advice| advice.current));
     let history = advice
@@ -43,7 +46,7 @@ pub fn detail(
     };
 
     let orokin = current() == Theme::Orokin;
-    let portrait_view = header(&portrait, vaulted);
+    let portrait_view = header(&portrait, vaulted, narrow);
     let prices = div()
         .flex()
         .justify_around()
@@ -87,21 +90,22 @@ pub fn detail(
         .child(recommendation(advice, loading, failed, lowest))
         .child(footer(vaulted, loading));
     if orokin {
-        let hero = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .child(portrait_view.w(px(520.)))
-            .child(prices.w(px(440.)));
+        let hero = div().flex().flex_col().items_center();
+        let hero = if narrow {
+            hero.child(portrait_view.w_full()).child(prices.w_full())
+        } else {
+            hero.child(portrait_view.w(px(520.)))
+                .child(prices.w(px(440.)))
+        };
         return (hero, analysis);
     }
     let panel = div()
         .flex()
         .flex_col()
-        .w(px(PANEL_WIDTH))
-        .flex_none()
-        .p(px(14.))
-        .gap(px(10.))
+        .when(narrow, |x| x.w_full().p(px(12.)).gap(px(8.)))
+        .when(!narrow, |x| {
+            x.w(px(PANEL_WIDTH)).flex_none().p(px(14.)).gap(px(10.))
+        })
         .when(current() == Theme::Tenno, |x| x.bg(rgb(palette().plate)))
         .when(current() == Theme::Orbiter, |x| {
             x.bg(gpui::linear_gradient(
@@ -116,7 +120,7 @@ pub fn detail(
     (panel, div())
 }
 
-fn header(portrait: &Portrait, vaulted: Option<bool>) -> Div {
+fn header(portrait: &Portrait, vaulted: Option<bool>, narrow: bool) -> Div {
     let (label, color) = vault_badge(vaulted);
     div()
         .flex()
@@ -155,21 +159,34 @@ fn header(portrait: &Portrait, vaulted: Option<bool>) -> Div {
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(px(181.))
+                .h(px(if narrow { 104. } else { 181. }))
                 .child(match &portrait.image {
                     Some(art) => gpui::img(art.clone())
-                        .size(px(174.))
+                        .size(px(if narrow { 96. } else { 174. }))
                         .object_fit(gpui::ObjectFit::Contain)
                         .into_any_element(),
-                    None => theme::glyph(crate::reward_set::glyph_for(portrait.name), 78., 0.85),
+                    None => theme::glyph(
+                        crate::reward_set::glyph_for(portrait.name),
+                        if narrow { 52. } else { 78. },
+                        0.85,
+                    ),
                 }),
         )
         .child(match current() {
-            Theme::Orokin => theme::title(portrait.name.to_string(), 25.).text_center(),
-            Theme::Orbiter => theme::mark(portrait.name.to_uppercase(), 23., palette().platinum)
-                .font_weight(FontWeight::LIGHT)
-                .text_right(),
-            Theme::Tenno => theme::title(portrait.name.to_string(), 24.).text_left(),
+            Theme::Orokin => {
+                theme::title(portrait.name.to_string(), if narrow { 19. } else { 25. })
+                    .text_center()
+            }
+            Theme::Orbiter => theme::mark(
+                portrait.name.to_uppercase(),
+                if narrow { 18. } else { 23. },
+                palette().platinum,
+            )
+            .font_weight(FontWeight::LIGHT)
+            .text_right(),
+            Theme::Tenno => {
+                theme::title(portrait.name.to_string(), if narrow { 18. } else { 24. }).text_left()
+            }
         })
 }
 

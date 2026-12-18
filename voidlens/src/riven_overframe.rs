@@ -12,7 +12,7 @@ const USER_AGENT: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (+https://github.com/Nxssie/voidlens)"
 );
-const API: &str = "https://overframe.gg/api/v1";
+pub(crate) const API: &str = "https://overframe.gg/api/v1";
 /// The tier lists riven weapons sit in: Primaries, Secondaries, Melee, Archwing (archguns).
 const LISTS: [(u32, &str); 4] = [
     (1, "Primarias"),
@@ -50,14 +50,14 @@ pub struct Tiers {
     pub standings: HashMap<u64, Standing>,
 }
 
-fn client() -> Result<reqwest::blocking::Client> {
+pub(crate) fn client() -> Result<reqwest::blocking::Client> {
     Ok(reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .user_agent(USER_AGENT)
         .build()?)
 }
 
-fn get(client: &reqwest::blocking::Client, url: &str) -> Result<Value> {
+pub(crate) fn get(client: &reqwest::blocking::Client, url: &str) -> Result<Value> {
     let mut body = Vec::new();
     client
         .get(url)

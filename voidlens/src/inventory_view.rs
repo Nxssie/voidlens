@@ -251,11 +251,25 @@ impl InventoryView {
 
     /// Cards across from the width, rows from the height left under the filters.
     fn fit_page(&mut self, viewport: Size<Pixels>) {
-        let width = f32::from(viewport.width) - 64.;
+        let viewport_width = f32::from(viewport.width);
+        let narrow = compact(viewport_width);
+        let width = content_width(viewport_width);
         // Masthead, title, figures, filters and pager; a card with its tags stands 86 px.
-        let height = f32::from(viewport.height) - 640.;
-        let columns = ((width / 500.).floor() as usize).clamp(2, 6);
-        let rows = ((height.max(0.) / 86.).floor() as usize).clamp(3, 20);
+        let height = f32::from(viewport.height) - if narrow { 440. } else { 640. };
+        let columns = if narrow {
+            if width >= 620. {
+                ((width / 440.).floor() as usize).clamp(2, 4)
+            } else {
+                1
+            }
+        } else {
+            ((width / 500.).floor() as usize).clamp(2, 6)
+        };
+        let rows = if narrow {
+            ((height.max(0.) / 86.).floor() as usize).clamp(2, 20)
+        } else {
+            ((height.max(0.) / 86.).floor() as usize).clamp(3, 20)
+        };
         if (columns, columns * rows) != (self.columns, self.page_size) {
             let first = self.page * self.page_size;
             self.columns = columns;
@@ -415,6 +429,7 @@ fn tally(children: impl IntoIterator<Item = impl IntoElement>) -> Div {
     div()
         .flex()
         .flex_none()
+        .flex_wrap()
         .border_1()
         .border_l_0()
         .border_color(rgb(palette().rule_control))
@@ -443,15 +458,11 @@ fn spent_stamp(text: impl Into<SharedString>) -> Div {
 }
 
 impl InventoryView {
-    fn band(&self) -> Div {
+    fn band(&self, narrow: bool) -> Div {
         let totals = inventory::totals(&self.items, 0);
         let verified = self.verified();
-        let mut band = div()
-            .flex()
-            .border_t_1()
-            .border_b_1()
-            .border_color(rgb(palette().rule))
-            .child(band_cell(
+        let mut cells = vec![
+            band_cell(
                 thousands(self.total_entries as u64),
                 palette().platinum,
                 None,
@@ -462,8 +473,8 @@ impl InventoryView {
                 },
                 format!("{} en tu poder", thousands(totals.owned as u64)),
                 true,
-            ))
-            .child(band_cell(
+            ),
+            band_cell(
                 thousands(totals.mastered as u64),
                 palette().gold,
                 None,
@@ -473,16 +484,16 @@ impl InventoryView {
                     None => "Nada que dominar en el registro".into(),
                 },
                 false,
-            ))
-            .child(band_cell(
+            ),
+            band_cell(
                 thousands(totals.missing as u64),
                 palette().platinum,
                 None,
                 "TE FALTAN",
                 "Según los datos conocidos de la colección".into(),
-                false,
-            ))
-            .child(band_cell(
+                narrow,
+            ),
+            band_cell(
                 thousands(totals.worth),
                 palette().platinum,
                 Some((PLATINUM_MARK.clone(), 23.)),
@@ -492,9 +503,10 @@ impl InventoryView {
                     thousands(totals.sellable)
                 ),
                 false,
-            ));
+            ),
+        ];
         if !self.hide_ducats() {
-            band = band.child(band_cell(
+            cells.push(band_cell(
                 thousands(totals.ducats),
                 palette().gold,
                 Some((DUCAT_MARK.clone(), 18.)),
@@ -503,15 +515,39 @@ impl InventoryView {
                 false,
             ));
         }
-        band
+        let band = div()
+            .flex()
+            .min_w_0()
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgb(palette().rule));
+        if narrow {
+            // A window docked beside the game folds the figures into two rows of two.
+            let mut rows = Vec::new();
+            let mut iter = cells.into_iter();
+            while let Some(first) = iter.next() {
+                let mut row = div().flex().min_w_0().when(!rows.is_empty(), |row| {
+                    row.border_t_1().border_color(rgb(palette().rule))
+                });
+                row = row.child(first);
+                if let Some(second) = iter.next() {
+                    row = row.child(second);
+                }
+                rows.push(row);
+            }
+            band.flex_col().overflow_hidden().children(rows)
+        } else {
+            band.flex_row().overflow_hidden().children(cells)
+        }
     }
 
-    fn controls(&self, cx: &mut Context<Self>) -> Div {
+    fn controls(&self, cx: &mut Context<Self>, narrow: bool) -> Div {
         let filters = self.effective();
         let search = div()
             .id("inventory-filter")
             .flex_1()
             .min_w_0()
+            .when(narrow, |search| search.w_full().flex_none())
             .h(px(38.))
             .flex()
             .items_center()
@@ -786,12 +822,14 @@ impl InventoryView {
             .child(
                 div()
                     .flex()
+                    .when(narrow, |row| row.flex_wrap().w_full())
                     .items_center()
                     .gap(px(12.))
                     .child(search)
                     .child(
                         div()
                             .flex()
+                            .when(narrow, |row| row.flex_1().min_w_0().flex_wrap())
                             .items_center()
                             .gap(px(8.))
                             .child(register("ORDEN", 8., palette().platinum_deep))
@@ -1011,6 +1049,7 @@ impl Render for InventoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fit_page(window.viewport_size());
         self.request_thumbs();
+        let narrow = compact(f32::from(window.viewport_size().width));
         let verified = self.verified();
         let (title, aside) = if verified || self.items.is_empty() {
             (
@@ -1033,11 +1072,19 @@ impl Render for InventoryView {
             .child(
                 div()
                     .flex()
-                    .items_end()
-                    .justify_between()
-                    .gap(px(32.))
-                    .child(mark(title, 44., palette().platinum))
-                    .child(div().max_w(px(360.)).child(prose(aside))),
+                    .when(narrow, |head| head.flex_col().items_start())
+                    .when(!narrow, |head| {
+                        head.flex_row().items_end().justify_between()
+                    })
+                    .gap(px(if narrow { 6. } else { 32. }))
+                    .child(mark(
+                        title,
+                        if narrow { 26. } else { 44. },
+                        palette().platinum,
+                    ))
+                    .when(!narrow, |head| {
+                        head.child(div().max_w(px(360.)).child(prose(aside)))
+                    }),
             );
         if self.items.is_empty() {
             return sheet.child(if self.loading && !self.synced {
@@ -1048,7 +1095,9 @@ impl Render for InventoryView {
                 self.unsynced(cx)
             });
         }
-        sheet = sheet.child(self.band()).child(self.controls(cx));
+        sheet = sheet
+            .child(self.band(narrow))
+            .child(self.controls(cx, narrow));
         let shown = self.shown().to_vec();
         if shown.is_empty() {
             return sheet.child(div().py(px(28.)).child(prose(

@@ -137,7 +137,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn theme_picker(&self, selected: Theme, cx: &mut Context<Self>) -> Div {
+    fn theme_picker(&self, selected: Theme, narrow: bool, cx: &mut Context<Self>) -> Div {
         let options = [
             (Theme::Orbiter, "Orbiter"),
             (Theme::Orokin, "Orokin"),
@@ -145,7 +145,8 @@ impl SettingsView {
         ];
         div()
             .flex()
-            .gap(px(8.))
+            .when(narrow, |row| row.flex_wrap().gap(px(6.)))
+            .when(!narrow, |row| row.gap(px(8.)))
             .children(options.map(|(choice, label)| {
                 let active = selected == choice;
                 let text = if active {
@@ -169,7 +170,7 @@ impl SettingsView {
             }))
     }
 
-    fn path_field(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn path_field(&self, narrow: bool, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let focused = self.field.is_focused(window);
         let placeholder = ee_log::detected().display().to_string();
         div()
@@ -180,7 +181,8 @@ impl SettingsView {
                 window.focus(&v.field);
                 cx.notify()
             }))
-            .flex_1()
+            .when(narrow, |field| field.w_full())
+            .when(!narrow, |field| field.flex_1())
             .min_w_0()
             .h(px(38.))
             .flex()
@@ -224,7 +226,7 @@ impl SettingsView {
             )
     }
 
-    fn updates(&self, cx: &mut Context<Self>) -> Div {
+    fn updates(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
         let phase = self.updater.read(cx).phase.clone();
         let (text, color) = match &phase {
             Phase::Idle => (
@@ -282,7 +284,11 @@ impl SettingsView {
         }
         .filter(|page| !page.is_empty());
         let updater = self.updater.clone();
-        let mut actions = div().flex().items_center().gap(px(10.));
+        let mut actions = div()
+            .flex()
+            .when(narrow, |row| row.flex_wrap())
+            .items_center()
+            .gap(px(10.));
         if !matches!(phase, Phase::Checking | Phase::Installing(_)) {
             let updater = updater.clone();
             actions = actions.child(
@@ -337,12 +343,15 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = f32::from(window.viewport_size().width);
+        let narrow = compact(width);
         let settings = self.settings();
         let floor = settings.floor();
         let (path, source) = ee_log::resolved();
         let access = settings.access;
         let stepper = div()
             .flex()
+            .when(narrow, |row| row.flex_wrap())
             .items_center()
             .border_1()
             .border_color(rgb(palette().rule_control))
@@ -390,16 +399,19 @@ impl Render for SettingsView {
             .flex_col()
             .gap(px(22.))
             .child(pages::head(
+                width,
                 "AJUSTES",
                 "Se guardan en settings.json, junto a la colección, en esta máquina. Nada sale de ella.",
             ))
             .child(setting(
+                width,
                 "TEMA",
                 "El tema se aplica al instante a la ventana principal y a los overlays del juego.",
-                self.theme_picker(settings.theme, cx),
+                self.theme_picker(settings.theme, narrow, cx),
             ))
             .child(
                 section("I", "ACCESO A WARFRAME").child(setting(
+                    width,
                     "NIVEL DE ACCESO",
                     match access {
                         Some(access) => format!("{} · {}", access.name(), access.boundary()),
@@ -414,6 +426,7 @@ impl Render for SettingsView {
             .child(
                 section("II", "TASACIÓN")
                     .child(setting(
+                        width,
                         "OCULTAR DUCADOS",
                         "Quita las cifras en ducados del registro cuando solo te importa el platino.",
                         switch("hide-ducats", settings.hide_ducats).on_click(cx.listener(
@@ -421,6 +434,7 @@ impl Render for SettingsView {
                         )),
                     ))
                     .child(setting(
+                        width,
                         "POOL DE LA SQUAD",
                         "Al cargar una fisura, enseña sobre el juego las cinco mejores recompensas de las reliquias de la squad, con su probabilidad y su valor.",
                         switch("squad-pool", settings.squad_pool).on_click(cx.listener(
@@ -428,6 +442,7 @@ impl Render for SettingsView {
                         )),
                     ))
                     .child(setting(
+                        width,
                         "SUELO DE PRECIO",
                         format!(
                             "El valor de los duplicados deja fuera las piezas que se cotizan por debajo de este precio: lo que nadie compra suelto no es vendible. Hasta {MAX_PRICE_FLOOR} pl."
@@ -443,9 +458,10 @@ impl Render for SettingsView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(10.))
-                            .child(self.path_field(window, cx))
+                            .child(self.path_field(narrow, window, cx))
                             .child(
                                 stamp("save-path", "GUARDAR RUTA")
                                     .on_click(cx.listener(|v, _, _, cx| v.save_path(cx))),
@@ -477,13 +493,14 @@ impl Render for SettingsView {
             .child(
                 section("IV", "ACTUALIZACIONES")
                     .child(setting(
+                        width,
                         "COMPROBAR AL ABRIR",
                         "Consulta las versiones publicadas de Void Lens en GitHub una vez por sesión. Nunca descarga sin preguntar.",
                         switch("auto-update", settings.check_updates).on_click(cx.listener(
                             |v, _, _, cx| v.update(cx, |s| s.check_updates = !s.check_updates),
                         )),
                     ))
-                    .child(self.updates(cx)),
+                    .child(self.updates(narrow, cx)),
             )
     }
 }

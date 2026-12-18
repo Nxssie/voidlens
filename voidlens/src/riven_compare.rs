@@ -422,35 +422,78 @@ fn matrix_row(row: MatrixRow) -> Div {
         .child(text(row.right.text, 12., right_color).flex_1().min_w_0())
 }
 
-/// Inspector panel comparing two Rivens of the same weapon.
-pub(super) fn panel(left: &super::Row, right: &super::Row) -> gpui::Div {
+/// One attribute's two sides one over the other, for a narrow inspector.
+fn stacked_row(row: MatrixRow) -> Div {
+    let p = palette();
+    let left_color = value_color(&row, &row.left);
+    let right_color = value_color(&row, &row.right);
+    let delta_color = delta_color(&row.delta);
+    let side = |label: &'static str, cell: &Cell, color: u32| {
+        div()
+            .flex()
+            .items_start()
+            .gap(px(COLUMN_GAP))
+            .child(text(label, 10., p.platinum_deep).w(px(32.)).flex_none())
+            .child(text(cell.text.clone(), 12., color).flex_1().min_w_0())
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .py(px(4.))
+        .border_b_1()
+        .border_color(rgb(p.rule))
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(COLUMN_GAP))
+                .child(text(row.label, 12., p.platinum_dim).flex_1().min_w_0())
+                .child(text(row.delta.clone(), 11., delta_color).flex_none()),
+        )
+        .child(side("Izq.", &row.left, left_color))
+        .child(side("Der.", &row.right, right_color))
+}
+
+/// Inspector panel comparing two Rivens of the same weapon. A narrow inspector stacks each
+/// attribute's two sides instead of setting the matrix side by side.
+pub(super) fn panel(left: &super::Row, right: &super::Row, width: f32) -> gpui::Div {
     let p = palette();
     let heading = heading(left, right);
     let rows = matrix_rows(left, right);
-    let mut table = div().flex().flex_col().w_full().min_w_0().child(
-        div()
-            .flex()
-            .items_end()
-            .gap(px(COLUMN_GAP))
-            .pb(px(5.))
-            .border_b_1()
-            .border_color(rgb(p.rule))
-            .child(
-                column_header("Atributo", p.platinum_deep)
-                    .w(px(ATTRIBUTE_WIDTH))
-                    .flex_none(),
-            )
-            .child(column_header("Izq.", p.platinum_deep).flex_1().min_w_0())
-            .child(
-                column_header("Δ", p.platinum_deep)
-                    .w(px(DELTA_WIDTH))
-                    .flex_none()
-                    .text_center(),
-            )
-            .child(column_header("Der.", p.platinum_deep).flex_1().min_w_0()),
-    );
-    for row in rows {
-        table = table.child(matrix_row(row));
+    let wide = width >= 560.;
+    let mut table = div().flex().flex_col().w_full().min_w_0();
+    if wide {
+        table = table.child(
+            div()
+                .flex()
+                .items_end()
+                .gap(px(COLUMN_GAP))
+                .pb(px(5.))
+                .border_b_1()
+                .border_color(rgb(p.rule))
+                .child(
+                    column_header("Atributo", p.platinum_deep)
+                        .w(px(ATTRIBUTE_WIDTH))
+                        .flex_none(),
+                )
+                .child(column_header("Izq.", p.platinum_deep).flex_1().min_w_0())
+                .child(
+                    column_header("Δ", p.platinum_deep)
+                        .w(px(DELTA_WIDTH))
+                        .flex_none()
+                        .text_center(),
+                )
+                .child(column_header("Der.", p.platinum_deep).flex_1().min_w_0()),
+        );
+        for row in rows {
+            table = table.child(matrix_row(row));
+        }
+    } else {
+        for row in rows {
+            table = table.child(stacked_row(row));
+        }
     }
     div()
         .flex()

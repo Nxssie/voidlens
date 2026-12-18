@@ -245,6 +245,8 @@ pub struct Collection {
     /// Pieces per page and per grid row, fitted to the window at each render.
     page_size: usize,
     grid_columns: usize,
+    /// The window's width at the last render, so the masthead lays itself out for a small window.
+    viewport_width: f32,
     selected: usize,
     tab: Tab,
     view: View,
@@ -285,6 +287,8 @@ pub struct Collection {
     /// The ARSENAL tab: saved loadouts and which one each mission type is played with.
     arsenal: Entity<ArsenalView>,
     builds: Entity<crate::builds::view::BuildsView>,
+    /// The page scroller every tab but Builds and Rivens sits in; those lay out their own panes.
+    body_scroll: ScrollHandle,
     /// The RELIQUIAS tab: the relic planner.
     relics: Entity<RelicsView>,
     rivens: Entity<crate::rivens_view::RivensView>,
@@ -462,6 +466,7 @@ impl Collection {
             page: 0,
             page_size: PAGE,
             grid_columns: 4,
+            viewport_width: 1110.,
             selected: 0,
             tab: Tab::Inventory,
             view: View::Owned,
@@ -499,6 +504,7 @@ impl Collection {
             market,
             arsenal,
             builds,
+            body_scroll: ScrollHandle::new(),
             hint: None,
             hint_serial: 0,
             pool: None,
@@ -569,6 +575,8 @@ impl Collection {
                 self.sync_line =
                     format!("Inventario sincronizado · {parts} piezas Prime de {entries} objetos");
                 self.reload(cx);
+                // The sync rewrote the game's builds: the editor's import reads them again.
+                self.builds.update(cx, |builds, cx| builds.refresh(cx));
                 if self.tab == Tab::Rivens {
                     self.rivens.update(cx, |v, cx| v.refresh(cx));
                 }
@@ -1387,6 +1395,64 @@ impl Collection {
     }
 
     fn columns(&self, cx: &mut Context<Self>) -> Div {
+        let order = [
+            (Column::Price, "Platino", 78.),
+            (Column::Ducats, "Ducados", 62.),
+            (Column::Quantity, "Cantidad", 76.),
+        ];
+        if compact(self.viewport_width) {
+            // A docked window has no room for the fixed column headings: the same sort order
+            // becomes a line of chips that wraps.
+            let mut chips = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .py(px(4.))
+                .child(register("ORDENAR", 8., palette().platinum_deep));
+            for (column, label, _) in order {
+                let active = self.sort.0 == column;
+                let text = if active {
+                    format!("{label} {}", if self.sort.1 { "↓" } else { "↑" })
+                } else {
+                    label.to_owned()
+                };
+                chips = chips.child(
+                    div()
+                        .id(SharedString::from(format!("sort-chip-{label}")))
+                        .cursor_pointer()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .border_1()
+                        .border_color(rgb(if active {
+                            palette().gold
+                        } else {
+                            palette().rule
+                        }))
+                        .when(active, |x| x.bg(rgb(palette().raised)))
+                        .hover(|x| {
+                            x.bg(rgb(palette().raised))
+                                .border_color(rgb(palette().gold))
+                        })
+                        .child(register(
+                            text,
+                            10.,
+                            if active {
+                                palette().gold
+                            } else {
+                                palette().platinum_dim
+                            },
+                        ))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.sort = (column, v.sort.0 != column || !v.sort.1);
+                            v.page = 0;
+                            v.selected = 0;
+                            v.inspect(cx);
+                        })),
+                );
+            }
+            return chips;
+        }
         let mut row = div()
             .flex()
             .items_center()
@@ -1406,11 +1472,7 @@ impl Collection {
                 .flex_1()
                 .when(current() == Theme::Orbiter, |label| label.pl(px(66.))),
             );
-        for (column, label, width) in [
-            (Column::Price, "Platino", 78.),
-            (Column::Ducats, "Ducados", 62.),
-            (Column::Quantity, "Cantidad", 76.),
-        ] {
+        for (column, label, width) in order {
             let active = self.sort.0 == column;
             // Keep the label anchored when the sort indicator moves between columns.
             row = row.child(
@@ -1478,6 +1540,22 @@ impl Collection {
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        // Page Up/Down, Home and End scroll the page, or in Builds its board.
+        if !key.modifiers.control && !key.modifiers.alt && !key.modifiers.platform {
+            let scrolled = if self.screen.is_none() && self.tab == Tab::Builds {
+                self.builds
+                    .update(cx, |builds, cx| builds.key_scroll(&key.key, cx))
+            } else if self.screen.is_some() || !self.own_panes() {
+                key_scroll(&self.body_scroll, &key.key)
+            } else {
+                false
+            };
+            if scrolled {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
         if self.screen.is_some()
             || self.tab != Tab::Inventory
             || key.modifiers.control
@@ -1527,25 +1605,49 @@ impl Collection {
     /// page when the size changes.
     fn fit_page(&mut self, viewport: Size<Pixels>) {
         let viewport_width = f32::from(viewport.width);
-        let width = viewport_width - navigation_width(viewport_width) - 64.;
+        self.viewport_width = viewport_width;
+        let narrow = compact(viewport_width);
+        let width = content_width(viewport_width);
         // The header takes at most 108 px; below it sit the figures band, filters, search,
-        // sort line, pager and price line.
-        let height = f32::from(viewport.height) - 440.;
+        // sort line, pager and price line. A docked window drops the side detail and the
+        // filters wrap into two lines, so less height is spent on furniture.
+        let height = f32::from(viewport.height) - if narrow { 300. } else { 440. };
         let fit = |space: f32, step: f32, low: usize, high: usize| {
             ((space / step).floor().max(0.) as usize).clamp(low, high)
         };
         let (columns, size) = match current() {
-            // A list beside the detail card: one row per piece.
-            Theme::Orbiter => (1, fit(height, 59., 3, 40)),
+            // A list beside the detail card: one row per piece; in a docked window the rows are
+            // two lines and the detail moves under the list.
+            Theme::Orbiter => (
+                1,
+                if narrow {
+                    fit(height, 84., 2, 40)
+                } else {
+                    fit(height, 59., 3, 40)
+                },
+            ),
             // A grid beside the detail card.
             Theme::Tenno => {
-                let columns = fit(width - 270., 250., 3, 12);
+                let columns = if narrow {
+                    fit(width, 190., 1, 2)
+                } else {
+                    fit(width - 270., 250., 3, 12)
+                };
                 // A tile with its stepper stands about 212 px; the pager stays above the grid.
-                (columns, columns * fit(height, 212., 1, 10))
+                let rows = if narrow {
+                    fit(height, 212., 2, 10)
+                } else {
+                    fit(height, 212., 1, 10)
+                };
+                (columns, columns * rows)
             }
             // One carousel row under the showcase.
             Theme::Orokin => {
-                let columns = fit(width, 215., 6, 16);
+                let columns = if narrow {
+                    fit(width, 190., 1, 2)
+                } else {
+                    fit(width, 215., 6, 16)
+                };
                 (columns, columns)
             }
         };
@@ -1953,6 +2055,12 @@ impl Collection {
         ]
     }
 
+    /// Whether the open tab lays out its own scrolling panes in the window's height, so the page
+    /// around it must not scroll too: GPUI moves every scroller under the pointer at once.
+    fn own_panes(&self) -> bool {
+        self.screen.is_none() && matches!(self.tab, Tab::Builds | Tab::Rivens)
+    }
+
     fn select_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         let entering = self.tab != tab || self.screen.is_some();
         if !entering {
@@ -2022,10 +2130,11 @@ impl Collection {
             .items_center()
             .justify_between()
             .when(compact, |item| {
+                let tight = crate::desktop::compact(self.viewport_width);
                 item.flex_none()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .gap(px(5.))
+                    .px(px(if tight { 5. } else { 8. }))
+                    .py(px(if tight { 4. } else { 6. }))
+                    .gap(px(if tight { 3. } else { 5. }))
                     .border_b_2()
             })
             .when(!compact, |item| {
@@ -2091,14 +2200,16 @@ impl Collection {
     fn office(&self, layout: NavigationLayout, cx: &mut Context<Self>) -> Div {
         let (state_color, state) = self.assay_state();
         let p = palette();
+        // A window docked beside the game: the masthead drops its secondary lines and wraps.
+        let narrow = compact(self.viewport_width);
         let brand = div()
             .flex()
             .items_center()
             .gap(px(8.))
             .flex_none()
-            .pr(px(14.))
-            .border_r_1()
-            .border_color(rgb(p.rule))
+            .when(!narrow, |row| {
+                row.pr(px(14.)).border_r_1().border_color(rgb(p.rule))
+            })
             .child(register("◆", 9., p.gold))
             .child(register("VOID LENS", 10., p.platinum))
             .when(!layout.is_compact(), |row| {
@@ -2110,7 +2221,7 @@ impl Collection {
         let status = div()
             .flex()
             .items_center()
-            .gap(px(16.))
+            .gap(px(if narrow { 8. } else { 16. }))
             .flex_1()
             .min_w_0()
             .child(
@@ -2126,89 +2237,101 @@ impl Collection {
                             .flex_col()
                             .min_w_0()
                             .child(register(state, 8., p.platinum))
+                            .when(!narrow, |col| {
+                                col.child(
+                                    div()
+                                        .max_w(px(monitor_width))
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .line_height(px(14.))
+                                        .text_color(rgb(p.platinum_deep))
+                                        .child(self.monitor.clone()),
+                                )
+                            }),
+                    ),
+            )
+            .when(!narrow, |row| {
+                row.child(div().flex_none().w(px(1.)).h(px(24.)).bg(rgb(p.rule)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(register("INVENTARIO", 8., p.platinum))
                             .child(
                                 div()
-                                    .max_w(px(monitor_width))
                                     .truncate()
                                     .text_size(px(11.))
                                     .line_height(px(14.))
                                     .text_color(rgb(p.platinum_deep))
-                                    .child(self.monitor.clone()),
+                                    .child(self.sync_line.clone()),
                             ),
-                    ),
-            )
-            .child(div().flex_none().w(px(1.)).h(px(24.)).bg(rgb(p.rule)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(register("INVENTARIO", 8., p.platinum))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(11.))
-                            .line_height(px(14.))
-                            .text_color(rgb(p.platinum_deep))
-                            .child(self.sync_line.clone()),
-                    ),
-            );
+                    )
+            });
+
+        let access_label: SharedString = if narrow {
+            "ACCESO".into()
+        } else {
+            format!("ACCESO · {}", self.access().map_or("—", Access::name)).into()
+        };
+        let sync_label = if self.syncing.load(Ordering::SeqCst) {
+            if narrow {
+                "SYNC…"
+            } else {
+                "SINCRONIZANDO…"
+            }
+        } else if narrow {
+            "SYNC"
+        } else {
+            "SINCRONIZAR"
+        };
+        let reload_label = if self.refreshing {
+            if narrow { "…" } else { "ACTUALIZANDO…" }
+        } else if narrow {
+            "↻"
+        } else {
+            "↻ ACTUALIZAR"
+        };
 
         let actions = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(6.))
             .flex_none()
             .child(
-                office_action(
-                    "access",
-                    format!("ACCESO · {}", self.access().map_or("—", Access::name)),
-                    false,
-                )
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.proposed = Some(v.access().unwrap_or(Access::Full));
-                    cx.notify()
-                })),
-            )
-            .when(self.access() == Some(Access::Full), |row| {
-                row.child(
-                    office_action(
-                        "sync",
-                        if self.syncing.load(Ordering::SeqCst) {
-                            "SINCRONIZANDO…"
-                        } else {
-                            "SINCRONIZAR"
-                        },
-                        false,
-                    )
-                    .on_click(cx.listener(|v, _, _, cx| v.sync_now(cx))),
-                )
-            })
-            .child(
-                office_action("demo", "PROBAR OVERLAY", true).on_click(cx.listener(
+                office_action("access", access_label, false).on_click(cx.listener(
                     |v, _, _, cx| {
-                        v.monitor = if v.demo.send(()).is_ok() {
-                            "Preparando prueba…"
-                        } else {
-                            "Lector no disponible"
-                        }
-                        .into();
+                        v.proposed = Some(v.access().unwrap_or(Access::Full));
                         cx.notify()
                     },
                 )),
             )
-            .child(
-                office_action(
-                    "reload",
-                    if self.refreshing {
-                        "ACTUALIZANDO…"
-                    } else {
-                        "↻ ACTUALIZAR"
-                    },
-                    true,
+            .when(self.access() == Some(Access::Full), |row| {
+                row.child(
+                    office_action("sync", sync_label, false)
+                        .on_click(cx.listener(|v, _, _, cx| v.sync_now(cx))),
                 )
-                .on_click(cx.listener(|v, _, _, cx| v.reload(cx))),
+            })
+            .when(!narrow, |row| {
+                row.child(
+                    office_action("demo", "PROBAR OVERLAY", true).on_click(cx.listener(
+                        |v, _, _, cx| {
+                            v.monitor = if v.demo.send(()).is_ok() {
+                                "Preparando prueba…"
+                            } else {
+                                "Lector no disponible"
+                            }
+                            .into();
+                            cx.notify()
+                        },
+                    )),
+                )
+            })
+            .child(
+                office_action("reload", reload_label, true)
+                    .on_click(cx.listener(|v, _, _, cx| v.reload(cx))),
             );
 
         let mut header = div()
@@ -2218,8 +2341,34 @@ impl Collection {
             .flex_col()
             .bg(rgb(p.plate))
             .border_b_1()
-            .border_color(rgb(p.rule_control))
-            .child(
+            .border_color(rgb(p.rule_control));
+        if narrow {
+            // Docked beside the game: the brand and state on one line, the actions wrapping below.
+            header = header
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(12.))
+                        .py(px(6.))
+                        .child(brand)
+                        .child(status),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.))
+                        .px(px(12.))
+                        .pb(px(6.))
+                        .child(actions),
+                );
+        } else {
+            header = header.child(
                 div()
                     .w_full()
                     .flex()
@@ -2231,6 +2380,7 @@ impl Collection {
                     .child(status)
                     .child(actions),
             );
+        }
 
         if layout.is_compact() {
             let mut tabs = Vec::with_capacity(5);
@@ -2244,14 +2394,15 @@ impl Collection {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(2.))
-                    .px(px(16.))
+                    .px(px(if narrow { 8. } else { 16. }))
                     .border_t_1()
                     .border_color(rgb(p.rule))
                     .bg(rgb(p.touchstone))
                     .children(tabs)
-                    .child(div().flex_1())
+                    .when(!narrow, |row| row.child(div().flex_1()))
                     .children(utilities),
             );
         }
@@ -2262,6 +2413,7 @@ impl Collection {
     /// marks AJUSTES in gold.
     fn support_tabs(&self, cx: &mut Context<Self>) -> [Stateful<Div>; 3] {
         let update = self.updater.read(cx).pending().is_some();
+        let narrow = compact(self.viewport_width);
         [
             ("diagnostics", "Diagnóstico", Screen::Diagnostics),
             ("settings", "Ajustes", Screen::Settings),
@@ -2274,10 +2426,10 @@ impl Collection {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(px(if narrow { 4. } else { 7. }))
                         .child(register(
                             label,
-                            13.,
+                            if narrow { 11. } else { 13. },
                             if active {
                                 palette().gold
                             } else {
@@ -2514,14 +2666,9 @@ impl Collection {
             .iter()
             .filter(|p| p.spare() > 0 && p.price.is_none())
             .count();
-        div()
-            .flex()
-            .min_w_0()
-            .overflow_hidden()
-            .border_t_1()
-            .border_b_1()
-            .border_color(rgb(palette().rule))
-            .child(band_cell(
+        let narrow = compact(self.viewport_width);
+        let cells = vec![
+            band_cell(
                 thousands(owned as u64),
                 palette().platinum,
                 None,
@@ -2531,16 +2678,16 @@ impl Collection {
                     thousands(copies)
                 ),
                 true,
-            ))
-            .child(band_cell(
+            ),
+            band_cell(
                 thousands(spare),
                 palette().platinum,
                 None,
                 "COPIAS DE SOBRA",
                 format!("{spare_parts} objetos con duplicados"),
                 false,
-            ))
-            .child(band_cell(
+            ),
+            band_cell(
                 thousands(worth),
                 palette().platinum,
                 Some((PLATINUM_MARK.clone(), 23.)),
@@ -2552,18 +2699,45 @@ impl Collection {
                 } else {
                     format!("{missing} duplicados sin precio")
                 },
+                narrow,
+            ),
+        ];
+        let mut cells = cells;
+        if !hide_ducats {
+            cells.push(band_cell(
+                thousands(ducats),
+                palette().gold,
+                Some((DUCAT_MARK.clone(), 18.)),
+                "DUCADOS EN JUEGO",
+                "Los duplicados al precio de Baro Ki'Teer".to_owned(),
                 false,
-            ))
-            .when(!hide_ducats, |band| {
-                band.child(band_cell(
-                    thousands(ducats),
-                    palette().gold,
-                    Some((DUCAT_MARK.clone(), 18.)),
-                    "DUCADOS EN JUEGO",
-                    "Los duplicados al precio de Baro Ki'Teer".to_owned(),
-                    false,
-                ))
-            })
+            ));
+        }
+        let band = div()
+            .flex()
+            .min_w_0()
+            .overflow_hidden()
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgb(palette().rule));
+        if narrow {
+            // A docked window folds the four figures into two rows of two.
+            let mut rows = Vec::new();
+            let mut iter = cells.into_iter();
+            while let Some(first) = iter.next() {
+                let mut row = div().flex().min_w_0().when(!rows.is_empty(), |row| {
+                    row.border_t_1().border_color(rgb(palette().rule))
+                });
+                row = row.child(first);
+                if let Some(second) = iter.next() {
+                    row = row.child(second);
+                }
+                rows.push(row);
+            }
+            band.flex_col().children(rows)
+        } else {
+            band.flex_row().children(cells)
+        }
     }
 
     fn entry(&self, index: usize, pos: usize, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2715,6 +2889,47 @@ impl Collection {
                     })),
             );
         }
+        let narrow = compact(self.viewport_width);
+        let price_view = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .when(!narrow, |x| x.w(px(78.)).justify_end())
+            .child(
+                img(PLATINUM_MARK.clone())
+                    .flex_none()
+                    .w(px(19.))
+                    .h(px(18.))
+                    .object_fit(ObjectFit::Contain)
+                    .opacity(if part.price.is_some() { 1. } else { 0.5 }),
+            )
+            .child(match part.price {
+                Some(price) => mark(price.to_string(), 16., ink),
+                None => mark("—", 16., secondary),
+            });
+        let ducat_view = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .when(!narrow, |x| x.w(px(62.)).justify_end())
+            .child(
+                img(DUCAT_MARK.clone())
+                    .flex_none()
+                    .w(px(14.))
+                    .h(px(18.))
+                    .object_fit(ObjectFit::Contain)
+                    .opacity(if part.ducats.is_some() { 1. } else { 0.5 }),
+            )
+            .child(match part.ducats {
+                Some(ducats) => mark(
+                    ducats.to_string(),
+                    14.,
+                    if selected { ink } else { palette().gold },
+                ),
+                None => mark("—", 14., secondary),
+            });
         let item = div()
             .id(("part", index))
             .flex()
@@ -2774,6 +2989,69 @@ impl Collection {
                 ))
                 .when(editable, |tile| tile.child(stepper));
         }
+        if narrow {
+            // A window docked beside the game: two lines, the piece above and its figures with
+            // the steppers below, so nothing is squeezed out of the row.
+            return item
+                .flex_col()
+                .items_start()
+                .w_full()
+                .gap(px(4.))
+                .py(px(6.))
+                .px(px(8.))
+                .when(selected, |x| x.bg(rgb(palette().gold)))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(40.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(well),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    mark(
+                                        subject,
+                                        14.,
+                                        if selected || held { ink } else { secondary },
+                                    )
+                                    .truncate(),
+                                )
+                                .child(marks),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .pl(px(48.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(price_view)
+                                .child(ducat_view),
+                        )
+                        .child(stepper),
+                );
+        }
         item.gap(px(14.))
             .h(px(58.))
             .px(px(10.))
@@ -2800,52 +3078,8 @@ impl Collection {
                     )
                     .child(marks),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(78.))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(5.))
-                    .child(
-                        img(PLATINUM_MARK.clone())
-                            .flex_none()
-                            .w(px(19.))
-                            .h(px(18.))
-                            .object_fit(ObjectFit::Contain)
-                            .opacity(if part.price.is_some() { 1. } else { 0.5 }),
-                    )
-                    .child(match part.price {
-                        Some(price) => mark(price.to_string(), 16., ink),
-                        None => mark("—", 16., secondary),
-                    }),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(62.))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(5.))
-                    .child(
-                        img(DUCAT_MARK.clone())
-                            .flex_none()
-                            .w(px(14.))
-                            .h(px(18.))
-                            .object_fit(ObjectFit::Contain)
-                            .opacity(if part.ducats.is_some() { 1. } else { 0.5 }),
-                    )
-                    .child(match part.ducats {
-                        Some(ducats) => mark(
-                            ducats.to_string(),
-                            14.,
-                            if selected { ink } else { palette().gold },
-                        ),
-                        None => mark("—", 14., secondary),
-                    }),
-            )
+            .child(price_view)
+            .child(ducat_view)
             .child(stepper)
     }
 }
@@ -2853,6 +3087,7 @@ impl Collection {
 impl Render for Collection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fit_page(window.viewport_size());
+        let narrow = compact(self.viewport_width);
         let visible = self.visible();
         let count = visible.len();
         let pages = count.div_ceil(self.page_size).max(1);
@@ -2880,6 +3115,7 @@ impl Render for Collection {
             .flex_1()
             .min_w_0()
             .max_w(px(420.))
+            .when(narrow, |search| search.max_w_full().w_full())
             .h(px(40.))
             .flex()
             .items_center()
@@ -2954,6 +3190,8 @@ impl Render for Collection {
         let can_next = self.page + 1 < pages;
         let range_line = if count == 0 {
             "0 DE 0".to_owned()
+        } else if narrow {
+            format!("{first}–{last} DE {count}")
         } else {
             format!(
                 "{first}–{last} DE {count} · PÁGINA {} / {pages}",
@@ -2965,6 +3203,7 @@ impl Render for Collection {
             .justify_between()
             .items_center()
             .gap(px(12.))
+            .when(narrow, |pager| pager.flex_wrap().justify_center())
             .py(px(4.))
             .child(
                 action_stamp("prev", "‹ Anterior", can_prev).when(can_prev, |button| {
@@ -3037,6 +3276,7 @@ impl Render for Collection {
                     image: self.thumbs.get(&p.name).cloned(),
                     ducats: p.ducats,
                     quantity: p.quantity,
+                    narrow,
                 },
                 p.price,
                 p.advice.as_ref(),
@@ -3083,15 +3323,27 @@ impl Render for Collection {
             ),
             None => detail,
         };
-        let body = div().flex().gap(px(18.)).items_start();
-        let body = match current() {
-            Theme::Orbiter => body.child(list).child(detail),
-            Theme::Tenno => body.child(detail).child(list),
-            Theme::Orokin => body
+        let body = if narrow {
+            // A docked window stacks the list above the detail, both at full width.
+            div()
+                .flex()
                 .flex_col()
-                .child(detail.w_full())
+                .w_full()
+                .gap(px(14.))
                 .child(list.flex_none().w_full())
-                .child(analysis.w_full()),
+                .child(detail.w_full())
+                .child(analysis.w_full())
+        } else {
+            let body = div().flex().gap(px(18.)).items_start();
+            match current() {
+                Theme::Orbiter => body.child(list).child(detail),
+                Theme::Tenno => body.child(detail).child(list),
+                Theme::Orokin => body
+                    .flex_col()
+                    .child(detail.w_full())
+                    .child(list.flex_none().w_full())
+                    .child(analysis.w_full()),
+            }
         };
 
         let support: Option<AnyView> = self.screen.map(|screen| match screen {
@@ -3106,6 +3358,8 @@ impl Render for Collection {
         });
 
         let navigation = NavigationLayout::for_width(f32::from(window.viewport_size().width));
+        let own_panes = self.own_panes();
+        let pad = page_padding(f32::from(window.viewport_size().width));
         let rail = navigation.rail_width().map(|width| self.rail(width, cx));
 
         div()
@@ -3147,7 +3401,10 @@ impl Render for Collection {
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .overflow_y_scroll()
+                                    .when(!own_panes, |body| {
+                                        body.overflow_y_scroll().track_scroll(&self.body_scroll)
+                                    })
+                                    .when(own_panes, |body| body.overflow_hidden())
                                     .flex()
                                     .flex_col()
                                     .items_center()
@@ -3157,7 +3414,7 @@ impl Render for Collection {
                                             sheet.child(
                                                 div()
                                                     .w_full()
-                                                    .px(px(32.))
+                                                    .px(px(pad))
                                                     .pt(px(22.))
                                                     .pb(px(32.))
                                                     .child(self.arsenal.clone()),
@@ -3170,9 +3427,13 @@ impl Render for Collection {
                                             sheet.child(
                                                 div()
                                                     .w_full()
-                                                    .px(px(32.))
-                                                    .pt(px(22.))
-                                                    .pb(px(32.))
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .px(px(pad))
+                                                    .pt(px(if pad < 32. { 10. } else { 22. }))
+                                                    .pb(px(if pad < 32. { 10. } else { 16. }))
                                                     .child(self.builds.clone()),
                                             )
                                         },
@@ -3183,7 +3444,7 @@ impl Render for Collection {
                                             sheet.child(
                                                 div()
                                                     .w_full()
-                                                    .px(px(32.))
+                                                    .px(px(pad))
                                                     .pt(px(22.))
                                                     .pb(px(32.))
                                                     .child(self.relics.clone()),
@@ -3196,9 +3457,13 @@ impl Render for Collection {
                                             sheet.child(
                                                 div()
                                                     .w_full()
-                                                    .px(px(32.))
-                                                    .pt(px(22.))
-                                                    .pb(px(32.))
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .px(px(pad))
+                                                    .pt(px(if pad < 32. { 10. } else { 22. }))
+                                                    .pb(px(if pad < 32. { 10. } else { 16. }))
                                                     .child(self.rivens.clone()),
                                             )
                                         },
@@ -3209,7 +3474,7 @@ impl Render for Collection {
                                             sheet.child(
                                                 div()
                                                     .w_full()
-                                                    .px(px(32.))
+                                                    .px(px(pad))
                                                     .pt(px(22.))
                                                     .pb(px(32.))
                                                     .child(self.market.clone()),
@@ -3223,7 +3488,7 @@ impl Render for Collection {
                                                 .flex()
                                                 .flex_col()
                                                 .gap(px(14.))
-                                                .px(px(32.))
+                                                .px(px(pad))
                                                 .pt(px(14.))
                                                 .pb(px(32.))
                                                 // After `flex`, which would otherwise show it again.
@@ -3240,7 +3505,7 @@ impl Render for Collection {
                                         sheet.child(
                                             div()
                                                 .w_full()
-                                                .px(px(32.))
+                                                .px(px(pad))
                                                 .pt(px(22.))
                                                 .pb(px(32.))
                                                 .child(page),

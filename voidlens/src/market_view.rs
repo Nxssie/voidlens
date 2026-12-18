@@ -25,12 +25,9 @@ use warframe_status::Presence;
 const PRESENCE_POLL: Duration = Duration::from_secs(3);
 /// How many matches the new-listing picker offers at once.
 const MATCHES: usize = 6;
-/// The page's own left and right gutter.
-const PAGE_INSET: f32 = 64.;
-
 /// The room the view actually has: the viewport less the page gutter and the sidebar.
 fn available_width(viewport: f32) -> f32 {
-    (viewport - PAGE_INSET - navigation_width(viewport)).max(0.)
+    content_width(viewport)
 }
 
 fn compact_layout(available: f32) -> bool {
@@ -119,6 +116,8 @@ pub struct MarketView {
     unlink_armed: bool,
     /// The width left for the page, refreshed at each render.
     available: f32,
+    /// The viewport is under the compact threshold, refreshed at each render.
+    narrow: bool,
 }
 
 impl MarketView {
@@ -162,6 +161,7 @@ impl MarketView {
             armed: None,
             unlink_armed: false,
             available: available_width(1110.),
+            narrow: false,
         };
         view.run("CONSULTANDO…", Slot::Refresh, cx, |market| {
             market.refresh().map(|()| None)
@@ -841,76 +841,96 @@ impl MarketView {
             .iter()
             .any(|entry| entry.status == OrderStatus::Unverifiable);
         let compact = compact_layout(self.available);
+        let narrow = self.narrow;
         let figure_size = if compact { 28. } else { 32. };
         let mark_size = if compact { 22. } else { 24. };
+        let half = ((self.available - 1.) / 2.).max(140.);
+        let cell = move |index: usize, inner: Div| {
+            if narrow {
+                let width = if index == 2 { self.available } else { half };
+                div().flex_none().w(px(width)).child(inner)
+            } else {
+                inner
+            }
+        };
         div()
             .flex()
+            .when(narrow, |band| band.flex_wrap())
             .border_t_1()
             .border_b_1()
             .border_color(rgb(palette().rule))
-            .child(band_cell(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(mark(
-                        account.listed_platinum.to_string(),
-                        figure_size,
-                        palette().platinum,
-                    ))
-                    .child(platinum(if compact { 20. } else { 22. })),
-                "PLATINO PUBLICADO",
-                format!(
-                    "Solo ventas visibles · {}",
-                    fetched_ago(account.fetched_at.as_deref())
-                ),
-                true,
-                compact,
-            ))
-            .child(band_cell(
-                mark(
-                    account.flagged.to_string(),
-                    figure_size,
-                    if account.flagged > 0 {
-                        palette().oxblood
-                    } else {
-                        palette().platinum_dim
-                    },
-                ),
-                "REQUIEREN ATENCIÓN",
-                if account.flagged > 0 {
-                    "Publicadas por encima de lo que tienes".into()
-                } else if !self.snapshot.full && !account.orders.is_empty() {
-                    "Sin acceso Completo no se comprueba el inventario".into()
-                } else if unverifiable {
-                    "No todas se pudieron comprobar".into()
-                } else {
-                    "Todas coinciden con la colección".into()
-                },
-                false,
-                compact,
-            ))
-            .child(band_cell(
-                mark(
-                    if relink { "RECHAZADA" } else { "VINCULADA" },
-                    mark_size,
-                    if relink {
-                        palette().oxblood
-                    } else {
-                        palette().platinum
-                    },
-                ),
-                "CUENTA",
-                if relink {
-                    "Vuelve a iniciar sesión o pega un token nuevo".into()
-                } else {
+            .child(cell(
+                0,
+                band_cell(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(mark(
+                            account.listed_platinum.to_string(),
+                            figure_size,
+                            palette().platinum,
+                        ))
+                        .child(platinum(if compact { 20. } else { 22. })),
+                    "PLATINO PUBLICADO",
                     format!(
-                        "Credencial guardada en {}",
-                        market::backing_label(account.backing)
-                    )
-                },
-                false,
-                compact,
+                        "Solo ventas visibles · {}",
+                        fetched_ago(account.fetched_at.as_deref())
+                    ),
+                    true,
+                    compact,
+                ),
+            ))
+            .child(cell(
+                1,
+                band_cell(
+                    mark(
+                        account.flagged.to_string(),
+                        figure_size,
+                        if account.flagged > 0 {
+                            palette().oxblood
+                        } else {
+                            palette().platinum_dim
+                        },
+                    ),
+                    "REQUIEREN ATENCIÓN",
+                    if account.flagged > 0 {
+                        "Publicadas por encima de lo que tienes".into()
+                    } else if !self.snapshot.full && !account.orders.is_empty() {
+                        "Sin acceso Completo no se comprueba el inventario".into()
+                    } else if unverifiable {
+                        "No todas se pudieron comprobar".into()
+                    } else {
+                        "Todas coinciden con la colección".into()
+                    },
+                    false,
+                    compact,
+                ),
+            ))
+            .child(cell(
+                2,
+                band_cell(
+                    mark(
+                        if relink { "RECHAZADA" } else { "VINCULADA" },
+                        mark_size,
+                        if relink {
+                            palette().oxblood
+                        } else {
+                            palette().platinum
+                        },
+                    ),
+                    "CUENTA",
+                    if relink {
+                        "Vuelve a iniciar sesión o pega un token nuevo".into()
+                    } else {
+                        format!(
+                            "Credencial guardada en {}",
+                            market::backing_label(account.backing)
+                        )
+                    },
+                    narrow,
+                    compact,
+                ),
             ))
     }
 
@@ -1357,13 +1377,13 @@ impl MarketView {
         let busy = self.busy.is_some();
         let compact = compact_layout(self.available);
         let cols = order_columns(self.available);
-        let mut actions = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(5.))
-            .w(px(cols.actions))
-            .flex_none();
+        let narrow = self.narrow;
+        let mut actions = div().flex().items_center().justify_end().gap(px(5.));
+        actions = if narrow {
+            actions.w_full().flex_wrap()
+        } else {
+            actions.w(px(cols.actions)).flex_none()
+        };
         if let OrderStatus::Overshoot { owned } = entry.status
             && self.snapshot.full
         {
@@ -1435,80 +1455,111 @@ impl MarketView {
             hallmark(label, ink, ground)
         });
         let slot = Slot::Order(order.id.clone());
-        let main = div()
+        let mut name_block = div()
+            .min_w_0()
             .flex()
-            .items_center()
-            .gap(px(cols.gap))
-            .min_h(px(if compact { 48. } else { 52. }))
-            .py(px(8.))
-            .pl(px(10.))
-            .pr(px(10.))
-            .border_l_2()
-            .border_color(rgb(if flagged {
-                palette().oxblood
-            } else {
-                palette().touchstone
-            }))
+            .flex_col()
+            .gap(px(3.))
+            .child(
+                mark(name.to_uppercase(), 14., palette().platinum)
+                    .truncate()
+                    .when(flagged, |m| m.line_through()),
+            )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .when(order.kind == warframe_market::OrderKind::Buy, |r| {
+                        r.child(hallmark(
+                            "COMPRA",
+                            palette().platinum,
+                            rgb(palette().raised),
+                        ))
+                    })
+                    .when(!order.visible, |r| {
+                        r.child(hallmark(
+                            "OCULTA",
+                            palette().platinum_deep,
+                            rgb(palette().plate),
+                        ))
+                    })
+                    .children(claim),
+            );
+        if !narrow {
+            name_block = name_block.flex_1();
+        }
+        let cell = |width: f32, content: Div| {
+            if narrow {
+                content
+            } else {
+                content.w(px(width)).flex_none()
+            }
+        };
+        let price = cell(
+            cols.price,
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(4.))
+                .child(mark(order.platinum.to_string(), 16., palette().platinum))
+                .child(platinum(15.)),
+        );
+        let quantity_cell = cell(
+            cols.quantity,
+            div().flex().justify_end().child(register(
+                format!("× {}", order.quantity),
+                9.,
+                palette().platinum_deep,
+            )),
+        );
+        let value_cell = cell(cols.value, value);
+        let frame = |d: Div| {
+            d.min_h(px(if compact { 48. } else { 52. }))
+                .py(px(8.))
+                .pl(px(10.))
+                .pr(px(10.))
+                .border_l_2()
+                .border_color(rgb(if flagged {
+                    palette().oxblood
+                } else {
+                    palette().touchstone
+                }))
+        };
+        let main = if narrow {
+            frame(
+                div()
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        mark(name.to_uppercase(), 14., palette().platinum)
-                            .truncate()
-                            .when(flagged, |m| m.line_through()),
-                    )
+                    .gap(px(7.))
+                    .child(name_block)
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap(px(4.))
-                            .when(order.kind == warframe_market::OrderKind::Buy, |r| {
-                                r.child(hallmark(
-                                    "COMPRA",
-                                    palette().platinum,
-                                    rgb(palette().raised),
-                                ))
-                            })
-                            .when(!order.visible, |r| {
-                                r.child(hallmark(
-                                    "OCULTA",
-                                    palette().platinum_deep,
-                                    rgb(palette().plate),
-                                ))
-                            })
-                            .children(claim),
-                    ),
+                            .gap(px(12.))
+                            .child(price)
+                            .child(quantity_cell)
+                            .child(value_cell),
+                    )
+                    .child(actions),
             )
-            .child(
+        } else {
+            frame(
                 div()
-                    .w(px(cols.price))
-                    .flex_none()
                     .flex()
                     .items_center()
-                    .justify_end()
-                    .gap(px(4.))
-                    .child(mark(order.platinum.to_string(), 16., palette().platinum))
-                    .child(platinum(15.)),
+                    .gap(px(cols.gap))
+                    .child(name_block)
+                    .child(price)
+                    .child(quantity_cell)
+                    .child(value_cell)
+                    .child(actions),
             )
-            .child(
-                div()
-                    .w(px(cols.quantity))
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .child(register(
-                        format!("× {}", order.quantity),
-                        9.,
-                        palette().platinum_deep,
-                    )),
-            )
-            .child(div().w(px(cols.value)).flex_none().child(value))
-            .child(actions);
+        };
         let mut row = div()
             .flex()
             .flex_col()
@@ -1600,7 +1651,9 @@ impl MarketView {
             }
         }
         let orders = market::sort_orders(&account.orders);
-        page = page.child(self.orders_header(orders.len()));
+        if !self.narrow {
+            page = page.child(self.orders_header(orders.len()));
+        }
         if orders.is_empty() {
             page.child(prose("No hay órdenes de venta publicadas en esta cuenta.").pt(px(4.)))
         } else {
@@ -1622,6 +1675,8 @@ impl Render for MarketView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = available_width(f32::from(window.viewport_size().width));
         self.available = width;
+        let narrow = crate::desktop::compact(f32::from(window.viewport_size().width));
+        self.narrow = narrow;
         let compact = compact_layout(width);
         let linked = self.snapshot.account.link != LinkState::Unlinked;
         let refresh_error = self
@@ -1642,17 +1697,25 @@ impl Render for MarketView {
             .child(
                 div()
                     .flex()
-                    .items_end()
-                    .justify_between()
-                    .gap(px(if compact { 20. } else { 32. }))
-                    .child(title("Mercado", 30.))
-                    .child(
-                        div()
-                            .max_w(px(if compact { 290. } else { 340. }))
-                            .child(prose(
-                                "Tus órdenes de venta en warframe.market, comprobadas contra el inventario de esta máquina.",
-                            )),
-                    ),
+                    .when(narrow, |head| head.flex_col().items_start())
+                    .when(!narrow, |head| head.flex_row().items_end().justify_between())
+                    .gap(px(if narrow {
+                        6.
+                    } else if compact {
+                        20.
+                    } else {
+                        32.
+                    }))
+                    .child(title("Mercado", if narrow { 22. } else { 30. }))
+                    .when(!narrow, |head| {
+                        head.child(
+                            div()
+                                .max_w(px(if compact { 290. } else { 340. }))
+                                .child(prose(
+                                    "Tus órdenes de venta en warframe.market, comprobadas contra el inventario de esta máquina.",
+                                )),
+                        )
+                    }),
             );
         if show_health || notice.is_some() {
             let mut messages = div().flex().flex_col().gap(px(4.));

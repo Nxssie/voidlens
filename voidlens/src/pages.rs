@@ -7,15 +7,25 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-/// The page's mark and its standfirst, as the register's own head.
-pub fn head(title: &'static str, aside: impl Into<SharedString>) -> Div {
+/// The page's mark and its standfirst, as the register's own head. A narrow window keeps only
+/// the mark, smaller and over the page.
+pub fn head(width: f32, title: &'static str, aside: impl Into<SharedString>) -> Div {
+    let narrow = compact(width);
     div()
         .flex()
-        .items_end()
-        .justify_between()
-        .gap(px(32.))
-        .child(mark(title, 44., palette().platinum))
-        .child(div().max_w(px(380.)).child(prose(aside)))
+        .when(narrow, |head| head.flex_col().items_start())
+        .when(!narrow, |head| {
+            head.flex_row().items_end().justify_between()
+        })
+        .gap(px(if narrow { 8. } else { 32. }))
+        .child(mark(
+            title,
+            if narrow { 26. } else { 44. },
+            palette().platinum,
+        ))
+        .when(!narrow, |head| {
+            head.child(div().max_w(px(380.)).child(prose(aside)))
+        })
 }
 
 pub fn prose(text: impl Into<SharedString>) -> Div {
@@ -54,19 +64,22 @@ pub fn section(index: &'static str, title: &'static str) -> Div {
         )
 }
 
-/// One labelled setting: what it is and why on the left, its control on the right.
+/// One labelled setting: what it is and why on the left, its control on the right. A narrow
+/// window stacks the control under its label.
 pub fn setting(
+    width: f32,
     label: &'static str,
     about: impl Into<SharedString>,
     control: impl IntoElement,
 ) -> Div {
+    let narrow = compact(width);
     div()
         .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(24.))
+        .when(narrow, |row| row.flex_col().items_start())
+        .when(!narrow, |row| row.items_center().justify_between())
+        .gap(px(if narrow { 10. } else { 24. }))
         .py(px(12.))
-        .px(px(16.))
+        .px(px(if narrow { 12. } else { 16. }))
         .bg(rgb(palette().plate))
         .child(
             div()
@@ -74,11 +87,16 @@ pub fn setting(
                 .flex_col()
                 .gap(px(5.))
                 .min_w_0()
-                .flex_1()
+                .when(!narrow, |column| column.flex_1())
                 .child(register(label, 9., palette().platinum))
                 .child(note(about, palette().platinum_deep)),
         )
-        .child(div().flex_none().child(control))
+        .child(
+            div()
+                .flex_none()
+                .when(narrow, |cell| cell.w_full())
+                .child(control),
+        )
 }
 
 /// A two-position switch struck as hallmarks: the live side on platinum.

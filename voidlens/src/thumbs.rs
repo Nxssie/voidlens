@@ -22,7 +22,7 @@ const ASSETS: &str = "https://warframe.market/static/assets/";
 const MAX_BYTES: u64 = 512 * 1024;
 /// The WFCD item images: the only URLs the loader follows.
 const WFCD_IMAGES: &str = "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/img/";
-/// The wiki's white polarity icons, the only wiki files the loader follows.
+/// The wiki's white and black polarity icons, the only wiki files the loader follows.
 const WIKI_IMAGES: &str = "https://wiki.warframe.com/images/";
 /// WFCD's art is full-size, not a 128 px thumbnail.
 const MAX_URL_BYTES: u64 = 2 * 1024 * 1024;
@@ -109,13 +109,31 @@ fn wfcd_file(url: &str) -> Option<&str> {
     safe.then_some(file)
 }
 
-/// The polarity a wiki icon URL names (`Madurai` from `Madurai_Pol%28xWhite%29.png`), when the URL
-/// is exactly one of those icons and nothing else.
-fn polarity_icon(url: &str) -> Option<&str> {
-    let name = url
-        .strip_prefix(WIKI_IMAGES)?
-        .strip_suffix("_Pol%28xWhite%29.png")?;
-    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic())).then_some(name)
+/// The polarity a wiki icon URL names (`Madurai` from `Madurai_Pol%28xWhite%29.png`) and whether
+/// it asks for the dark (`xBlack`) icon, when the URL is exactly one of those icons and nothing
+/// else.
+fn polarity_icon(url: &str) -> Option<(&str, bool)> {
+    let file = url.strip_prefix(WIKI_IMAGES)?;
+    let (name, dark) = match file.strip_suffix("_Pol%28xWhite%29.png") {
+        Some(name) => (name, false),
+        None => (file.strip_suffix("_Pol%28xBlack%29.png")?, true),
+    };
+    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic())).then_some((name, dark))
+}
+
+/// The white icon redrawn in near-black, alpha untouched. The wiki has black twins of only a few
+/// polarities, at other sizes, so the dark set is made from the white one: same glyphs, all eight.
+fn darkened(white: &[u8]) -> Option<Vec<u8>> {
+    let mut icon = image::load_from_memory_with_format(white, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    for pixel in icon.pixels_mut() {
+        pixel.0[..3].copy_from_slice(&[0x16, 0x20, 0x22]);
+    }
+    let mut png = Vec::new();
+    icon.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(png)
 }
 
 /// Read a cached file, or fetch it once and keep it.
@@ -159,14 +177,25 @@ pub fn start(dir: PathBuf) -> (mpsc::Sender<String>, Answers) {
                 .ok();
             let mut items = None;
             while let Ok(name) = rx.recv() {
-                let bytes = if let Some(polarity) = polarity_icon(&name) {
-                    let _ = fs::create_dir_all(cache.join("polarity"));
-                    cached(
+                let bytes = if let Some((polarity, dark)) = polarity_icon(&name) {
+                    let folder = cache.join("polarity");
+                    let _ = fs::create_dir_all(&folder);
+                    let white = cached(
                         client.as_ref(),
-                        cache.join("polarity").join(format!("{polarity}.png")),
-                        &name,
+                        folder.join(format!("{polarity}.png")),
+                        &format!("{WIKI_IMAGES}{polarity}_Pol%28xWhite%29.png"),
                         MAX_BYTES,
-                    )
+                    );
+                    if dark {
+                        let path = folder.join(format!("{polarity}-dark.png"));
+                        fs::read(&path).ok().or_else(|| {
+                            let png = darkened(&white?)?;
+                            let _ = fs::write(&path, &png);
+                            Some(png)
+                        })
+                    } else {
+                        white
+                    }
                 } else if name.starts_with("https://") {
                     wfcd_file(&name).and_then(|file| {
                         let _ = fs::create_dir_all(cache.join("wfcd"));
@@ -210,14 +239,39 @@ mod tests {
     fn only_the_wiki_polarity_icons_are_followed() {
         assert_eq!(
             polarity_icon("https://wiki.warframe.com/images/Madurai_Pol%28xWhite%29.png"),
-            Some("Madurai")
+            Some(("Madurai", false))
+        );
+        assert_eq!(
+            polarity_icon("https://wiki.warframe.com/images/Vazarin_Pol%28xBlack%29.png"),
+            Some(("Vazarin", true))
         );
         assert_eq!(
             polarity_icon("https://wiki.warframe.com/images/../x_Pol%28xWhite%29.png"),
             None
         );
-        assert_eq!(polarity_icon("https://wiki.warframe.com/images/Other.png"), None);
-        assert_eq!(polarity_icon("https://example.com/Madurai_Pol%28xWhite%29.png"), None);
+        assert_eq!(
+            polarity_icon("https://wiki.warframe.com/images/Other.png"),
+            None
+        );
+        assert_eq!(
+            polarity_icon("https://example.com/Madurai_Pol%28xWhite%29.png"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_dark_icon_keeps_the_white_one_s_shape() {
+        let mut white = image::RgbaImage::new(2, 1);
+        white.put_pixel(0, 0, image::Rgba([255, 255, 255, 200]));
+        let mut png = Vec::new();
+        white
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let dark = image::load_from_memory(&darkened(&png).unwrap())
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(dark.get_pixel(0, 0).0, [0x16, 0x20, 0x22, 200]);
+        assert_eq!(dark.get_pixel(1, 0).0[3], 0);
     }
 
     #[test]

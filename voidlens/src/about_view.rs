@@ -58,7 +58,7 @@ fn clause(index: &'static str, title: &'static str, body: &'static str) -> Div {
 }
 
 impl Render for AboutView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let links = LINKS.map(|(id, label, url)| {
             stamp(id, format!("{label} ↗")).on_click(move |_, _, cx| cx.open_url(url))
         });
@@ -67,6 +67,7 @@ impl Render for AboutView {
             .flex_col()
             .gap(px(22.))
             .child(pages::head(
+                f32::from(window.viewport_size().width),
                 "ACERCA DE",
                 format!(
                     "Void Lens {} · registro local de tasación para Warframe. Libre, de código abierto y sin cuenta en la nube.",

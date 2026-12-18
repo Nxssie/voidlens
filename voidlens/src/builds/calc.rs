@@ -322,15 +322,27 @@ fn occupied_slots(build: &Build) -> Vec<(SlotId, &Slotted)> {
     slots
 }
 
-/// Rank-30 warframe stats after every slotted mod, or `None` when the frame is unknown.
+/// Rank-30 warframe stats after every slotted mod and arcane, or `None` when the frame is
+/// unknown.
 ///
 /// Effects from every slotted mod are included (aura and exilus too), with each rank clamped to
 /// the mod's maximum. Percent bonuses for a stat add together over the 100% base. Since Update 34
 /// health/shield/energy/armor mods also add over the rank-30 base value
-/// (<https://wiki.warframe.com/w/Health#Modifying_Maximum_Health>). Ability Efficiency is capped
-/// at 1.75 because energy costs cannot drop below 25%; duration and range have no clamp because
-/// no current mod combination can bring them to zero.
+/// (<https://wiki.warframe.com/w/Health#Modifying_Maximum_Health>). Equipped arcanes then apply as
+/// the Arsenal shows them: only those without a condition, unless `conditional` asks for those
+/// too (met, with stacks full). Ability fractions add like mods, flat health/shield/armor/energy
+/// add after the mods' percentage bonuses, and a health-scaling Strength bonus (Arcane Bellicose)
+/// uses that final max health in whole steps: a Wisp Prime with 1200 health and Bellicose at rank
+/// 4 gets 4 steps of 5% (+20%), which matches the Arsenal. Duplicate arcanes
+/// count once because the game forbids equipping the same arcane twice. Ability Efficiency is
+/// capped at 1.75 because energy costs cannot drop below 25%; duration and range have no clamp
+/// because no current mod combination can bring them to zero.
 pub fn stats(build: &Build, data: &BuildData) -> Option<FrameStats> {
+    stats_with(build, data, false)
+}
+
+/// [`stats`], counting conditional arcanes as met when `conditional` is true.
+pub fn stats_with(build: &Build, data: &BuildData, conditional: bool) -> Option<FrameStats> {
     let frame = data.frame(&build.frame)?;
 
     let slots = occupied_slots(build);
@@ -382,8 +394,76 @@ pub fn stats(build: &Build, data: &BuildData) -> Option<FrameStats> {
         }
     }
 
+    let mut flat_health = 0.0;
+    let mut flat_shield = 0.0;
+    let mut flat_armor = 0.0;
+    let mut flat_energy = 0.0;
+    let mut strength_per_health: Vec<(f32, f32, f32)> = Vec::new();
+    let mut seen_arcanes: HashSet<&str> = HashSet::new();
+    for slotted in build.arcanes.iter().flatten() {
+        // The game forbids equipping the same arcane twice; count it once.
+        if !seen_arcanes.insert(slotted.unique.as_str()) {
+            continue;
+        }
+        let Some(arcane) = data.arcane(&slotted.unique) else {
+            continue;
+        };
+        let rank = slotted.rank.min(arcane.max_rank);
+        let Some(rank_def) = arcane.ranks.get(rank as usize) else {
+            continue;
+        };
+        if rank_def.bonus.condition.is_some() && !conditional {
+            continue;
+        }
+        for effect in &rank_def.bonus.effects {
+            match effect.stat {
+                Stat::AbilityStrength => strength += effect.value,
+                Stat::AbilityDuration => duration += effect.value,
+                Stat::AbilityRange => range += effect.value,
+                Stat::AbilityEfficiency => efficiency += effect.value,
+                Stat::CastingSpeed => casting_speed += effect.value,
+                Stat::Health => flat_health += effect.value,
+                Stat::Shield => flat_shield += effect.value,
+                Stat::Armor => flat_armor += effect.value,
+                Stat::Energy => flat_energy += effect.value,
+                Stat::SprintSpeed => {}
+            }
+        }
+        if let Some(bonus) = rank_def.bonus.strength_per_health {
+            strength_per_health.push(bonus);
+        }
+    }
+
+    // Archon shards: ability stats add like mods, survivability flat after them.
+    for path in build.shards.iter().flatten() {
+        let Some((stat, value)) =
+            super::shards::parse(path).and_then(|(shard, tauforged)| shard.bonus(tauforged))
+        else {
+            continue;
+        };
+        match stat {
+            Stat::AbilityStrength => strength += value,
+            Stat::AbilityDuration => duration += value,
+            Stat::AbilityRange => range += value,
+            Stat::AbilityEfficiency => efficiency += value,
+            Stat::CastingSpeed => casting_speed += value,
+            Stat::Health => flat_health += value,
+            Stat::Shield => flat_shield += value,
+            Stat::Armor => flat_armor += value,
+            Stat::Energy => flat_energy += value,
+            Stat::SprintSpeed => {}
+        }
+    }
+
     // The Arsenal does not show Ability Efficiency above 175%.
     efficiency = efficiency.min(1.75);
+
+    let health = (frame.health + deltas.health) * (1.0 + health_bonus) + flat_health;
+    for (per, step, cap) in strength_per_health {
+        if per > 0.0 {
+            strength += ((health / per).floor() * step).min(cap);
+        }
+    }
 
     Some(FrameStats {
         strength,
@@ -391,10 +471,10 @@ pub fn stats(build: &Build, data: &BuildData) -> Option<FrameStats> {
         range,
         efficiency,
         casting_speed,
-        health: (frame.health + deltas.health) * (1.0 + health_bonus),
-        shield: (frame.shield + deltas.shield) * (1.0 + shield_bonus),
-        armor: (frame.armor + deltas.armor) * (1.0 + armor_bonus),
-        energy: (frame.energy + deltas.energy) * (1.0 + energy_bonus),
+        health,
+        shield: (frame.shield + deltas.shield) * (1.0 + shield_bonus) + flat_shield,
+        armor: (frame.armor + deltas.armor) * (1.0 + armor_bonus) + flat_armor,
+        energy: (frame.energy + deltas.energy) * (1.0 + energy_bonus) + flat_energy,
         sprint: frame.sprint * (1.0 + sprint_bonus),
     })
 }
@@ -513,9 +593,9 @@ pub fn issues(build: &Build, data: &BuildData) -> Vec<Issue> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::builds::{Effect, Rank};
+    use crate::builds::{ArcaneBonus, ArcaneDef, ArcaneRank, Effect, Rank};
 
     fn rank(effects: &[(Stat, f32)]) -> Rank {
         Rank {
@@ -605,7 +685,7 @@ mod tests {
     }
 
     /// A small hand-made catalogue around a few familiar mods.
-    fn fixture() -> BuildData {
+    pub(crate) fn fixture() -> BuildData {
         let mut vitality = linear_mod(
             "vitality",
             "Vitality",
@@ -804,6 +884,49 @@ mod tests {
         nidus.armor = 350.0;
         nidus.energy = 100.0;
 
+        // Hand-made arcanes: one with a percentage ability effect and a flat armor effect, and
+        // Arcane Bellicose's health-scaled Strength.
+        let mut crepuscular = ArcaneDef {
+            unique: "crepuscular".to_string(),
+            name: "Arcane Crepuscular".to_string(),
+            rarity: "Rare".to_string(),
+            max_rank: 5,
+            ranks: vec![ArcaneRank::default(); 6],
+            image: None,
+        };
+        crepuscular.ranks[5].bonus = ArcaneBonus {
+            effects: vec![
+                Effect {
+                    stat: Stat::AbilityStrength,
+                    value: 0.30,
+                },
+                Effect {
+                    stat: Stat::Armor,
+                    value: 900.0,
+                },
+            ],
+            strength_per_health: None,
+            condition: Some("While invisible".to_string()),
+        };
+        crepuscular.ranks[5].text = vec![
+            "While invisible, gain +30% Ability Strength and +3x Final Critical Damage."
+                .to_string(),
+        ];
+
+        let mut bellicose = ArcaneDef {
+            unique: "bellicose".to_string(),
+            name: "Arcane Bellicose".to_string(),
+            rarity: "Rare".to_string(),
+            max_rank: 5,
+            ranks: vec![ArcaneRank::default(); 6],
+            image: None,
+        };
+        bellicose.ranks[5].bonus = ArcaneBonus {
+            effects: Vec::new(),
+            strength_per_health: Some((250.0, 0.06, 0.72)),
+            condition: None,
+        };
+
         BuildData {
             frames: vec![excalibur(), excalibur_prime(), nidus],
             mods: vec![
@@ -826,6 +949,7 @@ mod tests {
                 slash_dash,
                 blade,
             ],
+            arcanes: vec![crepuscular, bellicose],
         }
     }
 
@@ -1223,5 +1347,57 @@ mod tests {
         approx(nidus.armor, 450.0);
         approx(nidus.energy, 150.0);
         approx(nidus.strength, 1.15);
+    }
+
+    #[test]
+    fn arcane_stats_strength_flat_armor_and_bellicose() {
+        let data = fixture();
+        let mut build = empty_build("excal");
+        let base_capacity = capacity(&build, &data).unwrap();
+        // Crepuscular is conditional ("While invisible"): the Arsenal leaves it out, the
+        // conditional view counts it, with its flat armor too.
+        build.arcanes[0] = slot("crepuscular", 5);
+        let found = stats(&build, &data).unwrap();
+        approx(found.strength, 1.0);
+        approx(found.armor, 240.0);
+        let found = stats_with(&build, &data, true).unwrap();
+        approx(found.strength, 1.30);
+        approx(found.armor, 240.0 + 900.0);
+        approx(found.health, 370.0);
+        // Arcanes cost no capacity.
+        assert_eq!(capacity(&build, &data).unwrap(), base_capacity);
+
+        // Rank clamps to max_rank, and the same arcane in both slots counts once.
+        let mut duplicate = empty_build("excal");
+        duplicate.arcanes = [slot("crepuscular", 99), slot("crepuscular", 5)];
+        let found = stats_with(&duplicate, &data, true).unwrap();
+        approx(found.strength, 1.30);
+        approx(found.armor, 1140.0);
+
+        // Bellicose scales from the final max health in whole steps: 740 -> 2 steps = +12%.
+        let mut build = empty_build("excal");
+        build.general[0] = slot("vitality", 10);
+        build.arcanes[1] = slot("bellicose", 5);
+        let found = stats(&build, &data).unwrap();
+        approx(found.health, 740.0);
+        approx(found.strength, 1.12);
+
+        // Unmodded Excalibur: 370 -> 1 step = +6%.
+        let mut build = empty_build("excal");
+        build.arcanes[1] = slot("bellicose", 5);
+        approx(stats(&build, &data).unwrap().strength, 1.06);
+
+        // Cap: 5000 base health + 100 at rank 30 = 5100 -> 122%, capped at 72%.
+        let mut data = fixture();
+        let mut colossal = excalibur();
+        colossal.unique = "colossal".to_string();
+        colossal.name = "Colossal".to_string();
+        colossal.health = 5000.0;
+        data.frames.push(colossal);
+        let mut build = empty_build("colossal");
+        build.arcanes[0] = slot("bellicose", 5);
+        let found = stats(&build, &data).unwrap();
+        approx(found.health, 5100.0);
+        approx(found.strength, 1.72);
     }
 }

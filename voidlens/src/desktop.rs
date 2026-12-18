@@ -15,6 +15,44 @@ pub fn navigation_width(viewport: f32) -> f32 {
     }
 }
 
+/// Below this window width the app lays out for a small window docked beside the game: tighter
+/// margins, smaller titles, no introductory prose.
+pub const COMPACT_WIDTH: f32 = 760.;
+
+pub fn compact(viewport: f32) -> bool {
+    viewport < COMPACT_WIDTH
+}
+
+/// The sheet's horizontal margin on each side of a page.
+pub fn page_padding(viewport: f32) -> f32 {
+    if compact(viewport) { 12. } else { 32. }
+}
+
+/// The width a page's content has: the window, less the navigation rail and both margins.
+pub fn content_width(viewport: f32) -> f32 {
+    (viewport - navigation_width(viewport) - 2. * page_padding(viewport)).max(300.)
+}
+
+/// Scroll a pane from the keyboard: Page Up/Down by most of its height, Home/End to its ends.
+/// False when the key is none of those, so the caller can handle it otherwise.
+pub fn key_scroll(handle: &ScrollHandle, key: &str) -> bool {
+    let page = f32::from(handle.bounds().size.height) * 0.85;
+    let max = f32::from(handle.max_offset().height).max(0.);
+    // The offset runs from 0 at the top down to -max at the bottom.
+    let top = -f32::from(handle.offset().y);
+    let target = match key {
+        "pagedown" => top + page,
+        "pageup" => top - page,
+        "home" => 0.,
+        "end" => max,
+        _ => return false,
+    };
+    let mut offset = handle.offset();
+    offset.y = px(-target.clamp(0., max));
+    handle.set_offset(offset);
+    true
+}
+
 pub fn backdrop() -> Div {
     static ORBITER: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(

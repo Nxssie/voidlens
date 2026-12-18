@@ -381,7 +381,32 @@ fn on_path(program: &str) -> bool {
     })
 }
 
-fn line(label: &'static str, state: State, message: String) -> Div {
+fn line(label: &'static str, state: State, message: String, narrow: bool) -> Div {
+    let name = register(label.to_uppercase(), 9., palette().platinum);
+    let message = div()
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(rgb(palette().platinum_dim))
+        .child(message);
+    if narrow {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(11.))
+            .bg(rgb(palette().plate))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(name)
+                    .child(state_chip(state)),
+            )
+            .child(div().min_w_0().child(message));
+    }
     div()
         .flex()
         .items_center()
@@ -389,25 +414,15 @@ fn line(label: &'static str, state: State, message: String) -> Div {
         .px(px(16.))
         .py(px(11.))
         .bg(rgb(palette().plate))
-        .child(div().flex_none().w(px(190.)).child(register(
-            label.to_uppercase(),
-            9.,
-            palette().platinum,
-        )))
+        .child(div().flex_none().w(px(190.)).child(name))
         .child(state_chip(state))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(12.))
-                .line_height(px(17.))
-                .text_color(rgb(palette().platinum_dim))
-                .child(message),
-        )
+        .child(div().flex_1().min_w_0().child(message))
 }
 
 impl Render for DiagnosticsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vw = f32::from(window.viewport_size().width);
+        let narrow = compact(vw);
         let rows = self.rows();
         let stages = self.stages();
         let faults = rows
@@ -421,7 +436,7 @@ impl Render for DiagnosticsView {
             .p(px(1.))
             .bg(rgb(palette().rule));
         for row in rows {
-            table = table.child(line(row.label, row.state, row.message));
+            table = table.child(line(row.label, row.state, row.message, narrow));
         }
         let mut stage_table = div()
             .flex()
@@ -444,7 +459,7 @@ impl Render for DiagnosticsView {
             );
         }
         for stage in stages {
-            stage_table = stage_table.child(line(stage.name, stage.state, stage.message));
+            stage_table = stage_table.child(line(stage.name, stage.state, stage.message, narrow));
         }
 
         div()
@@ -452,6 +467,7 @@ impl Render for DiagnosticsView {
             .flex_col()
             .gap(px(22.))
             .child(pages::head(
+                vw,
                 "DIAGNÓSTICO",
                 if faults == 0 {
                     "Lo que cada parte de Void Lens dice ahora mismo. Ningún subsistema informa de fallos."

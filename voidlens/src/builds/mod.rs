@@ -7,6 +7,9 @@
 
 pub mod calc;
 pub mod data;
+pub mod import;
+pub mod recommend;
+pub mod shards;
 pub mod view;
 
 use serde::{Deserialize, Serialize};
@@ -83,6 +86,42 @@ pub struct ModDef {
     pub image: Option<String>,
 }
 
+/// What a warframe arcane adds at one rank, as the editor computes it: with its condition met and
+/// its stacks full, which is how the game's arsenal shows it. Its words stay in [`ArcaneRank::text`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArcaneBonus {
+    /// Ability stats as fractions, as mods give them (`0.30` = +30% Ability Strength). Health,
+    /// Shield, Armor and Energy are flat amounts added after the mods (`600.0` = +600 Armor).
+    pub effects: Vec<Effect>,
+    /// Ability Strength per step of max health, up to a cap: Arcane Bellicose's
+    /// `(250.0, 0.06, 0.72)` is +6% per 250 max health, at most +72%.
+    #[serde(default)]
+    pub strength_per_health: Option<(f32, f32, f32)>,
+    /// The condition, as the export words it (`While invisible`), when the bonus needs one.
+    #[serde(default)]
+    pub condition: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArcaneRank {
+    pub bonus: ArcaneBonus,
+    pub text: Vec<String>,
+}
+
+/// A warframe arcane from WFCD's `Arcanes.json` (`type` `Warframe Arcane`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArcaneDef {
+    /// `/Lotus/Upgrades/CosmeticEnhancers/Utility/AbilityStrengthAndCritDamageWhenInvisible`.
+    pub unique: String,
+    pub name: String,
+    pub rarity: String,
+    pub max_rank: u8,
+    /// Index = rank, `0..=max_rank`.
+    pub ranks: Vec<ArcaneRank>,
+    #[serde(default)]
+    pub image: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameDef {
     pub unique: String,
@@ -109,6 +148,9 @@ pub struct BuildData {
     pub frames: Vec<FrameDef>,
     /// Warframe mods, auras and augments only: what can go on a warframe.
     pub mods: Vec<ModDef>,
+    /// Warframe arcanes only.
+    #[serde(default)]
+    pub arcanes: Vec<ArcaneDef>,
 }
 
 impl BuildData {
@@ -118,6 +160,10 @@ impl BuildData {
 
     pub fn module(&self, unique: &str) -> Option<&ModDef> {
         self.mods.iter().find(|module| module.unique == unique)
+    }
+
+    pub fn arcane(&self, unique: &str) -> Option<&ArcaneDef> {
+        self.arcanes.iter().find(|arcane| arcane.unique == unique)
     }
 }
 
@@ -153,4 +199,10 @@ pub struct Build {
     pub forma_aura: Option<Polarity>,
     pub forma_exilus: Option<Polarity>,
     pub forma_general: [Option<Polarity>; 8],
+    /// The two arcane slots. Builds saved before arcanes read as none.
+    #[serde(default)]
+    pub arcanes: [Option<Slotted>; 2],
+    /// The five Archon shard sockets, each an upgrade path (see [`shards`]).
+    #[serde(default)]
+    pub shards: [Option<String>; 5],
 }

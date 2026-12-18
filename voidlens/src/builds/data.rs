@@ -2,23 +2,28 @@
 
 //! Downloads, caches and parses WFCD's `warframe-items` export into the build editor's types.
 //!
-//! The export is two large JSON files (`Warframes.json` and `Mods.json`); parsing them on every
-//! start would delay the editor, so the extracted [`BuildData`] is cached as one file under
-//! `catalog/build-data.json` and refreshed weekly. When the network is unavailable the stale
-//! cache is still better than an empty editor, so it wins over the download error.
+//! The export is three large JSON files (`Warframes.json`, `Mods.json` and `Arcanes.json`);
+//! parsing them on every start would delay the editor, so the extracted [`BuildData`] is cached
+//! as one file under `catalog/build-data.json` and refreshed weekly. When the network is
+//! unavailable the stale cache is still better than an empty editor, so it wins over the
+//! download error.
 
 use std::{collections::HashSet, fs, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use super::{BuildData, Effect, FrameDef, ModDef, Polarity, Rank, Stat};
+use super::{
+    ArcaneBonus, ArcaneDef, ArcaneRank, BuildData, Effect, FrameDef, ModDef, Polarity, Rank, Stat,
+};
 
 const FRAMES_URL: &str =
     "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/json/Warframes.json";
 const MODS_URL: &str =
     "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/json/Mods.json";
-const FILE: &str = "build-data-2.json";
+const ARCANES_URL: &str =
+    "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/json/Arcanes.json";
+const FILE: &str = "build-data-3.json";
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 #[derive(Deserialize)]
@@ -117,6 +122,21 @@ struct ModJson {
     image_name: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct ArcaneJson {
+    #[serde(rename = "uniqueName")]
+    unique_name: String,
+    name: String,
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    rarity: Option<String>,
+    #[serde(rename = "levelStats", default)]
+    level_stats: Vec<LevelStatJson>,
+    #[serde(rename = "imageName", default)]
+    image_name: Option<String>,
+}
+
 fn polarity(name: &str) -> Option<Polarity> {
     Some(match name.to_ascii_lowercase().as_str() {
         "madurai" => Polarity::Madurai,
@@ -172,10 +192,289 @@ fn parse_effect(line: &str) -> Option<Effect> {
     })
 }
 
-pub fn parse(warframes: &[u8], mods: &[u8]) -> Result<BuildData> {
+/// Splits one arcane stat string on the export's literal `\n`, strips markup and drops the
+/// revive line repeated on max-rank cards.
+fn arcane_lines(raw: &str) -> Vec<String> {
+    raw.split("\\n")
+        .map(strip_markup)
+        .filter(|line| !line.is_empty() && line != "+1 Arcane Revive")
+        .collect()
+}
+
+/// Reads a leading (possibly decimal or comma-grouped) number and returns it with the rest.
+fn take_number(text: &str) -> Option<(f32, &str)> {
+    let text = text.trim_start();
+    let end = text
+        .bytes()
+        .position(|b| !(b.is_ascii_digit() || b == b'.' || b == b','))
+        .unwrap_or(text.len());
+    if end == 0 {
+        return None;
+    }
+    let value: f32 = text[..end].replace(',', "").parse().ok()?;
+    Some((value, &text[end..]))
+}
+
+/// Reads the signed number directly before a `%` sign.
+fn number_before_percent(line: &str, percent: usize) -> Option<f32> {
+    let bytes = line.as_bytes();
+    let mut start = percent;
+    while start > 0
+        && (bytes[start - 1].is_ascii_digit()
+            || bytes[start - 1] == b'.'
+            || bytes[start - 1] == b',')
+    {
+        start -= 1;
+    }
+    if start == percent {
+        return None;
+    }
+    if start > 0 && (bytes[start - 1] == b'+' || bytes[start - 1] == b'-') {
+        start -= 1;
+    }
+    line[start..percent].replace(',', "").parse().ok()
+}
+
+/// The leading clause of an arcane whose text starts with a conditional word.
+///
+/// `While invisible, gain ...` -> `While invisible`; `On Kill:\n...` -> `On Kill`.
+fn arcane_condition(lines: &[String]) -> Option<String> {
+    const PREFIXES: [&str; 5] = ["While", "On", "When", "After", "Upon"];
+    let first = lines.first()?.as_str();
+    let conditional = PREFIXES.iter().any(|prefix| {
+        first.strip_prefix(prefix).is_some_and(|rest| {
+            rest.is_empty() || !rest.chars().next().is_some_and(char::is_alphanumeric)
+        })
+    });
+    if !conditional {
+        return None;
+    }
+    let mut end = first.len();
+    for (index, ch) in first.char_indices() {
+        if ch == ':' {
+            end = index;
+            break;
+        }
+        if ch == ','
+            && !(index > 0
+                && first.as_bytes()[index - 1].is_ascii_digit()
+                && first
+                    .as_bytes()
+                    .get(index + 1)
+                    .is_some_and(u8::is_ascii_digit))
+        {
+            end = index;
+            break;
+        }
+    }
+    let clause = first[..end].trim();
+    (!clause.is_empty()).then(|| clause.to_string())
+}
+
+/// Stack count in `Stacks up to 250x`, `stacking up to 4x`, etc.; defaults to one stack.
+fn stack_factor(line: &str) -> f32 {
+    const PATTERNS: [&str; 3] = ["stacks up to ", "stacking up to ", "stack up to "];
+    let lower = line.to_ascii_lowercase();
+    for pattern in PATTERNS {
+        let Some(position) = lower.find(pattern) else {
+            continue;
+        };
+        let rest = lower[position + pattern.len()..].trim_start();
+        let end = rest
+            .bytes()
+            .position(|b| !b.is_ascii_digit())
+            .unwrap_or(rest.len());
+        if end > 0
+            && let Ok(value) = rest[..end].parse::<f32>()
+            && value >= 1.0
+        {
+            return value;
+        }
+    }
+    1.0
+}
+
+/// An ability stat named right after a percentage, e.g. `Ability Strength`.
+fn ability_stat(text: &str) -> Option<(Stat, &str)> {
+    const NAMES: [(&str, Stat); 6] = [
+        ("Ability Strength", Stat::AbilityStrength),
+        ("Ability Duration", Stat::AbilityDuration),
+        ("Ability Range", Stat::AbilityRange),
+        ("Ability Efficiency", Stat::AbilityEfficiency),
+        ("Ability Casting Speed", Stat::CastingSpeed),
+        ("Casting Speed", Stat::CastingSpeed),
+    ];
+    for (name, stat) in NAMES {
+        if let Some(after) = text.strip_prefix(name)
+            && !after
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            return Some((stat, after));
+        }
+    }
+    None
+}
+
+/// A flat survivability stat named right after a `+N`, e.g. `Armor` in `+900 Armor`.
+fn flat_stat(text: &str) -> Option<Stat> {
+    let text = text.trim_start();
+    let text = text
+        .strip_prefix("Max ")
+        .or_else(|| text.strip_prefix("Maximum "))
+        .unwrap_or(text);
+    const NAMES: [(&str, Stat); 5] = [
+        ("Armor", Stat::Armor),
+        ("Shield", Stat::Shield),
+        ("Shields", Stat::Shield),
+        ("Health", Stat::Health),
+        ("Energy", Stat::Energy),
+    ];
+    for (name, stat) in NAMES {
+        let Some(after) = text.strip_prefix(name) else {
+            continue;
+        };
+        if after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            continue;
+        }
+        if stat == Stat::Health && after.trim_start().to_ascii_lowercase().starts_with("regen") {
+            continue;
+        }
+        return Some(stat);
+    }
+    None
+}
+
+/// Parses `Gain 6% Ability Strength for every 250 Max Health up to 72%` into
+/// `(250, 0.06, 0.72)`.
+fn parse_strength_per_health(line: &str) -> Option<(f32, f32, f32)> {
+    let lower = line.to_ascii_lowercase();
+    let (before, after) = lower.split_once("ability strength")?;
+    let gain = before.rfind("gain ")?;
+    let (step, rest) = take_number(&before[gain + 5..])?;
+    if !rest.trim_start().starts_with('%') {
+        return None;
+    }
+    let (_, rest) = after.split_once("for every ")?;
+    let (per, rest) = take_number(rest)?;
+    let (_, rest) = rest.split_once("max health up to ")?;
+    let (cap, rest) = take_number(rest)?;
+    if !rest.trim_start().starts_with('%') {
+        return None;
+    }
+    Some((per, step / 100.0, cap / 100.0))
+}
+
+/// Percentage ability-stat effects on one line, already multiplied by its stack count.
+fn percentage_effects(line: &str, multiplier: f32) -> Vec<Effect> {
+    let mut out = Vec::new();
+    for (percent, _) in line.match_indices('%') {
+        let Some(value) = number_before_percent(line, percent) else {
+            continue;
+        };
+        let rest = line[percent + 1..].trim_start();
+        let Some((stat, after)) = ability_stat(rest) else {
+            continue;
+        };
+        // Molt Efficiency ramps per second instead of stacking a stated count.
+        if after.trim_start().to_ascii_lowercase().starts_with("per ") {
+            continue;
+        }
+        out.push(Effect {
+            stat,
+            value: value / 100.0 * multiplier,
+        });
+    }
+    out
+}
+
+/// Flat `+N Armor/Shield/Health/Energy` effects on one line, multiplied by its stack count.
+///
+/// Lines whose amount is per-something (`per active channeled ability`, `per Armor point`) are
+/// skipped as not being a fixed flat amount.
+fn flat_effects(line: &str, multiplier: f32) -> Vec<Effect> {
+    let mut out = Vec::new();
+    if line.to_ascii_lowercase().contains(" per ") {
+        return out;
+    }
+    let bytes = line.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'+' {
+            index += 1;
+            continue;
+        }
+        let start = index + 1;
+        let mut end = start;
+        while end < bytes.len()
+            && (bytes[end].is_ascii_digit() || bytes[end] == b',' || bytes[end] == b'.')
+        {
+            end += 1;
+        }
+        let after = &line[end..];
+        if end > start
+            && !after.starts_with('%')
+            && after.chars().next().is_some_and(char::is_whitespace)
+            && let Ok(value) = line[start..end].replace(',', "").parse::<f32>()
+            && let Some(stat) = flat_stat(after)
+        {
+            out.push(Effect {
+                stat,
+                value: value * multiplier,
+            });
+        }
+        index = end.max(index + 1);
+    }
+    out
+}
+
+/// Parses one arcane rank's lines into its computed bonus, keeping only clearly stated values.
+fn parse_arcane_bonus(lines: &[String]) -> ArcaneBonus {
+    let condition = arcane_condition(lines);
+    for line in lines {
+        if let Some((per, step, cap)) = parse_strength_per_health(line) {
+            return ArcaneBonus {
+                effects: Vec::new(),
+                strength_per_health: Some((per, step, cap)),
+                condition,
+            };
+        }
+    }
+    let mut effects = Vec::new();
+    for line in lines {
+        let multiplier = stack_factor(line);
+        effects.extend(percentage_effects(line, multiplier));
+        effects.extend(flat_effects(line, multiplier));
+    }
+    ArcaneBonus {
+        effects,
+        strength_per_health: None,
+        condition,
+    }
+}
+
+pub fn parse(warframes: &[u8], mods: &[u8], arcanes: &[u8]) -> Result<BuildData> {
     let frame_json: Vec<FrameJson> =
         serde_json::from_slice(warframes).context("parsing Warframes.json")?;
     let mod_json: Vec<ModJson> = serde_json::from_slice(mods).context("parsing Mods.json")?;
+    let arcane_json: Vec<ArcaneJson> = if arcanes.is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_slice(arcanes) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                // Arcanes are an optional download: a bad body leaves them empty instead of
+                // failing the whole refresh.
+                log::warn!("could not parse Arcanes.json: {error}");
+                Vec::new()
+            }
+        }
+    };
 
     let frames: Vec<FrameDef> = frame_json
         .into_iter()
@@ -263,7 +562,43 @@ pub fn parse(warframes: &[u8], mods: &[u8]) -> Result<BuildData> {
         })
         .collect();
 
-    Ok(BuildData { frames, mods })
+    let arcanes: Vec<ArcaneDef> = arcane_json
+        .into_iter()
+        .filter(|arcane| arcane.kind.as_deref() == Some("Warframe Arcane"))
+        .map(|arcane| {
+            let max_rank = arcane.level_stats.len().saturating_sub(1) as u8;
+            let ranks = if arcane.level_stats.is_empty() {
+                vec![ArcaneRank::default()]
+            } else {
+                arcane
+                    .level_stats
+                    .into_iter()
+                    .map(|level| {
+                        let mut text = Vec::new();
+                        for raw in &level.stats {
+                            text.extend(arcane_lines(raw));
+                        }
+                        let bonus = parse_arcane_bonus(&text);
+                        ArcaneRank { bonus, text }
+                    })
+                    .collect()
+            };
+            ArcaneDef {
+                unique: arcane.unique_name,
+                name: arcane.name,
+                rarity: arcane.rarity.unwrap_or_default(),
+                max_rank,
+                ranks,
+                image: arcane.image_name,
+            }
+        })
+        .collect();
+
+    Ok(BuildData {
+        frames,
+        mods,
+        arcanes,
+    })
 }
 
 /// Reads only the cached [`BuildData`]; no network.
@@ -308,7 +643,14 @@ fn download() -> Result<BuildData> {
     };
     let warframes = get(FRAMES_URL).context("downloading Warframes.json")?;
     let mods = get(MODS_URL).context("downloading Mods.json")?;
-    parse(&warframes, &mods)
+    let arcanes = match get(ARCANES_URL) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            log::warn!("could not download Arcanes.json: {error}");
+            Vec::new()
+        }
+    };
+    parse(&warframes, &mods, &arcanes)
 }
 
 fn write_cache(path: &Path, data: &BuildData) -> Result<()> {
@@ -445,9 +787,163 @@ mod tests {
         }
     ]"#;
 
+    const ARCANES: &str = r#"[
+        {
+            "uniqueName": "/Lotus/Upgrades/CosmeticEnhancers/Utility/AbilityStrengthAndCritDamageWhenInvisible",
+            "name": "Arcane Crepuscular",
+            "type": "Warframe Arcane",
+            "rarity": "Rare",
+            "imageName": "ArcaneProjectionDQ.png",
+            "levelStats": [
+                {"stats": ["While invisible, gain +5% Ability Strength and +1x Final Critical Damage."]},
+                {"stats": ["While invisible, gain +10% Ability Strength and +1x Final Critical Damage."]},
+                {"stats": ["While invisible, gain +15% Ability Strength and +2x Final Critical Damage."]},
+                {"stats": ["While invisible, gain +20% Ability Strength and +2x Final Critical Damage."]},
+                {"stats": ["While invisible, gain +25% Ability Strength and +2x Final Critical Damage."]},
+                {"stats": ["While invisible, gain +30% Ability Strength and +3x Final Critical Damage.\\n+1 Arcane Revive", "+1 Arcane Revive"]}
+            ]
+        },
+        {
+            "uniqueName": "/Lotus/Upgrades/CosmeticEnhancers/Offensive/AbilityStrengthForMaxHealth",
+            "name": "Arcane Bellicose",
+            "type": "Warframe Arcane",
+            "rarity": "Rare",
+            "imageName": "ArcaneProjectionDI.png",
+            "levelStats": [
+                {"stats": ["Gain 1% Ability Strength for every 250 Max Health up to 12%."]},
+                {"stats": ["Gain 2% Ability Strength for every 250 Max Health up to 24%."]},
+                {"stats": ["Gain 3% Ability Strength for every 250 Max Health up to 36%."]},
+                {"stats": ["Gain 4% Ability Strength for every 250 Max Health up to 48%."]},
+                {"stats": ["Gain 5% Ability Strength for every 250 Max Health up to 60%."]},
+                {"stats": ["Gain 6% Ability Strength for every 250 Max Health up to 72%.\\n+1 Arcane Revive", "+1 Arcane Revive"]}
+            ]
+        },
+        {
+            "uniqueName": "/Lotus/Upgrades/CosmeticEnhancers/Offensive/PowerStrengthOnKill",
+            "name": "Molt Augmented",
+            "type": "Warframe Arcane",
+            "rarity": "Rare",
+            "imageName": "ArcaneProjectionBX.png",
+            "levelStats": [
+                {"stats": ["On Kill:\\n+0.04% Ability Strength. Stacks up to 250x."]},
+                {"stats": ["On Kill:\\n+0.08% Ability Strength. Stacks up to 250x."]},
+                {"stats": ["On Kill:\\n+0.12% Ability Strength. Stacks up to 250x."]},
+                {"stats": ["On Kill:\\n+0.16% Ability Strength. Stacks up to 250x."]},
+                {"stats": ["On Kill:\\n+0.20% Ability Strength. Stacks up to 250x."]},
+                {"stats": ["On Kill:\\n+0.24% Ability Strength. Stacks up to 250x.\\n+1 Arcane Revive", "+1 Arcane Revive"]}
+            ]
+        },
+        {
+            "uniqueName": "/Lotus/Upgrades/CosmeticEnhancers/Offensive/AbilityStrengthOnCast",
+            "name": "Arcane Power Ramp",
+            "type": "Warframe Arcane",
+            "rarity": "Rare",
+            "imageName": "ArcaneProjectionCR.png",
+            "levelStats": [
+                {"stats": ["On Ability Cast: Next Ability cast gains +2% Ability Strength, stacking up to 4x. Resets when the same ability is recast consecutively."]},
+                {"stats": ["On Ability Cast: Next Ability cast gains +3% Ability Strength, stacking up to 4x. Resets when the same ability is recast consecutively."]},
+                {"stats": ["On Ability Cast: Next Ability cast gains +4% Ability Strength, stacking up to 4x. Resets when the same ability is recast consecutively."]},
+                {"stats": ["On Ability Cast: Next Ability cast gains +5% Ability Strength, stacking up to 4x. Resets when the same ability is recast consecutively."]},
+                {"stats": ["On Ability Cast: Next Ability cast gains +7% Ability Strength, stacking up to 4x. Resets when the same ability is recast consecutively."]},
+                {"stats": ["On Ability Cast: Next Ability cast gains +9% Ability Strength, stacking up to 4x. Resets when the same ability is recast consecutively.", "+1 Arcane Revive"]}
+            ]
+        },
+        {
+            "uniqueName": "/Lotus/Upgrades/CosmeticEnhancers/Defensive/ArmourOnDamage",
+            "name": "Arcane Guardian",
+            "type": "Warframe Arcane",
+            "rarity": "Uncommon",
+            "levelStats": [
+                {"stats": ["On Damaged:\\n15% chance for +150 Armor for 20s"]},
+                {"stats": ["On Damaged:\\n15% chance for +150 Armor for 20s"]},
+                {"stats": ["On Damaged:\\n15% chance for +150 Armor for 20s"]},
+                {"stats": ["On Damaged:\\n15% chance for +150 Armor for 20s"]},
+                {"stats": ["On Damaged:\\n15% chance for +150 Armor for 20s"]},
+                {"stats": ["On Damaged:\\n15% chance for +900 Armor for 20s\\n+1 Arcane Revive", "+1 Arcane Revive"]}
+            ]
+        },
+        {
+            "uniqueName": "/Lotus/Upgrades/CosmeticEnhancers/Offensive/GolemArcaneArmorOnFinisher",
+            "name": "Arcane Ultimatum",
+            "type": "Warframe Arcane",
+            "rarity": "Rare",
+            "levelStats": [
+                {"stats": ["On Finisher Kill:\\n+200 Armor for 45s"]},
+                {"stats": ["On Finisher Kill:\\n+200 Armor for 45s"]},
+                {"stats": ["On Finisher Kill:\\n+200 Armor for 45s"]},
+                {"stats": ["On Finisher Kill:\\n+200 Armor for 45s"]},
+                {"stats": ["On Finisher Kill:\\n+200 Armor for 45s"]},
+                {"stats": ["On Finisher Kill:\\n+1,200 Armor for 45s\\n+1 Arcane Revive", "+1 Arcane Revive"]}
+            ]
+        },
+        {
+            "uniqueName": "/Lotus/Upgrades/CosmeticEnhancers/Zariman/WarframeOnShieldUptimePowerDuration",
+            "name": "Molt Efficiency",
+            "type": "Warframe Arcane",
+            "rarity": "Rare",
+            "levelStats": [
+                {"stats": ["While Shields are Active: Gain 1% Ability Duration per second, up to a maximum of 6%   "]},
+                {"stats": ["While Shields are Active: Gain 1% Ability Duration per second, up to a maximum of 6%   "]},
+                {"stats": ["While Shields are Active: Gain 1% Ability Duration per second, up to a maximum of 6%   "]},
+                {"stats": ["While Shields are Active: Gain 1% Ability Duration per second, up to a maximum of 6%   "]},
+                {"stats": ["While Shields are Active: Gain 1% Ability Duration per second, up to a maximum of 6%   "]},
+                {"stats": ["While Shields are Active: Gain 6% Ability Duration per second, up to a maximum of 36%   ", "+1 Arcane Revive"]}
+            ]
+        },
+        {
+            "uniqueName": "/Lotus/Upgrades/CosmeticEnhancers/Zariman/WarframeOnOperatorAbilityPowerStrength",
+            "name": "Molt Vigor",
+            "type": "Warframe Arcane",
+            "rarity": "Rare",
+            "levelStats": [
+                {"stats": ["On Operator Ability:\\n15% Ability Strength on next Warframe Ability Cast"]},
+                {"stats": ["On Operator Ability:\\n15% Ability Strength on next Warframe Ability Cast"]},
+                {"stats": ["On Operator Ability:\\n15% Ability Strength on next Warframe Ability Cast"]},
+                {"stats": ["On Operator Ability:\\n15% Ability Strength on next Warframe Ability Cast"]},
+                {"stats": ["On Operator Ability:\\n15% Ability Strength on next Warframe Ability Cast"]},
+                {"stats": ["On Operator Ability:\\n45% Ability Strength on next Warframe Ability Cast\\n+1 Arcane Revive", "+1 Arcane Revive"]}
+            ]
+        },
+        {
+            "uniqueName": "/Lotus/Upgrades/CosmeticEnhancers/Offensive/MaxEnergyForArmor",
+            "name": "Arcane Battery",
+            "type": "Warframe Arcane",
+            "rarity": "Rare",
+            "levelStats": [
+                {"stats": ["Gain 0.05 maximum Energy per Armor point, up to 1000 Energy."]},
+                {"stats": ["Gain 0.05 maximum Energy per Armor point, up to 1000 Energy."]},
+                {"stats": ["Gain 0.05 maximum Energy per Armor point, up to 1000 Energy."]},
+                {"stats": ["Gain 0.05 maximum Energy per Armor point, up to 1000 Energy."]},
+                {"stats": ["Gain 0.05 maximum Energy per Armor point, up to 1000 Energy."]},
+                {"stats": ["Gain 0.30 maximum Energy per Armor point, up to 1000 Energy.\\n+1 Arcane Revive", "+1 Arcane Revive"]}
+            ]
+        },
+        {
+            "uniqueName": "/Lotus/Upgrades/CosmeticEnhancers/Offensive/MaxHealthOnPickup",
+            "name": "Arcane Blessing",
+            "type": "Warframe Arcane",
+            "rarity": "Rare",
+            "levelStats": [
+                {"stats": ["On Health Pickup:\\n+24 Max Health. Stacks up to 50x."]},
+                {"stats": ["On Health Pickup:\\n+24 Max Health. Stacks up to 50x."]},
+                {"stats": ["On Health Pickup:\\n+24 Max Health. Stacks up to 50x."]},
+                {"stats": ["On Health Pickup:\\n+24 Max Health. Stacks up to 50x."]},
+                {"stats": ["On Health Pickup:\\n+24 Max Health. Stacks up to 50x."]},
+                {"stats": ["On Health Pickup:\\n+24 Max Health. Stacks up to 50x.\\n+1 Arcane Revive", "+1 Arcane Revive"]}
+            ]
+        },
+        {
+            "uniqueName": "/Lotus/Upgrades/CosmeticEnhancers/Offensive/OperatorAmpStrength",
+            "name": "Operator Fixture",
+            "type": "Operator Arcane",
+            "rarity": "Rare",
+            "levelStats": [{"stats": ["+30% Ability Strength"]}]
+        }
+    ]"#;
+
     #[::core::prelude::v1::test]
     fn fixture_parses_frames_and_mods() {
-        let data = parse(FRAMES.as_bytes(), MODS.as_bytes()).unwrap();
+        let data = parse(FRAMES.as_bytes(), MODS.as_bytes(), b"").unwrap();
 
         assert_eq!(data.frames.len(), 1);
         let frame = data.frame("/Lotus/Powersuits/Volt/VoltPrime").unwrap();
@@ -569,7 +1065,7 @@ mod tests {
             "polarity": "aura",
             "baseDrain": 0, "fusionLimit": 2, "rarity": "Common"
         }]"#;
-        let data = parse(FRAMES.as_bytes(), mods.as_bytes()).unwrap();
+        let data = parse(FRAMES.as_bytes(), mods.as_bytes(), b"").unwrap();
         let module = data
             .module("/Lotus/Upgrades/Mods/Warframe/Fixture")
             .unwrap();
@@ -583,6 +1079,142 @@ mod tests {
         );
     }
 
+    fn approx_effect(effects: &[Effect], stat: Stat, value: f32) {
+        assert_eq!(effects.len(), 1, "expected one effect, got {effects:?}");
+        assert_eq!(effects[0].stat, stat);
+        assert!(
+            (effects[0].value - value).abs() < 1e-4,
+            "expected {value}, got {}",
+            effects[0].value
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn parses_real_arcane_formats() {
+        let data = parse(FRAMES.as_bytes(), MODS.as_bytes(), ARCANES.as_bytes()).unwrap();
+        assert_eq!(data.arcanes.len(), 10);
+        assert!(
+            data.arcane("/Lotus/Upgrades/CosmeticEnhancers/Offensive/OperatorAmpStrength")
+                .is_none()
+        );
+
+        let crepuscular = data
+            .arcane("/Lotus/Upgrades/CosmeticEnhancers/Utility/AbilityStrengthAndCritDamageWhenInvisible")
+            .unwrap();
+        assert_eq!(crepuscular.max_rank, 5);
+        assert_eq!(crepuscular.ranks.len(), 6);
+        assert_eq!(crepuscular.rarity, "Rare");
+        assert_eq!(crepuscular.image.as_deref(), Some("ArcaneProjectionDQ.png"));
+        let max = &crepuscular.ranks[5];
+        approx_effect(&max.bonus.effects, Stat::AbilityStrength, 0.30);
+        assert_eq!(max.bonus.condition.as_deref(), Some("While invisible"));
+        assert_eq!(max.bonus.strength_per_health, None);
+        assert_eq!(
+            max.text,
+            vec!["While invisible, gain +30% Ability Strength and +3x Final Critical Damage."]
+        );
+        // Rank 0 is linear too.
+        approx_effect(
+            &crepuscular.ranks[0].bonus.effects,
+            Stat::AbilityStrength,
+            0.05,
+        );
+
+        // Bellicose: +6% strength per 250 max health, capped at +72%, not a plain strength effect.
+        let bellicose = data
+            .arcane("/Lotus/Upgrades/CosmeticEnhancers/Offensive/AbilityStrengthForMaxHealth")
+            .unwrap();
+        let max = &bellicose.ranks[5];
+        assert!(max.bonus.effects.is_empty());
+        let (per, step, cap) = max.bonus.strength_per_health.unwrap();
+        assert!((per - 250.0).abs() < 1e-4);
+        assert!((step - 0.06).abs() < 1e-4);
+        assert!((cap - 0.72).abs() < 1e-4);
+        assert_eq!(max.bonus.condition, None);
+        assert_eq!(
+            bellicose.ranks[0].bonus.strength_per_health,
+            Some((250.0, 0.01, 0.12))
+        );
+
+        // Molt Augmented: +0.24% x250 stacks = +60% strength, condition On Kill.
+        let augmented = data
+            .arcane("/Lotus/Upgrades/CosmeticEnhancers/Offensive/PowerStrengthOnKill")
+            .unwrap();
+        let max = &augmented.ranks[5];
+        approx_effect(&max.bonus.effects, Stat::AbilityStrength, 0.60);
+        assert_eq!(max.bonus.condition.as_deref(), Some("On Kill"));
+        assert_eq!(max.text.len(), 2);
+        assert_eq!(max.text[0], "On Kill:");
+        assert_eq!(max.text[1], "+0.24% Ability Strength. Stacks up to 250x.");
+
+        // Power Ramp: +9% x4 stacks = +36%.
+        let power_ramp = data
+            .arcane("/Lotus/Upgrades/CosmeticEnhancers/Offensive/AbilityStrengthOnCast")
+            .unwrap();
+        let max = &power_ramp.ranks[5];
+        approx_effect(&max.bonus.effects, Stat::AbilityStrength, 0.36);
+        assert_eq!(max.bonus.condition.as_deref(), Some("On Ability Cast"));
+        assert_eq!(max.text.len(), 1);
+
+        // Flat survivability arcanes keep flat amounts, including comma-grouped numbers.
+        let guardian = data
+            .arcane("/Lotus/Upgrades/CosmeticEnhancers/Defensive/ArmourOnDamage")
+            .unwrap();
+        let max = &guardian.ranks[5];
+        approx_effect(&max.bonus.effects, Stat::Armor, 900.0);
+        assert_eq!(max.bonus.condition.as_deref(), Some("On Damaged"));
+
+        let ultimatum = data
+            .arcane("/Lotus/Upgrades/CosmeticEnhancers/Offensive/GolemArcaneArmorOnFinisher")
+            .unwrap();
+        let max = &ultimatum.ranks[5];
+        approx_effect(&max.bonus.effects, Stat::Armor, 1200.0);
+        assert_eq!(max.bonus.condition.as_deref(), Some("On Finisher Kill"));
+
+        let blessing = data
+            .arcane("/Lotus/Upgrades/CosmeticEnhancers/Offensive/MaxHealthOnPickup")
+            .unwrap();
+        let max = &blessing.ranks[5];
+        approx_effect(&max.bonus.effects, Stat::Health, 1200.0);
+        assert_eq!(max.bonus.condition.as_deref(), Some("On Health Pickup"));
+
+        // Molt Vigor's value has no '+' or 'Gain', but is clearly a percentage strength bonus.
+        let vigor = data
+            .arcane(
+                "/Lotus/Upgrades/CosmeticEnhancers/Zariman/WarframeOnOperatorAbilityPowerStrength",
+            )
+            .unwrap();
+        let max = &vigor.ranks[5];
+        approx_effect(&max.bonus.effects, Stat::AbilityStrength, 0.45);
+        assert_eq!(max.bonus.condition.as_deref(), Some("On Operator Ability"));
+
+        // Conservative cases stay text only.
+        let efficiency = data
+            .arcane("/Lotus/Upgrades/CosmeticEnhancers/Zariman/WarframeOnShieldUptimePowerDuration")
+            .unwrap();
+        assert!(efficiency.ranks[5].bonus.effects.is_empty());
+        assert_eq!(
+            efficiency.ranks[5].bonus.condition.as_deref(),
+            Some("While Shields are Active")
+        );
+        assert_eq!(
+            efficiency.ranks[5].text[0],
+            "While Shields are Active: Gain 6% Ability Duration per second, up to a maximum of 36%"
+        );
+
+        let battery = data
+            .arcane("/Lotus/Upgrades/CosmeticEnhancers/Offensive/MaxEnergyForArmor")
+            .unwrap();
+        assert!(battery.ranks[5].bonus.effects.is_empty());
+        assert_eq!(battery.ranks[5].bonus.condition, None);
+
+        // A missing or malformed arcanes download does not fail the parse.
+        let empty = parse(FRAMES.as_bytes(), MODS.as_bytes(), b"").unwrap();
+        assert!(empty.arcanes.is_empty());
+        let malformed = parse(FRAMES.as_bytes(), MODS.as_bytes(), b"not json").unwrap();
+        assert!(malformed.arcanes.is_empty());
+    }
+
     #[::core::prelude::v1::test]
     #[ignore]
     fn parses_real_wfcd_export() {
@@ -594,7 +1226,8 @@ mod tests {
         }
         let warframes = fs::read(dir.join("Warframes.json")).unwrap();
         let mods = fs::read(dir.join("Mods.json")).unwrap();
-        let data = parse(&warframes, &mods).unwrap();
+        let arcanes = fs::read(dir.join("Arcanes.json")).unwrap_or_default();
+        let data = parse(&warframes, &mods, &arcanes).unwrap();
         println!("frames: {} mods: {}", data.frames.len(), data.mods.len());
         assert!(data.frames.len() > 50);
         assert!(data.mods.len() > 300);

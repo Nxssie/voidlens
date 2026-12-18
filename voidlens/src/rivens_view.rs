@@ -319,6 +319,8 @@ pub struct RivensView {
     owned_sort: (usize, bool),
     market_sort: (usize, bool),
     gallery_scroll: ScrollHandle,
+    /// Narrow content shows one panel at a time: the inspector when true, the gallery otherwise.
+    narrow_inspector: bool,
 }
 impl Focusable for RivensView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -394,6 +396,7 @@ impl RivensView {
             owned_sort: (2, true),
             market_sort: (0, true),
             gallery_scroll: ScrollHandle::new(),
+            narrow_inspector: false,
         }
     }
 
@@ -1640,10 +1643,11 @@ impl RivensView {
         rows
     }
 
-    fn render_mode_bar(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+    fn render_mode_bar(&self, compact: bool, narrow: bool, cx: &mut Context<Self>) -> Div {
         let p = palette();
         let mut tabs = div()
             .flex()
+            .when(narrow, |tabs| tabs.flex_wrap())
             .items_center()
             .gap(px(if compact { 5. } else { 7. }));
         for (i, (m, s)) in [
@@ -1695,17 +1699,20 @@ impl RivensView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(10.))
-            .h(px(if compact { 30. } else { 34. }))
+            .gap(px(if narrow { 4. } else { 10. }))
+            .when(narrow, |bar| bar.flex_wrap().py(px(3.)))
+            .when(!narrow, |bar| bar.h(px(if compact { 30. } else { 34. })))
             .border_b_1()
             .border_color(rgb(p.rule))
             .child(tabs)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(plain(hints, 10.5, p.platinum_deep)),
-            )
+            .when(!narrow, |bar| {
+                bar.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(plain(hints, 10.5, p.platinum_deep)),
+                )
+            })
     }
 
     fn render_search(&self, width: f32, compact: bool, q: &str, cx: &mut Context<Self>) -> Div {
@@ -1885,6 +1892,7 @@ impl RivensView {
             .on_click(cx.listener(move |v, _, window, cx| {
                 window.focus(&v.focus);
                 v.selected = Some(idx);
+                v.narrow_inspector = true;
                 v.page = 0;
                 v.sync_compare_after_select(idx);
                 cx.notify();
@@ -2645,7 +2653,10 @@ impl RivensView {
         };
         let comparing = right.is_some();
         let gap = if compact { 12. } else { 20. };
-        let inspector_w = if compact {
+        let narrow = workspace_w < 620.;
+        let inspector_w = if narrow {
+            workspace_w
+        } else if compact {
             (workspace_w - gap) * (1. / 1.72)
         } else {
             (workspace_w - gap) * (1.18 / 2.)
@@ -2713,6 +2724,7 @@ impl RivensView {
             .flex_none()
             .w_full()
             .flex()
+            .when(narrow, |head| head.flex_wrap())
             .items_center()
             .gap(px(if compact { 6. } else { 9. }))
             .px(px(if compact { 8. } else { 10. }))
@@ -2720,8 +2732,21 @@ impl RivensView {
             .bg(rgb(p.plate))
             .border_b_1()
             .border_color(rgb(p.rule))
-            .child(small_label("Inspector", p.platinum_dim))
-            .child(div().w(px(1.)).h(px(11.)).bg(rgb(p.rule)))
+            .when(narrow, |head| {
+                head.child(
+                    stamp("riven-back-gallery", "‹ Galería").on_click(cx.listener(
+                        |v, _, window, cx| {
+                            window.focus(&v.focus);
+                            v.narrow_inspector = false;
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
+            .when(!narrow, |head| {
+                head.child(small_label("Inspector", p.platinum_dim))
+                    .child(div().w(px(1.)).h(px(11.)).bg(rgb(p.rule)))
+            })
             .child(plain(
                 ficha,
                 if compact { 10.5 } else { 11. },
@@ -2781,7 +2806,7 @@ impl RivensView {
                         .w_full()
                         .min_w_0()
                         .child(chooser)
-                        .child(riven_compare::panel(left, right_row)),
+                        .child(riven_compare::panel(left, right_row, inner_w)),
                 )
             } else {
                 self.inspector_empty(compact).into_any_element()
@@ -3260,7 +3285,11 @@ impl RivensView {
         let q = self.query(cx);
         let visible = self.owned_visible(&q);
         let gap = if compact { 12. } else { 20. };
-        let gallery_w = if compact {
+        // Below this the two panels cannot sit side by side: one is shown at a time.
+        let narrow = width < 620.;
+        let gallery_w = if narrow {
+            width
+        } else if compact {
             (width - gap) * (0.72 / 1.72)
         } else {
             (width - gap) * (0.82 / 2.)
@@ -3353,7 +3382,16 @@ impl RivensView {
                         ),
                         9.5,
                         p.platinum_deep,
-                    ))),
+                    )))
+                    .when(narrow, |header| {
+                        header.child(stamp("riven-open-ficha", "Ficha ›").on_click(cx.listener(
+                            |v, _, window, cx| {
+                                window.focus(&v.focus);
+                                v.narrow_inspector = true;
+                                cx.notify();
+                            },
+                        )))
+                    }),
             )
             .when(
                 self.tips.iter().any(Option::is_some) || self.tier_filter.is_some(),
@@ -3406,7 +3444,7 @@ impl RivensView {
             })
             .child(grid);
         let inspector = self.render_inspector(&visible, width, height, compact, tight, cx);
-        div()
+        let mut row = div()
             .flex()
             .flex_1()
             .min_h_0()
@@ -3418,9 +3456,14 @@ impl RivensView {
                 8.
             } else {
                 14.
-            }))
-            .child(gallery)
-            .child(inspector)
+            }));
+        if !narrow || !self.narrow_inspector {
+            row = row.child(gallery);
+        }
+        if !narrow || self.narrow_inspector {
+            row = row.child(inspector);
+        }
+        row
     }
 
     fn gallery_empty(&self, cx: &mut Context<Self>) -> Div {
@@ -3788,7 +3831,8 @@ impl Render for RivensView {
         let vw = f32::from(viewport.width);
         let vh = f32::from(viewport.height);
         let sidebar = navigation_width(vw);
-        let width = (vw - 64. - sidebar).max(320.);
+        let width = content_width(vw);
+        // Only to choose the tight layout: the view itself fills the pane the sheet gives it.
         let height = (vh - if sidebar > 0. { 106. } else { 140. }).max(340.);
         let compact = width < 1262.;
         let tight = height < 470. || vh < 700.;
@@ -3809,14 +3853,15 @@ impl Render for RivensView {
             .capture_key_down(cx.listener(Self::escape_key))
             .w(px(width))
             .max_w_full()
-            .h(px(height))
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .overflow_hidden()
             .bg(rgb(p.touchstone))
             .text_color(rgb(p.platinum))
             .font_family(REGISTER);
-        root = root.child(self.render_mode_bar(compact, cx));
+        root = root.child(self.render_mode_bar(compact, width < 620., cx));
         if self.mode == Mode::Owned {
             root = root
                 .child(self.render_owned_head(compact, tight))

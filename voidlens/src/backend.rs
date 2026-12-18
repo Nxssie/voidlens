@@ -322,6 +322,16 @@ pub fn sync(dir: &Path, shared: &Shared) -> SyncOutcome {
             loadouts.current
         );
     }
+    // The builds in each frame's configs, for the build editor's import. Same body, no new request.
+    if let Some(builds) = body.as_deref().and_then(crate::builds::import::parse) {
+        if let Err(error) = crate::builds::import::save(dir, &builds) {
+            log::warn!("No se pudieron guardar las builds del juego: {error}");
+        }
+        log::info!(
+            "game builds: {} warframes con configuraciones",
+            builds.frames.len()
+        );
+    }
     let observed = SystemTime::now();
     let meta = SnapshotInstant::from_system_time(observed)
         .ok()

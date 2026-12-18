@@ -150,18 +150,25 @@ impl Render for ArsenalView {
             (backend.loadouts.clone(), backend.rules.clone())
         };
         let width = f32::from(window.viewport_size().width);
-        let columns =
-            (((width - navigation_width(width) - 64.) / 265.).floor() as usize).clamp(2, 4);
+        let narrow = compact(width);
+        let content = content_width(width);
+        let columns = if content < 620. {
+            1
+        } else {
+            ((content / 265.).floor() as usize).clamp(2, 4)
+        };
         let mut sheet = div().flex().flex_col().gap(px(14.)).child(
             div()
                 .flex()
-                .items_end()
-                .justify_between()
-                .gap(px(32.))
-                .child(title("Arsenal", 30.))
-                .child(div().max_w(px(380.)).child(prose(
-                    "Al elegir un nodo verás la configuración sugerida. El cambio se hace en el juego.",
-                ))),
+                .when(narrow, |head| head.flex_col().items_start())
+                .when(!narrow, |head| head.flex_row().items_end().justify_between())
+                .gap(px(if narrow { 6. } else { 32. }))
+                .child(title("Arsenal", if narrow { 22. } else { 30. }))
+                .when(!narrow, |head| {
+                    head.child(div().max_w(px(380.)).child(prose(
+                        "Al elegir un nodo verás la configuración sugerida. El cambio se hace en el juego.",
+                    )))
+                }),
         );
         if loadouts.presets.is_empty() {
             return sheet.child(div().py(px(28.)).child(prose(
@@ -188,12 +195,19 @@ impl Render for ArsenalView {
             div()
                 .pt(px(10.))
                 .flex()
-                .items_end()
-                .justify_between()
-                .child(mark("Configuración por misión", 21., palette().platinum))
-                .child(div().max_w(px(380.)).child(prose(
-                    "Usa las flechas para fijar una configuración. La facción tiene prioridad. AUTO recupera la sugerencia guardada.",
-                ))),
+                .when(narrow, |head| head.flex_col().items_start())
+                .when(!narrow, |head| head.flex_row().items_end().justify_between())
+                .gap(px(if narrow { 6. } else { 0. }))
+                .child(mark(
+                    "Configuración por misión",
+                    if narrow { 18. } else { 21. },
+                    palette().platinum,
+                ))
+                .when(!narrow, |head| {
+                    head.child(div().max_w(px(380.)).child(prose(
+                        "Usa las flechas para fijar una configuración. La facción tiene prioridad. AUTO recupera la sugerencia guardada.",
+                    )))
+                }),
         );
         let mut table = div()
             .flex()
@@ -237,52 +251,76 @@ impl Render for ArsenalView {
                     palette().platinum_dim,
                 )),
             };
-            table =
-                table.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(14.))
-                        .px(px(14.))
-                        .py(px(8.))
-                        .bg(rgb(palette().touchstone))
-                        .child(div().w(px(170.)).flex_none().child(heading))
-                        .child(div().flex_1().min_w(px(0.)).child(mark(label, 14., color)))
-                        .child(div().w(px(110.)).flex_none().child(register(
-                            reason,
-                            9.,
-                            if pinned {
-                                palette().gold
-                            } else {
-                                palette().platinum_deep
-                            },
-                        )))
-                        .child(
-                            stamp(SharedString::from(format!("back-{key}")), "‹")
-                                .on_click(cx.listener(move |v, _, _, cx| v.step(&back, -1, cx))),
-                        )
-                        .child(
-                            stamp(SharedString::from(format!("next-{key}")), "›")
-                                .on_click(cx.listener(move |v, _, _, cx| v.step(&forward, 1, cx))),
-                        )
-                        .child(div().w(px(62.)).flex_none().when(pinned, |cell| {
-                            cell.child(
-                                stamp(SharedString::from(format!("auto-{key}")), "AUTO")
-                                    .on_click(cx.listener(move |v, _, _, cx| v.unpin(&auto, cx))),
-                            )
-                        }))
-                        .child(div().w(px(104.)).flex_none().when(
-                            scope.faction.is_none(),
-                            |cell| {
-                                cell.child(
-                                    stamp(SharedString::from(format!("add-{key}")), "+ FACCIÓN")
-                                        .on_click(
-                                            cx.listener(move |v, _, _, cx| v.add_faction(&add, cx)),
-                                        ),
-                                )
-                            },
-                        )),
-                );
+            let label_cell = div()
+                .min_w(px(0.))
+                .when(!narrow, |cell| cell.flex_1())
+                .child(mark(label, 14., color));
+            let reason_cell = div().child(register(
+                reason,
+                9.,
+                if pinned {
+                    palette().gold
+                } else {
+                    palette().platinum_deep
+                },
+            ));
+            let back_stamp = stamp(SharedString::from(format!("back-{key}")), "‹")
+                .on_click(cx.listener(move |v, _, _, cx| v.step(&back, -1, cx)));
+            let next_stamp = stamp(SharedString::from(format!("next-{key}")), "›")
+                .on_click(cx.listener(move |v, _, _, cx| v.step(&forward, 1, cx)));
+            let auto_cell = div()
+                .when(!narrow, |cell| cell.w(px(62.)).flex_none())
+                .when(pinned, |cell| {
+                    cell.child(
+                        stamp(SharedString::from(format!("auto-{key}")), "AUTO")
+                            .on_click(cx.listener(move |v, _, _, cx| v.unpin(&auto, cx))),
+                    )
+                });
+            let add_cell = div()
+                .when(!narrow, |cell| cell.w(px(104.)).flex_none())
+                .when(scope.faction.is_none(), |cell| {
+                    cell.child(
+                        stamp(SharedString::from(format!("add-{key}")), "+ FACCIÓN")
+                            .on_click(cx.listener(move |v, _, _, cx| v.add_faction(&add, cx))),
+                    )
+                });
+            let row = div().px(px(14.)).py(px(8.)).bg(rgb(palette().touchstone));
+            table = table.child(if narrow {
+                row.flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().flex_1().min_w(px(0.)).child(heading))
+                            .child(reason_cell),
+                    )
+                    .child(label_cell)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(back_stamp)
+                            .child(next_stamp)
+                            .child(auto_cell)
+                            .child(add_cell),
+                    )
+            } else {
+                row.flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(div().w(px(170.)).flex_none().child(heading))
+                    .child(label_cell)
+                    .child(div().w(px(110.)).flex_none().child(reason_cell))
+                    .child(back_stamp)
+                    .child(next_stamp)
+                    .child(auto_cell)
+                    .child(add_cell)
+            });
         }
         sheet = sheet.child(table);
         if let Some(status) = &self.status {

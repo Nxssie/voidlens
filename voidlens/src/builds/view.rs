@@ -3,11 +3,16 @@
 //! export and the arithmetic is `calc`, so the tab never touches the game. Which mods are owned
 //! comes from the last inventory sync, when there is one, only to filter the list.
 
-use super::{Build, BuildData, ModDef, Polarity, SlotId, Slotted, calc, data};
+use super::{
+    ArcaneDef, Build, BuildData, ModDef, Polarity, SlotId, Slotted, calc, data,
+    import::{self, GameBuilds, GameConfig},
+    recommend::{self, Community, Proposal, WeaponKind},
+    shards::{self as shard_table, Color as ShardColor},
+};
 use crate::{
     backend::Shared,
-    pages::prose,
     desktop::*,
+    pages::prose,
     text_field::{FieldEvent, TextField},
 };
 use gpui::{prelude::*, *};
@@ -26,8 +31,8 @@ const FILE: &str = "builds.json";
 const ART: &str = "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/img/";
 /// The wiki's polarity icons, the one other host `thumbs` fetches from.
 const WIKI_ICONS: &str = "https://wiki.warframe.com/images/";
-/// Rows of the mod list shown at once; the search narrows the rest.
-const LIST: usize = 60;
+/// Mod cards shown at once in the library; the search narrows the rest.
+const LIST: usize = 90;
 const POLARITIES: [Polarity; 8] = [
     Polarity::Madurai,
     Polarity::Vazarin,
@@ -75,15 +80,57 @@ pub struct BuildsView {
     /// The open warframe's build, also kept in `saved`.
     build: Option<Build>,
     selected: SlotId,
+    /// The arcane slot being edited, when one is: the library then offers arcanes.
+    arcane_slot: Option<u8>,
+    /// The Archon shard socket being edited, when one is.
+    shard_slot: Option<u8>,
+    /// Whether shards picked now are tauforged.
+    tauforged: bool,
+    /// Whether the stats count conditional arcanes as met; the Arsenal does not.
+    conditional: bool,
+    /// The narrow window's one visible section; wide windows show them all.
+    pane: Pane,
+    /// Whether the window is narrow enough for one section at a time, as the last render found.
+    narrow: bool,
+    /// The board column's scroller, so Page Up/Down can move it.
+    board_scroll: ScrollHandle,
     frame_search: Entity<TextField>,
     mod_search: Entity<TextField>,
     owned_only: bool,
     /// Mod names held in the synced inventory.
     owned: HashSet<String>,
+    /// The frames' configs as the game holds them, from the last Full sync.
+    game: GameBuilds,
+    /// The equipped frame's `unique` and the config its loadout uses, from the same sync.
+    equipped: Option<(String, usize)>,
+    /// The weapons each frame is carried with in the saved loadouts, primary first, the
+    /// equipped loadout's before the rest.
+    arsenal: HashMap<String, Vec<String>>,
+    /// Each frame's community builds as read, or why they could not be.
+    community: HashMap<String, Result<Community, String>>,
+    /// The frame whose community builds are being read now.
+    asking: Option<String>,
+    /// Which community build the recommendation aims at; `None` is their consensus.
+    aim: Option<usize>,
+    /// Whether the recommendation may suggest mods the synced inventory does not hold.
+    aim_any: bool,
+    proposal: Option<Proposal>,
+    /// Classes of the arsenal's weapons, read from the catalogue once.
+    kinds: HashMap<String, WeaponKind>,
     /// Card art and portraits by URL, fetched once through `thumbs` and cached on disk.
     art: HashMap<String, Arc<Image>>,
     asked: RefCell<HashSet<String>>,
     thumbs: std::sync::mpsc::Sender<String>,
+    /// A narrow window: cards drop the art strip and keep only a slim top bar.
+    pub compact: bool,
+}
+
+/// The sections a narrow window shows one at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Board,
+    Library,
+    Stats,
 }
 
 fn polarity_name(polarity: Polarity) -> &'static str {
@@ -151,6 +198,13 @@ fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> S
         ))
 }
 
+/// Whether the theme draws on a light ground, where the black polarity icons read.
+fn light_ground() -> bool {
+    let well = palette().well;
+    let (r, g, b) = ((well >> 16) & 0xff, (well >> 8) & 0xff, well & 0xff);
+    r * 299 + g * 587 + b * 114 > 128 * 1000
+}
+
 fn percent(value: f32) -> String {
     format!("{:.0}%", value * 100.)
 }
@@ -196,16 +250,42 @@ impl BuildsView {
             saved,
             build,
             selected: SlotId::General(0),
+            arcane_slot: None,
+            shard_slot: None,
+            tauforged: false,
+            conditional: false,
+            pane: Pane::Board,
+            narrow: false,
+            board_scroll: ScrollHandle::new(),
             frame_search,
             mod_search,
             owned_only: false,
             owned: HashSet::new(),
+            game: GameBuilds::default(),
+            equipped: None,
+            arsenal: HashMap::new(),
+            community: HashMap::new(),
+            asking: None,
+            aim: None,
+            aim_any: false,
+            proposal: None,
+            kinds: HashMap::new(),
             art: HashMap::new(),
             asked: RefCell::new(HashSet::new()),
             thumbs,
+            compact: false,
         };
         view.refresh(cx);
         view
+    }
+
+    /// Page Up/Down, Home and End on the board column. False for any other key.
+    pub fn key_scroll(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let scrolled = key_scroll(&self.board_scroll, key);
+        if scrolled {
+            cx.notify();
+        }
+        scrolled
     }
 
     /// Load the mod data (from cache, downloading when stale) and the owned mods.
@@ -223,15 +303,57 @@ impl BuildsView {
                     view.collection()
                         .items()
                         .iter()
-                        .filter(|item| item.category() == Category::Mod && item.quantity() > 0)
+                        .filter(|item| {
+                            matches!(item.category(), Category::Mod | Category::Arcane)
+                                && item.quantity() > 0
+                        })
                         .map(|item| item.name().to_owned())
                         .collect::<HashSet<_>>()
                 })
                 .unwrap_or_default();
-            (data, owned)
+            let game = import::load(&dir);
+            let equipped = {
+                let backend = backend.lock();
+                let loadouts = &backend.loadouts;
+                loadouts
+                    .current
+                    .and_then(|slot| loadouts.get(slot))
+                    .and_then(|preset| {
+                        preset
+                            .gear
+                            .iter()
+                            .find(|gear| gear.slot == crate::loadouts::Slot::Warframe)
+                    })
+                    .map(|gear| (gear.path.clone(), gear.config as usize))
+            };
+            let arsenal = {
+                let backend = backend.lock();
+                let loadouts = &backend.loadouts;
+                let mut presets: Vec<&crate::loadouts::Preset> = loadouts.presets.iter().collect();
+                // The equipped loadout first: what the frame is carried with now.
+                presets.sort_by_key(|preset| Some(preset.slot) != loadouts.current);
+                let mut arsenal: HashMap<String, Vec<String>> = HashMap::new();
+                for preset in presets {
+                    use crate::loadouts::Slot;
+                    let Some(frame) = preset.gear.iter().find(|gear| gear.slot == Slot::Warframe)
+                    else {
+                        continue;
+                    };
+                    let weapons = arsenal.entry(frame.path.clone()).or_default();
+                    for slot in [Slot::Primary, Slot::Secondary, Slot::Melee] {
+                        if let Some(gear) = preset.gear.iter().find(|gear| gear.slot == slot)
+                            && !weapons.contains(&gear.path)
+                        {
+                            weapons.push(gear.path.clone());
+                        }
+                    }
+                }
+                arsenal
+            };
+            (data, owned, game, equipped, arsenal)
         });
         cx.spawn(async move |this, cx| {
-            let (data, owned) = read.await;
+            let (data, owned, game, equipped, arsenal) = read.await;
             let _ = this.update(cx, |v, cx| {
                 v.loading = false;
                 match data {
@@ -245,6 +367,17 @@ impl BuildsView {
                     }
                 }
                 v.owned = owned;
+                v.game = game;
+                v.equipped = equipped;
+                v.arsenal = arsenal;
+                // Builds imported before arcanes and shards were read get them now.
+                let mut filled = false;
+                for build in v.saved.builds.values_mut().chain(v.build.as_mut()) {
+                    filled |= fill_from_game(build, &v.game);
+                }
+                if filled {
+                    v.store();
+                }
                 cx.notify();
             });
         })
@@ -266,9 +399,11 @@ impl BuildsView {
         None
     }
 
-    /// The game's own polarity glyph, from the wiki's white icons, or the slot's letter until it
-    /// has loaded. An unpolarized slot shows a dot.
-    fn polarity_icon(&self, polarity: Option<Polarity>, size: f32) -> AnyElement {
+    /// The game's own polarity glyph, from the wiki's icons, or the slot's letter until it has
+    /// loaded. An unpolarized slot shows a dot. `on_art` is the dark strip over a card's art, where
+    /// the white icon reads in every theme; elsewhere the icon follows the theme's ground.
+    fn polarity_icon(&self, polarity: Option<Polarity>, size: f32, on_art: bool) -> AnyElement {
+        let dark = on_art || !light_ground();
         let icon = polarity.and_then(|polarity| {
             let name = match polarity {
                 Polarity::Madurai => "Madurai",
@@ -280,7 +415,8 @@ impl BuildsView {
                 Polarity::Umbra => "Umbra",
                 Polarity::Universal => "Any",
             };
-            self.fetched(format!("{WIKI_ICONS}{name}_Pol%28xWhite%29.png"))
+            let shade = if dark { "White" } else { "Black" };
+            self.fetched(format!("{WIKI_ICONS}{name}_Pol%28x{shade}%29.png"))
         });
         match icon {
             Some(icon) => img(icon)
@@ -288,8 +424,12 @@ impl BuildsView {
                 .flex_none()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
-            None => register(polarity_short(polarity), size * 0.7, palette().platinum)
-                .into_any_element(),
+            None => register(
+                polarity_short(polarity),
+                size * 0.7,
+                if on_art { 0xf5f2e6 } else { palette().platinum },
+            )
+            .into_any_element(),
         }
     }
 
@@ -313,6 +453,10 @@ impl BuildsView {
             });
         self.build = Some(build);
         self.selected = SlotId::General(0);
+        self.proposal = None;
+        self.aim = None;
+        self.arcane_slot = None;
+        self.shard_slot = None;
         self.frame_search
             .update(cx, |field, cx| field.set_text("", cx));
         self.store();
@@ -345,6 +489,8 @@ impl BuildsView {
     }
 
     fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Build)) {
+        // A proposal is made against the build as it was.
+        self.proposal = None;
         if let Some(build) = self.build.as_mut() {
             change(build);
             self.store();
@@ -368,6 +514,467 @@ impl BuildsView {
         {
             self.selected = SlotId::General(free as u8);
         }
+    }
+
+    /// Read the open frame's community builds (cache, else Overframe) and the classes of the
+    /// weapons it is carried with, off the window's thread, then propose.
+    fn recommend(&mut self, cx: &mut Context<Self>) {
+        let (Some(build), Some(data)) = (self.build.as_ref(), self.data.as_ref()) else {
+            return;
+        };
+        let Some(frame) = data.frame(&build.frame) else {
+            return;
+        };
+        let unique = build.frame.clone();
+        if matches!(self.community.get(&unique), Some(Ok(_))) {
+            self.propose();
+            cx.notify();
+            return;
+        }
+        if self.asking.is_some() {
+            return;
+        }
+        self.asking = Some(unique.clone());
+        let name = frame.name.clone();
+        let dir = self.dir.clone();
+        let weapons: Vec<String> = self
+            .arsenal
+            .values()
+            .flatten()
+            .filter(|path| !self.kinds.contains_key(*path))
+            .cloned()
+            .collect();
+        let read = cx.background_spawn(async move {
+            let community = recommend::community(&dir, &name).map_err(|error| error.to_string());
+            (community, recommend::weapon_kinds(&dir, &weapons))
+        });
+        cx.spawn(async move |this, cx| {
+            let (community, kinds) = read.await;
+            let _ = this.update(cx, |v, cx| {
+                v.asking = None;
+                if let Err(error) = &community {
+                    log::warn!("builds: recomendación sin datos de Overframe: {error}");
+                }
+                v.community.insert(unique, community);
+                v.kinds.extend(kinds);
+                v.propose();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Recompute the proposal for the open build, aimed at the chosen community build.
+    fn propose(&mut self) {
+        let (Some(build), Some(data)) = (self.build.as_ref(), self.data.as_ref()) else {
+            return;
+        };
+        let Some(Ok(community)) = self.community.get(&build.frame) else {
+            self.proposal = None;
+            return;
+        };
+        let target = match self.aim.and_then(|index| community.builds.get(index)) {
+            Some(chosen) => Some(chosen.target),
+            None => community.consensus(),
+        };
+        let Some(target) = target else {
+            return;
+        };
+        let weapons: Vec<WeaponKind> = self
+            .arsenal
+            .get(&build.frame)
+            .into_iter()
+            .flatten()
+            .filter_map(|path| self.kinds.get(path).copied())
+            .collect();
+        let owned = &self.owned;
+        let only_owned = !self.aim_any && !owned.is_empty();
+        let usable = |module: &ModDef| !only_owned || owned.contains(&module.name);
+        self.proposal = Some(recommend::complete(data, build, &target, &usable, &weapons));
+    }
+
+    /// The recommendation: a button until asked, then the target, what it would add and the
+    /// result, to apply or dismiss.
+    fn recommend_panel(&self, data: &BuildData, build: &Build, cx: &mut Context<Self>) -> Div {
+        let panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(10.))
+            .bg(rgb(palette().well))
+            .border_1()
+            .border_color(rgb(palette().rule));
+        if self.asking.as_deref() == Some(build.frame.as_str()) {
+            return panel.child(register(
+                "Consultando las builds más votadas en Overframe…",
+                9.,
+                palette().platinum_deep,
+            ));
+        }
+        let Some(proposal) = &self.proposal else {
+            let failed = match self.community.get(&build.frame) {
+                Some(Err(error)) => Some(error.clone()),
+                _ => None,
+            };
+            return panel
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            chip("recommend", "RECOMENDAR BUILD", false)
+                                .on_click(cx.listener(|v, _, _, cx| v.recommend(cx))),
+                        )
+                        .child(div().flex_1().min_w(px(200.)).child(prose(
+                            "Completa las ranuras libres hacia lo que juega la comunidad con este warframe, con tus mods. Lo que ya has puesto se queda.",
+                        ))),
+                )
+                .when_some(failed, |panel, error| {
+                    panel.child(prose(format!("Sin datos de Overframe: {error}")))
+                });
+        };
+        let community = match self.community.get(&build.frame) {
+            Some(Ok(community)) => Some(community),
+            _ => None,
+        };
+        let mut aims = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(register("OBJETIVO", 8., palette().platinum_deep).mr(px(4.)));
+        if let Some(community) = community {
+            aims = aims.child(
+                chip(
+                    "aim-consensus",
+                    format!("CONSENSO DE {}", community.builds.len()),
+                    self.aim.is_none(),
+                )
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.aim = None;
+                    v.propose();
+                    cx.notify()
+                })),
+            );
+            for (index, chosen) in community.builds.iter().enumerate() {
+                let mut title: String = chosen.title.chars().take(34).collect();
+                if chosen.title.chars().count() > 34 {
+                    title.push('…');
+                }
+                aims = aims.child(
+                    chip(
+                        SharedString::from(format!("aim-{index}")),
+                        format!("{} · {}", title.to_uppercase(), chosen.score),
+                        self.aim == Some(index),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.aim = Some(index);
+                        v.propose();
+                        cx.notify()
+                    })),
+                );
+            }
+        }
+        let target = proposal.target;
+        let goal = format!(
+            "Fuerza {} · Duración {} · Rango {} · Eficiencia {}",
+            percent(target.strength),
+            percent(target.duration),
+            percent(target.range),
+            percent(target.efficiency)
+        );
+        let result = calc::stats(&proposal.build, data).map(|stats| {
+            format!(
+                "Fuerza {} · Duración {} · Rango {} · Eficiencia {}",
+                percent(stats.strength),
+                percent(stats.duration),
+                percent(stats.range),
+                percent(stats.efficiency)
+            )
+        });
+        let added: Vec<String> = proposal
+            .added
+            .iter()
+            .filter_map(|slot| {
+                let slotted = match slot {
+                    SlotId::Aura => proposal.build.aura.as_ref(),
+                    SlotId::Exilus => proposal.build.exilus.as_ref(),
+                    SlotId::General(index) => proposal.build.general[*index as usize].as_ref(),
+                }?;
+                let module = data.module(&slotted.unique)?;
+                Some(format!(
+                    "{} ({})",
+                    module.name,
+                    slot_label(*slot).to_lowercase()
+                ))
+            })
+            .collect();
+        let only_owned = !self.aim_any && !self.owned.is_empty();
+        // Free slots left with the capacity spent: forma, not mods, is what is missing.
+        let free = proposal
+            .build
+            .general
+            .iter()
+            .filter(|slot| slot.is_none())
+            .count();
+        let spent =
+            calc::capacity(&proposal.build, data).is_some_and(|capacity| capacity.remaining() < 4);
+        let short = (free > 0 && spent).then(|| {
+            format!(
+                "Quedan {free} ranuras libres sin capacidad para más: con forma que coincida con estos mods cabrían más."
+            )
+        });
+        panel
+            .child(register(
+                "RECOMENDACIÓN · BUILDS MÁS VOTADAS EN OVERFRAME (NO OFICIAL)",
+                9.,
+                palette().gold,
+            ))
+            .child(aims)
+            .child(prose(format!("Objetivo: {goal}")))
+            .when_some(result, |panel, result| {
+                panel.child(prose(format!("Con la propuesta: {result}")))
+            })
+            .child(prose(if added.is_empty() {
+                "Ningún mod calculable acerca más la build al objetivo: lo que falta es de fragmentos, arcanos o mods de utilidad.".to_string()
+            } else {
+                format!("Añade {}.", added.join(", "))
+            }))
+            .when_some(proposal.aura_reason.clone(), |panel, why| {
+                panel.child(prose(format!("Aura · {why}")))
+            })
+            .when_some(short, |panel, note| {
+                panel.child(prose(note))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(!added.is_empty(), |row| {
+                        row.child(chip("apply-proposal", "APLICAR", true).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                if let Some(proposal) = v.proposal.take() {
+                                    v.build = Some(proposal.build);
+                                    v.store();
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                    })
+                    .child(chip("dismiss-proposal", "DESCARTAR", false).on_click(cx.listener(
+                        |v, _, _, cx| {
+                            v.proposal = None;
+                            cx.notify()
+                        },
+                    )))
+                    .when(!self.owned.is_empty(), |row| {
+                        row.child(
+                            chip("proposal-owned", "SOLO MIS MODS", only_owned).on_click(
+                                cx.listener(|v, _, _, cx| {
+                                    v.aim_any = !v.aim_any;
+                                    v.propose();
+                                    cx.notify()
+                                }),
+                            ),
+                        )
+                    }),
+            )
+            .child(prose(
+                "Los objetivos incluyen fragmentos de Archon y arcanos que el editor no calcula: quedarse algo corto es normal.",
+            ))
+    }
+
+    /// A game config as the editor's build: forma the frame already has innately is no forma.
+    fn imported(&self, config: &GameConfig) -> Build {
+        let mut build = config.build.clone();
+        if let Some(frame) = self.data.as_ref().and_then(|data| data.frame(&build.frame)) {
+            if build.forma_aura == frame.aura {
+                build.forma_aura = None;
+            }
+            if build.forma_exilus == frame.exilus {
+                build.forma_exilus = None;
+            }
+            for (index, forma) in build.forma_general.iter_mut().enumerate() {
+                if *forma == frame.polarities.get(index).copied() {
+                    *forma = None;
+                }
+            }
+        }
+        build
+    }
+
+    /// Replace the open build with one of the game's configs.
+    fn import(&mut self, config: &GameConfig, cx: &mut Context<Self>) {
+        self.build = Some(self.imported(config));
+        self.proposal = None;
+        self.arcane_slot = None;
+        self.shard_slot = None;
+        self.selected = SlotId::General(0);
+        self.frame_search
+            .update(cx, |field, cx| field.set_text("", cx));
+        self.store();
+        cx.notify();
+    }
+
+    /// The equipped frame's config in use, when the last sync read one.
+    fn equipped_config(&self) -> Option<&GameConfig> {
+        let (frame, index) = self.equipped.as_ref()?;
+        self.game
+            .configs(frame)
+            .iter()
+            .find(|config| config.index == *index)
+    }
+
+    /// The open frame's configs from the game, A, B, C..., the equipped one marked and the one
+    /// matching the editor lit. A click loads it over the build.
+    fn game_configs(&self, frame: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let configs = self.game.configs(frame);
+        if configs.is_empty() {
+            return None;
+        }
+        let equipped = self
+            .equipped
+            .as_ref()
+            .filter(|(equipped, _)| equipped == frame)
+            .map(|(_, index)| *index);
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(register("IMPORTAR DEL JUEGO", 8., palette().platinum_deep).mr(px(4.)));
+        for config in configs {
+            let on = self.build.as_ref() == Some(&self.imported(config));
+            let mut label = config.letter().to_string();
+            if !config.build.name.is_empty() {
+                label = format!("{label} · {}", config.build.name.to_uppercase());
+            }
+            if equipped == Some(config.index) {
+                label = format!("{label} · EQUIPADA");
+            }
+            let config = config.clone();
+            row = row.child(
+                chip(
+                    SharedString::from(format!("game-config-{}", config.index)),
+                    label,
+                    on,
+                )
+                .on_click(cx.listener(move |v, _, _, cx| v.import(&config, cx))),
+            );
+        }
+        Some(row)
+    }
+
+    /// The equipped frame's build as one chip, then the saved builds.
+    fn shortcuts(&self, data: &BuildData, cx: &mut Context<Self>) -> Option<Div> {
+        let equipped = self.equipped_config().and_then(|config| {
+            let frame = data.frame(&config.build.frame)?;
+            let config = config.clone();
+            Some(
+                chip(
+                    "open-equipped",
+                    format!(
+                        "EQUIPADO EN EL JUEGO · {} · {}",
+                        frame.name.to_uppercase(),
+                        config.letter()
+                    ),
+                    false,
+                )
+                .on_click(cx.listener(move |v, _, _, cx| v.import(&config, cx))),
+            )
+        });
+        let saved = self.saved_builds(data, cx);
+        if equipped.is_none() && saved.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(equipped.map(|chip| div().flex().child(chip)))
+                .children(saved),
+        )
+    }
+
+    /// The saved builds as portrait chips, the open one lit, so switching frames is one click.
+    /// A build with nothing in it is left out unless it is the open one: opening a frame to look
+    /// at it should not add it here.
+    fn saved_builds(&self, data: &BuildData, cx: &mut Context<Self>) -> Option<Div> {
+        let current = self.build.as_ref().map(|build| build.frame.as_str());
+        let mut builds = self
+            .saved
+            .builds
+            .values()
+            .filter(|build| Some(build.frame.as_str()) == current || !is_blank(build))
+            .filter_map(|build| Some((build, data.frame(&build.frame)?)))
+            .collect::<Vec<_>>();
+        if builds.len() < 2 {
+            return None;
+        }
+        builds.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(register("TUS BUILDS", 8., palette().platinum_deep).mr(px(4.)));
+        for (build, frame) in builds {
+            let on = Some(build.frame.as_str()) == current;
+            let unique = build.frame.clone();
+            let mods = build
+                .general
+                .iter()
+                .chain([&build.aura, &build.exilus])
+                .flatten()
+                .count();
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("saved-{}", build.frame)))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(px(4.))
+                    .pr(px(10.))
+                    .py(px(3.))
+                    .cursor_pointer()
+                    .bg(rgb(if on {
+                        palette().raised
+                    } else {
+                        palette().plate
+                    }))
+                    .border_1()
+                    .border_color(rgb(if on {
+                        palette().gold
+                    } else {
+                        palette().rule_control
+                    }))
+                    .hover(|style| style.border_color(rgb(palette().gold)))
+                    .child(div().size(px(26.)).flex_none().when_some(
+                        self.art(frame.image.as_deref()),
+                        |slot, portrait| {
+                            slot.child(img(portrait).size_full().object_fit(ObjectFit::Contain))
+                        },
+                    ))
+                    .child(register(
+                        frame.name.to_uppercase(),
+                        9.,
+                        if on {
+                            palette().platinum
+                        } else {
+                            palette().platinum_dim
+                        },
+                    ))
+                    .child(register(format!("{mods}/10"), 8., palette().platinum_deep))
+                    .on_click(cx.listener(move |v, _, _, cx| v.open_frame(unique.clone(), cx))),
+            );
+        }
+        Some(row)
     }
 
     /// Mods that fit the selected slot on this frame, filtered by the search.
@@ -425,6 +1032,49 @@ impl BuildsView {
     }
 }
 
+/// Whether a build has no mod, forma or reactor in it: what opening a frame alone leaves.
+fn is_blank(build: &Build) -> bool {
+    *build
+        == Build {
+            frame: build.frame.clone(),
+            ..Build::default()
+        }
+}
+
+/// Whether an equipped arcane only works under a condition, at the rank it is slotted at.
+fn has_conditional(build: &Build, data: &BuildData) -> bool {
+    build.arcanes.iter().flatten().any(|slotted| {
+        data.arcane(&slotted.unique).is_some_and(|arcane| {
+            arcane
+                .ranks
+                .get(slotted.rank.min(arcane.max_rank) as usize)
+                .is_some_and(|rank| rank.bonus.condition.is_some())
+        })
+    })
+}
+
+/// Give a build with no arcanes and no shards those of the game config it was imported from: the
+/// one with exactly its mods. Fills only what is empty, so nothing the player set is overwritten.
+fn fill_from_game(build: &mut Build, game: &GameBuilds) -> bool {
+    if build.arcanes.iter().any(Option::is_some) || build.shards.iter().any(Option::is_some) {
+        return false;
+    }
+    let Some(config) = game.configs(&build.frame).iter().find(|config| {
+        let theirs = &config.build;
+        theirs.general == build.general
+            && theirs.aura == build.aura
+            && theirs.exilus == build.exilus
+    }) else {
+        return false;
+    };
+    let (arcanes, shards) = (config.build.arcanes.clone(), config.build.shards.clone());
+    if arcanes.iter().all(Option::is_none) && shards.iter().all(Option::is_none) {
+        return false;
+    }
+    build.arcanes = arcanes;
+    build.shards = shards;
+    true
+}
 
 fn issue_text(issue: &calc::Issue) -> String {
     match issue {
@@ -432,34 +1082,96 @@ fn issue_text(issue: &calc::Issue) -> String {
         calc::Issue::UnknownMod(slot) => format!("{}: mod desconocido", slot_label(*slot)),
         calc::Issue::OverCapacity(over) => format!("Te pasas de capacidad por {over}"),
         calc::Issue::Duplicate(slot) => {
-            format!("{}: mod repetido o variante de otro equipado", slot_label(*slot))
+            format!(
+                "{}: mod repetido o variante de otro equipado",
+                slot_label(*slot)
+            )
         }
-        calc::Issue::WrongSlot(slot) => format!("{}: este mod no va en esta ranura", slot_label(*slot)),
+        calc::Issue::WrongSlot(slot) => {
+            format!("{}: este mod no va en esta ranura", slot_label(*slot))
+        }
         calc::Issue::NotForFrame(slot) => {
             format!("{}: aumento de otro warframe", slot_label(*slot))
         }
-        calc::Issue::RankTooHigh(slot) => format!("{}: rango por encima del máximo", slot_label(*slot)),
+        calc::Issue::RankTooHigh(slot) => {
+            format!("{}: rango por encima del máximo", slot_label(*slot))
+        }
     }
 }
 
-fn stat_row(label: &'static str, value: String, changed: bool) -> Div {
+/// How a stat reads: a fraction shown as a percentage, a whole number, or a plain decimal.
+#[derive(Clone, Copy)]
+enum Format {
+    Percent,
+    Whole,
+    Decimal,
+}
+
+impl Format {
+    fn value(self, value: f32) -> String {
+        match self {
+            Self::Percent => percent(value),
+            Self::Whole => format!("{value:.0}"),
+            Self::Decimal => format!("{value:.2}"),
+        }
+    }
+
+    /// The signed change from the frame's base, in the stat's own unit.
+    fn delta(self, delta: f32) -> String {
+        let sign = if delta < 0. { "−" } else { "+" };
+        let size = delta.abs();
+        match self {
+            Self::Percent => format!("{sign}{:.0}%", size * 100.),
+            Self::Whole => format!("{sign}{size:.0}"),
+            Self::Decimal => format!("{sign}{size:.2}"),
+        }
+    }
+}
+
+/// One stat: its name, the frame's base, and when the mods change it, the result and the change.
+fn stat_row(label: &'static str, base: f32, value: f32, format: Format, width: f32) -> Div {
+    let delta = value - base;
+    let changed = delta.abs() > 0.0005;
+    let mut figures = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .when(changed, |row| {
+            row.child(register(format.value(base), 9., palette().platinum_deep))
+                .child(register("→", 9., palette().platinum_deep))
+        })
+        .child(register(
+            format.value(value),
+            11.,
+            if changed {
+                palette().platinum
+            } else {
+                palette().platinum_dim
+            },
+        ));
+    if changed {
+        figures = figures.child(div().w(px(46.)).flex().justify_end().child(register(
+            format.delta(delta),
+            9.,
+            if delta < 0. {
+                palette().oxblood
+            } else {
+                palette().gold
+            },
+        )));
+    }
     div()
+        .w(px(width))
+        .flex_none()
         .flex()
         .justify_between()
         .items_center()
+        .gap(px(8.))
         .py(px(5.))
         .px(px(12.))
         .bg(rgb(palette().plate))
         .child(register(label, 9., palette().platinum_deep))
-        .child(register(
-            value,
-            11.,
-            if changed {
-                palette().gold
-            } else {
-                palette().platinum
-            },
-        ))
+        .child(figures)
 }
 
 /// A mod on the move: from the library (`from: None`) or out of a slot.
@@ -546,7 +1258,8 @@ fn pips(rank: u8, max: u8) -> Div {
 }
 
 /// The face every mod shows, in a slot and in the library: polarity and cost on top, the name,
-/// its first effect, and the rank pips.
+/// its first effect, and the rank pips. Narrow windows drop the art strip and the effect line,
+/// keeping a slim bar with the polarity and the cost.
 fn face(
     module: &ModDef,
     rank: u8,
@@ -554,12 +1267,52 @@ fn face(
     cost: String,
     width: f32,
     art: Option<Arc<Image>>,
+    compact: bool,
 ) -> Div {
     let line = module
         .ranks
         .get(rank as usize)
         .and_then(|rank| rank.text.first().cloned())
         .unwrap_or_default();
+    if compact {
+        return div()
+            .w(px(width))
+            .h(px(COMPACT_CARD_HEIGHT))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .pb(px(5.))
+            .bg(rgb(palette().plate))
+            .border_2()
+            .border_color(rgb(rarity_color(&module.rarity)))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(COMPACT_BAR_HEIGHT))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(5.))
+                    .bg(rgb(palette().raised))
+                    .child(polarity)
+                    .child(register(cost, 10., palette().gold)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .px(px(4.))
+                    .overflow_hidden()
+                    .child(div().text_center().child(mark(
+                        module.name.clone(),
+                        11.,
+                        palette().platinum,
+                    ))),
+            )
+            .child(pips(rank, module.max_rank));
+    }
     // The art fills the top of the card, as the game's mod cards show it, with the polarity and
     // the cost over its corners.
     let picture = div()
@@ -613,11 +1366,11 @@ fn face(
                 .gap(px(2.))
                 .px(px(6.))
                 .overflow_hidden()
-                .child(
-                    div()
-                        .text_center()
-                        .child(mark(module.name.clone(), 12., palette().platinum)),
-                )
+                .child(div().text_center().child(mark(
+                    module.name.clone(),
+                    12.,
+                    palette().platinum,
+                )))
                 .child(
                     div()
                         .w_full()
@@ -629,8 +1382,89 @@ fn face(
         .child(pips(rank, module.max_rank))
 }
 
+/// A shard's few-letter face for its socket: `+15% FUE`, `+225 SAL`, or its colour.
+fn shard_short(shard: &shard_table::Shard, tauforged: bool) -> String {
+    use super::Stat;
+    let amount = shard.amount(tauforged);
+    let tag = match shard.stat {
+        Some(Stat::AbilityStrength) => "FUE",
+        Some(Stat::AbilityDuration) => "DUR",
+        Some(Stat::CastingSpeed) => "LANZ",
+        Some(Stat::Health) => "SAL",
+        Some(Stat::Shield) => "ESC",
+        Some(Stat::Energy) => "ENE",
+        Some(Stat::Armor) => "ARM",
+        _ => return shard.color.label().to_string(),
+    };
+    let percent = matches!(
+        shard.stat,
+        Some(Stat::AbilityStrength | Stat::AbilityDuration | Stat::CastingSpeed)
+    );
+    if percent {
+        format!("+{amount:.0}% {tag}")
+    } else {
+        format!("+{amount:.0} {tag}")
+    }
+}
+
+/// Whether the editor computes anything of an arcane at its max rank.
+fn computes(arcane: &ArcaneDef) -> bool {
+    arcane.ranks.last().is_some_and(|rank| {
+        !rank.bonus.effects.is_empty() || rank.bonus.strength_per_health.is_some()
+    })
+}
+
+/// An arcane's face, on the board and in the library: its art, name, first line and rank.
+fn arcane_face(
+    arcane: &ArcaneDef,
+    rank: u8,
+    width: f32,
+    height: f32,
+    art: Option<Arc<Image>>,
+) -> Div {
+    let line = arcane
+        .ranks
+        .get(usize::from(rank.min(arcane.max_rank)))
+        .and_then(|rank| rank.text.first().cloned())
+        .unwrap_or_default();
+    div()
+        .w(px(width))
+        .h(px(height))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(6.))
+        .overflow_hidden()
+        .bg(rgb(palette().plate))
+        .border_2()
+        .border_color(rgb(rarity_color(&arcane.rarity)))
+        .child(
+            div()
+                .size(px((height - 24.).clamp(32., 56.)))
+                .flex_none()
+                .when_some(art, |frame, art| {
+                    frame.child(img(art).size_full().object_fit(ObjectFit::Contain))
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .overflow_hidden()
+                .child(mark(arcane.name.clone(), 11., palette().platinum))
+                .child(register(line, 7., palette().platinum_deep))
+                .child(pips(rank.min(arcane.max_rank), arcane.max_rank).justify_start()),
+        )
+}
+
 const CARD_HEIGHT: f32 = 132.;
 const ART_HEIGHT: f32 = 62.;
+/// A narrow window's card: no art, just a slim bar over the name and the pips.
+const COMPACT_CARD_HEIGHT: f32 = 76.;
+const COMPACT_BAR_HEIGHT: f32 = 18.;
 
 impl BuildsView {
     /// Drop `dragged` on `target`: from the library it replaces what is there; from another slot
@@ -711,14 +1545,19 @@ impl BuildsView {
             (Some(slotted), Some(module)) => face(
                 module,
                 slotted.rank,
-                self.polarity_icon(polarity, 14.),
+                self.polarity_icon(polarity, 14., !self.compact),
                 cost,
                 width,
                 self.art(module.image.as_deref()),
+                self.compact,
             ),
             _ => div()
                 .w(px(width))
-                .h(px(CARD_HEIGHT))
+                .h(px(if self.compact {
+                    COMPACT_CARD_HEIGHT
+                } else {
+                    CARD_HEIGHT
+                }))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -727,7 +1566,11 @@ impl BuildsView {
                 .bg(rgb(palette().well))
                 .border_1()
                 .border_color(rgb(palette().rule_control))
-                .child(div().opacity(0.7).child(self.polarity_icon(polarity, 30.)))
+                .child(div().opacity(0.7).child(self.polarity_icon(
+                    polarity,
+                    if self.compact { 20. } else { 30. },
+                    false,
+                )))
                 .child(register(slot_label(slot), 8., palette().platinum_deep))
                 .when(forma, |empty| {
                     empty.child(register("FORMA", 7., palette().gold))
@@ -747,18 +1590,24 @@ impl BuildsView {
             .cursor_pointer()
             .on_click(cx.listener(move |v, _, _, cx| {
                 v.selected = slot;
+                v.arcane_slot = None;
+                v.shard_slot = None;
+                // One section at a time: an empty slot wants a mod, so the library comes up.
+                if v.narrow && v.slot(slot).is_none() {
+                    v.pane = Pane::Library;
+                }
                 cx.notify()
             }))
             .drag_over::<Dragged>(move |style, dragged, _, _| {
                 if accepts(slot, dragged.aura, dragged.exilus) {
-                    style.border_color(rgb(palette().gold)).bg(rgb(palette().raised))
+                    style
+                        .border_color(rgb(palette().gold))
+                        .bg(rgb(palette().raised))
                 } else {
                     style.border_color(rgb(palette().oxblood))
                 }
             })
-            .on_drop(cx.listener(move |v, dragged: &Dragged, _, cx| {
-                v.drop_on(slot, dragged, cx)
-            }))
+            .on_drop(cx.listener(move |v, dragged: &Dragged, _, cx| v.drop_on(slot, dragged, cx)))
             .child(inner);
         if let (Some(slotted), Some(module)) = (slotted, module) {
             card = card.on_drag(
@@ -773,6 +1622,379 @@ impl BuildsView {
         card
     }
 
+    /// What the library is filling: a mod slot, or an arcane slot.
+    fn target_label(&self) -> String {
+        match self.arcane_slot {
+            Some(index) => format!("ARCANO {}", index + 1),
+            None => slot_label(self.selected),
+        }
+    }
+
+    /// Put an arcane at its max rank in the arcane slot being edited, then move to the other
+    /// slot when it is empty.
+    fn put_arcane(&mut self, unique: String, max_rank: u8, cx: &mut Context<Self>) {
+        let Some(index) = self.arcane_slot else {
+            return;
+        };
+        self.edit(cx, |build| {
+            build.arcanes[usize::from(index)] = Some(Slotted {
+                unique,
+                rank: max_rank,
+            });
+        });
+        if let Some(build) = &self.build
+            && let Some(free) = build.arcanes.iter().position(Option::is_none)
+        {
+            self.arcane_slot = Some(free as u8);
+        }
+    }
+
+    /// Arcanes for the library, filtered by the search: those the editor computes first.
+    fn arcane_candidates<'a>(&self, data: &'a BuildData, query: &str) -> Vec<&'a ArcaneDef> {
+        let query = query.trim().to_lowercase();
+        let equipped: HashSet<&str> = self
+            .build
+            .iter()
+            .flat_map(|build| build.arcanes.iter().flatten())
+            .map(|slotted| slotted.unique.as_str())
+            .collect();
+        let mut arcanes: Vec<&ArcaneDef> = data
+            .arcanes
+            .iter()
+            .filter(|arcane| !equipped.contains(arcane.unique.as_str()))
+            .filter(|arcane| !self.owned_only || self.owned.contains(&arcane.name))
+            .filter(|arcane| {
+                query.is_empty()
+                    || arcane.name.to_lowercase().contains(&query)
+                    || arcane.ranks.last().is_some_and(|rank| {
+                        rank.text
+                            .iter()
+                            .any(|line| line.to_lowercase().contains(&query))
+                    })
+            })
+            .collect();
+        arcanes.sort_by(|a, b| {
+            computes(b)
+                .cmp(&computes(a))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        arcanes
+    }
+
+    /// An arcane slot on the board: the arcane's face, or the slot's name when empty.
+    fn arcane_card(
+        &self,
+        data: &BuildData,
+        build: &Build,
+        index: u8,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let selected = self.arcane_slot == Some(index);
+        let slotted = build.arcanes[usize::from(index)].clone();
+        let arcane = slotted
+            .as_ref()
+            .and_then(|slotted| data.arcane(&slotted.unique));
+        let height = if self.compact { 76. } else { 96. };
+        let inner = match (&slotted, arcane) {
+            (Some(slotted), Some(arcane)) => arcane_face(
+                arcane,
+                slotted.rank,
+                width,
+                height,
+                self.art(arcane.image.as_deref()),
+            ),
+            _ => div()
+                .w(px(width))
+                .h(px(height))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(palette().well))
+                .border_1()
+                .border_color(rgb(palette().rule_control))
+                .child(register(
+                    format!("ARCANO {}", index + 1),
+                    8.,
+                    palette().platinum_deep,
+                )),
+        };
+        div()
+            .id(SharedString::from(format!("arcane-slot-{index}")))
+            .flex_none()
+            .p(px(2.))
+            .border_1()
+            .border_color(rgb(if selected {
+                palette().gold
+            } else {
+                palette().touchstone
+            }))
+            .cursor_pointer()
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.arcane_slot = Some(index);
+                v.shard_slot = None;
+                let empty = v
+                    .build
+                    .as_ref()
+                    .is_some_and(|build| build.arcanes[usize::from(index)].is_none());
+                if v.narrow && empty {
+                    v.pane = Pane::Library;
+                }
+                cx.notify()
+            }))
+            .child(inner)
+    }
+
+    /// The five Archon shard sockets, each its colour and what it adds, small.
+    fn shard_row(&self, build: &Build, width: f32, cx: &mut Context<Self>) -> Div {
+        let socket = ((width - 4. * 8.) / 5.).clamp(48., 110.);
+        let mut row = div().flex().flex_wrap().items_center().gap(px(8.));
+        for index in 0..5u8 {
+            let parsed = build.shards[usize::from(index)]
+                .as_deref()
+                .and_then(shard_table::parse);
+            let selected = self.shard_slot == Some(index);
+            let (fill, label) = match parsed {
+                Some((shard, tauforged)) => (shard.color.rgb(), shard_short(shard, tauforged)),
+                None => (palette().well, format!("FRAGMENTO {}", index + 1)),
+            };
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("shard-{index}")))
+                    .w(px(socket))
+                    .h(px(30.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(4.))
+                    .cursor_pointer()
+                    .bg(rgb(fill))
+                    .border_1()
+                    .border_color(rgb(if selected {
+                        palette().gold
+                    } else {
+                        palette().rule_control
+                    }))
+                    .hover(|style| style.border_color(rgb(palette().gold)))
+                    .when(parsed.is_some_and(|(_, tauforged)| tauforged), |socket| {
+                        socket.border_2()
+                    })
+                    .child(register(
+                        label,
+                        8.,
+                        if parsed.is_some() {
+                            0xffffff
+                        } else {
+                            palette().platinum_deep
+                        },
+                    ))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.shard_slot = Some(index);
+                        v.arcane_slot = None;
+                        cx.notify()
+                    })),
+            );
+        }
+        row
+    }
+
+    /// The selected shard socket's picker: every shard by colour, tauforged or not.
+    fn shard_controls(&self, index: u8, cx: &mut Context<Self>) -> Div {
+        let place = usize::from(index);
+        let current = self
+            .build
+            .as_ref()
+            .and_then(|build| build.shards[place].as_deref())
+            .and_then(shard_table::parse);
+        let tauforged = self.tauforged;
+        let mut controls =
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .p(px(12.))
+                .bg(rgb(palette().well))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(register(
+                            format!("FRAGMENTO {}", index + 1),
+                            9.,
+                            palette().gold,
+                        ))
+                        .child(mark(
+                            current.map_or_else(
+                                || "Elige un fragmento".to_string(),
+                                |(shard, tauforged)| {
+                                    let mut text = shard.describe(tauforged);
+                                    if tauforged {
+                                        text.push_str(" · tauforjado");
+                                    }
+                                    text
+                                },
+                            ),
+                            14.,
+                            palette().platinum,
+                        ))
+                        .child(div().flex_1())
+                        .child(chip("shard-tauforged", "TAUFORJADO", tauforged).on_click(
+                            cx.listener(move |v, _, _, cx| {
+                                v.tauforged = !tauforged;
+                                // The socket's own shard follows, so the toggle reads on it at once.
+                                v.edit(cx, |build| {
+                                    if let Some((shard, _)) =
+                                        build.shards[place].as_deref().and_then(shard_table::parse)
+                                    {
+                                        build.shards[place] =
+                                            Some(shard_table::path(shard, !tauforged));
+                                    }
+                                });
+                            }),
+                        ))
+                        .when(current.is_some(), |row| {
+                            row.child(stamp("remove-shard", "Quitar").on_click(cx.listener(
+                                move |v, _, _, cx| v.edit(cx, |build| build.shards[place] = None),
+                            )))
+                        }),
+                );
+        for color in ShardColor::ALL {
+            let mut line = div().flex().flex_wrap().items_center().gap(px(6.)).child(
+                div()
+                    .w(px(74.))
+                    .flex_none()
+                    .child(register(color.label(), 8., color.rgb())),
+            );
+            for (position, shard) in shard_table::SHARDS
+                .iter()
+                .enumerate()
+                .filter(|(_, shard)| shard.color == color)
+            {
+                let on = current.is_some_and(|(chosen, _)| chosen.stem == shard.stem);
+                line = line.child(
+                    chip(
+                        SharedString::from(format!("shard-pick-{position}")),
+                        shard.describe(tauforged),
+                        on,
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        let shard = &shard_table::SHARDS[position];
+                        let tauforged = v.tauforged;
+                        v.edit(cx, |build| {
+                            build.shards[place] = Some(shard_table::path(shard, tauforged));
+                        });
+                    })),
+                );
+            }
+            controls = controls.child(line);
+        }
+        controls.child(prose(
+            "Se calculan los de Fuerza, Duración, Velocidad de lanzamiento, Salud, Escudos, Energía y Armadura; el resto solo se muestra.",
+        ))
+    }
+
+    /// The selected arcane slot's controls: rank, removal, its words and its condition.
+    fn arcane_controls(&self, data: &BuildData, index: u8, cx: &mut Context<Self>) -> Div {
+        let slotted = self
+            .build
+            .as_ref()
+            .and_then(|build| build.arcanes[usize::from(index)].clone());
+        let arcane = slotted
+            .as_ref()
+            .and_then(|slotted| data.arcane(&slotted.unique))
+            .cloned();
+        let mut controls = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .bg(rgb(palette().well))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(register(
+                        format!("ARCANO {}", index + 1),
+                        9.,
+                        palette().gold,
+                    ))
+                    .child(mark(
+                        arcane.as_ref().map_or_else(
+                            || "Elige un arcano de la lista".into(),
+                            |a| a.name.clone(),
+                        ),
+                        14.,
+                        palette().platinum,
+                    )),
+            );
+        let (Some(slotted), Some(arcane)) = (slotted, arcane) else {
+            return controls;
+        };
+        let place = usize::from(index);
+        let rank = slotted.rank.min(arcane.max_rank);
+        let max = arcane.max_rank;
+        controls = controls.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(register("RANGO", 8., palette().platinum_deep))
+                .child(
+                    action_stamp("arcane-down", "−", rank > 0).when(rank > 0, |b| {
+                        b.on_click(cx.listener(move |v, _, _, cx| {
+                            v.edit(cx, |build| {
+                                if let Some(slotted) = build.arcanes[place].as_mut() {
+                                    slotted.rank = rank - 1;
+                                }
+                            })
+                        }))
+                    }),
+                )
+                .child(register(format!("{rank} / {max}"), 11., palette().platinum))
+                .child(
+                    action_stamp("arcane-up", "+", rank < max).when(rank < max, |b| {
+                        b.on_click(cx.listener(move |v, _, _, cx| {
+                            v.edit(cx, |build| {
+                                if let Some(slotted) = build.arcanes[place].as_mut() {
+                                    slotted.rank = rank + 1;
+                                }
+                            })
+                        }))
+                    }),
+                )
+                .child(div().flex_1())
+                .child(stamp("remove-arcane", "Quitar").on_click(
+                    cx.listener(move |v, _, _, cx| v.edit(cx, |build| build.arcanes[place] = None)),
+                )),
+        );
+        let level = arcane.ranks.get(usize::from(rank));
+        controls = controls.children(
+            level
+                .map(|level| level.text.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .map(prose),
+        );
+        let note = match level {
+            Some(level) if level.bonus.effects.is_empty() && level.bonus.strength_per_health.is_none() => {
+                Some("El editor no calcula este efecto: solo se muestra.".to_string())
+            }
+            Some(level) => level.bonus.condition.as_ref().map(|condition| {
+                format!(
+                    "Condicional ({condition}): el arsenal no lo cuenta. Actívalo en Estadísticas para verlo con la condición cumplida y todas sus acumulaciones."
+                )
+            }),
+            None => None,
+        };
+        controls.children(note.map(|note| register(note, 8., palette().platinum_deep)))
+    }
+
     fn slot_controls(&self, data: &BuildData, cx: &mut Context<Self>) -> Div {
         let slot = self.selected;
         let slotted = self.slot(slot).cloned();
@@ -784,38 +2006,44 @@ impl BuildsView {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(6.))
+            .gap(px(if self.compact { 4. } else { 6. }))
             .child(register("FORMA", 8., palette().platinum_deep).mr(px(4.)));
         let current = self.build.as_ref().and_then(|build| match slot {
             SlotId::Aura => build.forma_aura,
             SlotId::Exilus => build.forma_exilus,
             SlotId::General(index) => build.forma_general[index as usize],
         });
-        forma = forma.child(
-            chip("forma-none", "SIN FORMA", current.is_none()).on_click(cx.listener(
-                move |v, _, _, cx| {
-                    v.edit(cx, |build| {
-                        if let Some(place) = Self::forma_mut(build, slot) {
-                            *place = None;
-                        }
-                    })
-                },
-            )),
-        );
+        forma = forma.child(chip("forma-none", "SIN FORMA", current.is_none()).on_click(
+            cx.listener(move |v, _, _, cx| {
+                v.edit(cx, |build| {
+                    if let Some(place) = Self::forma_mut(build, slot) {
+                        *place = None;
+                    }
+                })
+            }),
+        ));
         for polarity in POLARITIES {
             let on = current == Some(polarity);
             forma = forma.child(
                 div()
-                    .id(SharedString::from(format!("forma-{}", polarity_name(polarity))))
+                    .id(SharedString::from(format!(
+                        "forma-{}",
+                        polarity_name(polarity)
+                    )))
                     .flex_none()
                     .flex()
                     .flex_col()
                     .items_center()
+                    .justify_center()
                     .gap(px(3.))
-                    .w(px(62.))
-                    .py(px(5.))
+                    .when(self.compact, |tile| tile.size(px(32.)))
+                    .when(!self.compact, |tile| tile.w(px(62.)).py(px(5.)))
                     .cursor_pointer()
-                    .bg(rgb(if on { palette().raised } else { palette().plate }))
+                    .bg(rgb(if on {
+                        palette().raised
+                    } else {
+                        palette().plate
+                    }))
                     .border_1()
                     .border_color(rgb(if on {
                         palette().gold
@@ -823,23 +2051,29 @@ impl BuildsView {
                         palette().rule_control
                     }))
                     .hover(|style| style.border_color(rgb(palette().gold)))
-                    .child(self.polarity_icon(Some(polarity), 22.))
-                    .child(register(
-                        polarity_name(polarity),
-                        6.,
-                        if on {
-                            palette().gold
-                        } else {
-                            palette().platinum_deep
-                        },
+                    .child(self.polarity_icon(
+                        Some(polarity),
+                        if self.compact { 20. } else { 22. },
+                        false,
                     ))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                    v.edit(cx, |build| {
-                        if let Some(place) = Self::forma_mut(build, slot) {
-                            *place = Some(polarity);
-                        }
+                    .when(!self.compact, |tile| {
+                        tile.child(register(
+                            polarity_name(polarity),
+                            6.,
+                            if on {
+                                palette().gold
+                            } else {
+                                palette().platinum_deep
+                            },
+                        ))
                     })
-                })),
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.edit(cx, |build| {
+                            if let Some(place) = Self::forma_mut(build, slot) {
+                                *place = Some(polarity);
+                            }
+                        })
+                    })),
             );
         }
         let mut controls = div()
@@ -869,28 +2103,33 @@ impl BuildsView {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(8.))
                         .child(register("RANGO", 8., palette().platinum_deep))
-                        .child(action_stamp("rank-down", "−", rank > 0).when(rank > 0, |b| {
-                            b.on_click(cx.listener(move |v, _, _, cx| {
-                                v.edit(cx, |build| {
-                                    if let Some(Some(place)) = Self::slot_mut(build, slot) {
-                                        place.rank = rank - 1;
-                                    }
-                                })
-                            }))
-                        }))
+                        .child(
+                            action_stamp("rank-down", "−", rank > 0).when(rank > 0, |b| {
+                                b.on_click(cx.listener(move |v, _, _, cx| {
+                                    v.edit(cx, |build| {
+                                        if let Some(Some(place)) = Self::slot_mut(build, slot) {
+                                            place.rank = rank - 1;
+                                        }
+                                    })
+                                }))
+                            }),
+                        )
                         .child(register(format!("{rank} / {max}"), 11., palette().platinum))
-                        .child(action_stamp("rank-up", "+", rank < max).when(rank < max, |b| {
-                            b.on_click(cx.listener(move |v, _, _, cx| {
-                                v.edit(cx, |build| {
-                                    if let Some(Some(place)) = Self::slot_mut(build, slot) {
-                                        place.rank = rank + 1;
-                                    }
-                                })
-                            }))
-                        }))
+                        .child(
+                            action_stamp("rank-up", "+", rank < max).when(rank < max, |b| {
+                                b.on_click(cx.listener(move |v, _, _, cx| {
+                                    v.edit(cx, |build| {
+                                        if let Some(Some(place)) = Self::slot_mut(build, slot) {
+                                            place.rank = rank + 1;
+                                        }
+                                    })
+                                }))
+                            }),
+                        )
                         .child(div().flex_1())
                         .child(stamp("remove-mod", "Quitar").on_click(cx.listener(
                             move |v, _, _, cx| {
@@ -915,119 +2154,164 @@ impl BuildsView {
         controls.child(forma)
     }
 
-    fn stats_panel(&self, data: &BuildData, build: &Build, width: f32) -> Div {
+    /// The frame's stats at rank 30 with this build, against its base without mods; two columns
+    /// when there is room for them.
+    fn stats_panel(
+        &self,
+        data: &BuildData,
+        build: &Build,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let empty = Build {
             frame: build.frame.clone(),
             ..Build::default()
         };
-        let (Some(stats), Some(base)) = (calc::stats(build, data), calc::stats(&empty, data))
-        else {
+        let conditional = self.conditional;
+        let (Some(stats), Some(base)) = (
+            calc::stats_with(build, data, conditional),
+            calc::stats(&empty, data),
+        ) else {
             return div();
         };
-        let differs = |a: f32, b: f32| (a - b).abs() > 0.0005;
+        let columns = if width >= 600. { 2. } else { 1. };
+        let row = (width - 4. * (columns - 1.)) / columns;
+        let rows = [
+            ("FUERZA", base.strength, stats.strength, Format::Percent),
+            ("DURACIÓN", base.duration, stats.duration, Format::Percent),
+            ("RANGO", base.range, stats.range, Format::Percent),
+            (
+                "EFICIENCIA",
+                base.efficiency,
+                stats.efficiency,
+                Format::Percent,
+            ),
+            (
+                "VEL. DE LANZAMIENTO",
+                base.casting_speed,
+                stats.casting_speed,
+                Format::Percent,
+            ),
+            ("SALUD", base.health, stats.health, Format::Whole),
+            ("ESCUDOS", base.shield, stats.shield, Format::Whole),
+            ("ARMADURA", base.armor, stats.armor, Format::Whole),
+            ("ENERGÍA", base.energy, stats.energy, Format::Whole),
+            (
+                "VEL. DE CARRERA",
+                base.sprint,
+                stats.sprint,
+                Format::Decimal,
+            ),
+        ];
         div()
             .w(px(width))
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(1.))
-            .child(register("ESTADÍSTICAS · RANGO 30", 9., palette().gold).mb(px(6.)))
-            .child(stat_row(
-                "FUERZA",
-                percent(stats.strength),
-                differs(stats.strength, base.strength),
-            ))
-            .child(stat_row(
-                "DURACIÓN",
-                percent(stats.duration),
-                differs(stats.duration, base.duration),
-            ))
-            .child(stat_row(
-                "RANGO",
-                percent(stats.range),
-                differs(stats.range, base.range),
-            ))
-            .child(stat_row(
-                "EFICIENCIA",
-                percent(stats.efficiency),
-                differs(stats.efficiency, base.efficiency),
-            ))
-            .child(stat_row(
-                "VEL. DE LANZAMIENTO",
-                percent(stats.casting_speed),
-                differs(stats.casting_speed, base.casting_speed),
-            ))
-            .child(stat_row(
-                "SALUD",
-                format!("{:.0}", stats.health),
-                differs(stats.health, base.health),
-            ))
-            .child(stat_row(
-                "ESCUDOS",
-                format!("{:.0}", stats.shield),
-                differs(stats.shield, base.shield),
-            ))
-            .child(stat_row(
-                "ARMADURA",
-                format!("{:.0}", stats.armor),
-                differs(stats.armor, base.armor),
-            ))
-            .child(stat_row(
-                "ENERGÍA",
-                format!("{:.0}", stats.energy),
-                differs(stats.energy, base.energy),
-            ))
-            .child(stat_row(
-                "VEL. DE CARRERA",
-                format!("{:.2}", stats.sprint),
-                differs(stats.sprint, base.sprint),
-            ))
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(register("ESTADÍSTICAS · RANGO 30", 9., palette().gold))
+                    .child(div().flex_1())
+                    .when(has_conditional(build, data), |line| {
+                        line.child(
+                            chip("stats-conditional", "ARCANOS CONDICIONALES", conditional)
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.conditional = !conditional;
+                                    cx.notify()
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div().flex().flex_wrap().gap(px(4.)).children(
+                    rows.into_iter().map(|(label, base, value, format)| {
+                        stat_row(label, base, value, format, row)
+                    }),
+                ),
+            )
     }
 }
 
 impl Render for BuildsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The sheet's own width: the window, less the navigation rail and the sheet's padding.
         let viewport = f32::from(window.viewport_size().width);
-        let content = (viewport - navigation_width(viewport) - 64.).max(320.);
-        let stats_beside = content >= 1180.;
-        let stats_width = if stats_beside { 290. } else { content.min(520.) };
-        let board = if stats_beside {
-            content - stats_width - 28.
+        let content = content_width(viewport);
+        // Wide enough, the library sits beside the board, each in its own column with its own
+        // scroll. Narrower, one section shows at a time under a switch, in one scroll. Either
+        // way no scroller sits inside another: GPUI moves every scroller under the pointer.
+        let side = content >= 900.;
+        let narrow_page = compact(viewport);
+        self.narrow = !side;
+        self.compact = content < 640.;
+        let library_width = if side {
+            (content * 0.4).clamp(340., 700.)
+        } else {
+            content
+        };
+        let board = if side {
+            content - library_width - 24.
         } else {
             content
         }
         .min(900.);
-        let columns = if board >= 4. * 150. + 3. * 10. { 4 } else { 2 };
-        let card = ((board - 10. * (columns as f32 - 1.) - 6. * columns as f32)
-            / columns as f32)
-            .clamp(128., 200.);
-        let mut sheet = div().flex().flex_col().gap(px(14.)).child(
+        let min_card = if self.compact { 92. } else { 128. };
+        let columns = if board >= 4. * min_card + 3. * 10. + 4. * 6. {
+            4
+        } else {
+            2
+        };
+        let card = ((board - 10. * (columns as f32 - 1.) - 6. * columns as f32) / columns as f32)
+            .clamp(min_card, 200.);
+
+        let board_scroll = self.board_scroll.clone();
+        let column = move |inner: Div| {
             div()
-                .flex()
-                .flex_wrap()
-                .items_end()
-                .justify_between()
-                .gap(px(18.))
-                .child(title("Builds", 30.))
-                .child(div().max_w(px(460.)).child(prose(
-                    "Arrastra los mods de la biblioteca a las ranuras, o entre ranuras para cambiarlos de sitio; suelta uno en la biblioteca para quitarlo. Todo se calcula aquí, sin tocar el juego.",
-                ))),
-        );
+                .id("build-board")
+                .track_scroll(&board_scroll)
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(inner)
+        };
+        let mut sheet = div()
+            .flex()
+            .flex_col()
+            .gap(px(if narrow_page { 10. } else { 14. }))
+            .pb(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .justify_between()
+                    .gap(px(18.))
+                    .child(title("Builds", if narrow_page { 22. } else { 30. }))
+                    .when(!narrow_page, |row| {
+                        row.child(div().max_w(px(460.)).child(prose(
+                            "Arrastra los mods de la biblioteca a las ranuras, o entre ranuras para cambiarlos de sitio; suelta uno en la biblioteca para quitarlo. Todo se calcula aquí, sin tocar el juego.",
+                        )))
+                    }),
+            );
         let Some(data) = self.data.clone() else {
             let note = match &self.failed {
                 Some(error) => format!("No se pudieron descargar los datos de mods: {error}"),
                 None => "Cargando los datos de warframes y mods…".into(),
             };
-            return sheet.child(prose(note));
+            return column(sheet.child(prose(note))).into_any_element();
         };
         // Frame picker.
         let query = self.frame_search.read(cx).text().trim().to_lowercase();
-        let mut picker = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(div().w(px(content.min(360.))).child(self.frame_search.clone()));
+        let mut picker = div().flex().flex_col().gap(px(8.)).child(
+            div()
+                .w(px(content.min(360.)))
+                .child(self.frame_search.clone()),
+        );
         if !query.is_empty() {
             let mut matches = div().flex().flex_wrap().gap(px(6.));
             for frame in data
@@ -1047,15 +2331,19 @@ impl Render for BuildsView {
                 );
             }
             picker = picker.child(matches);
+        } else {
+            picker = picker.children(self.shortcuts(&data, cx));
         }
         sheet = sheet.child(picker);
         let Some(build) = self.build.clone() else {
-            return sheet.child(prose("Busca un warframe para empezar su build."));
+            return column(sheet.child(prose("Busca un warframe para empezar su build.")))
+                .into_any_element();
         };
         let Some(frame) = data.frame(&build.frame).cloned() else {
-            return sheet.child(prose(
+            return column(sheet.child(prose(
                 "El warframe de esta build ya no está en los datos. Elige otro.",
-            ));
+            )))
+            .into_any_element();
         };
         let capacity = calc::capacity(&build, &data);
         let issues = calc::issues(&build, &data);
@@ -1064,20 +2352,22 @@ impl Render for BuildsView {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(18.))
+            .gap(px(if narrow_page { 10. } else { 18. }))
             .when_some(self.art(frame.image.as_deref()), |head, portrait| {
                 head.child(
                     img(portrait)
-                        .size(px(64.))
+                        .size(px(if narrow_page { 40. } else { 64. }))
                         .object_fit(ObjectFit::Contain),
                 )
             })
-            .child(mark(frame.name.clone(), 26., palette().platinum))
-            .child(
-                chip("reactor", "REACTOR OROKIN", reactor).on_click(cx.listener(
-                    move |v, _, _, cx| v.edit(cx, |build| build.reactor = !reactor),
-                )),
-            )
+            .child(mark(
+                frame.name.clone(),
+                if narrow_page { 18. } else { 26. },
+                palette().platinum,
+            ))
+            .child(chip("reactor", "REACTOR OROKIN", reactor).on_click(
+                cx.listener(move |v, _, _, cx| v.edit(cx, |build| build.reactor = !reactor)),
+            ))
             .child(
                 stamp("clear-build", "Vaciar build").on_click(cx.listener(|v, _, _, cx| {
                     v.edit(cx, |build| {
@@ -1089,7 +2379,7 @@ impl Render for BuildsView {
                     })
                 })),
             );
-        if !frame.abilities.is_empty() {
+        if !frame.abilities.is_empty() && !narrow_page {
             head = head.child(register(
                 frame.abilities.join(" · ").to_uppercase(),
                 9.,
@@ -1097,36 +2387,43 @@ impl Render for BuildsView {
             ));
         }
         sheet = sheet.child(head);
-        // The board, laid out as the arsenal does: aura on the left and exilus on the right above
-        // the general slots, the capacity between them.
-        let grid_width = card * columns as f32 + 6. * columns as f32 + 10. * (columns as f32 - 1.);
-        let mut top = div()
-            .w(px(grid_width))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(self.slot_card(&data, &build, &frame, capacity.as_ref(), SlotId::Aura, card, cx));
-        if let Some(capacity) = &capacity {
-            let remaining = capacity.remaining();
-            top = top.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(register("CAPACIDAD", 8., palette().platinum_deep))
-                    .child(register(
-                        format!("{} / {}", capacity.total - capacity.used, capacity.total),
-                        16.,
-                        if remaining < 0 {
-                            palette().oxblood
-                        } else {
-                            palette().gold
-                        },
-                    )),
-            );
+        if let Some(configs) = self.game_configs(&build.frame, cx) {
+            sheet = sheet.child(configs);
         }
-        top = top.child(self.slot_card(
+        sheet = sheet.child(self.recommend_panel(&data, &build, cx));
+        // The board, laid out as the arsenal does: aura on the left and exilus on the right above
+        // the general slots, the capacity between them when four columns leave it room, on its
+        // own line above them when two do not.
+        let grid_width = card * columns as f32 + 6. * columns as f32 + 10. * (columns as f32 - 1.);
+        let capacity_figure = capacity.as_ref().map(|capacity| {
+            let remaining = capacity.remaining();
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .when(columns == 4, |figure| figure.flex_col().gap(px(2.)))
+                .child(register("CAPACIDAD", 8., palette().platinum_deep))
+                .child(register(
+                    format!("{} / {}", capacity.total - capacity.used, capacity.total),
+                    16.,
+                    if remaining < 0 {
+                        palette().oxblood
+                    } else {
+                        palette().gold
+                    },
+                ))
+        });
+        let aura = self.slot_card(
+            &data,
+            &build,
+            &frame,
+            capacity.as_ref(),
+            SlotId::Aura,
+            card,
+            cx,
+        );
+        let exilus = self.slot_card(
             &data,
             &build,
             &frame,
@@ -1134,8 +2431,24 @@ impl Render for BuildsView {
             SlotId::Exilus,
             card,
             cx,
-        ));
-        let mut grid = div().flex().flex_col().gap(px(10.)).child(top);
+        );
+        let mut grid = div().flex().flex_col().gap(px(10.));
+        if columns == 4 {
+            grid = grid.child(
+                div()
+                    .w(px(grid_width))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(aura)
+                    .children(capacity_figure)
+                    .child(exilus),
+            );
+        } else {
+            grid = grid
+                .children(capacity_figure)
+                .child(div().flex().gap(px(10.)).child(aura).child(exilus));
+        }
         for row in 0..(8 / columns) {
             let mut line = div().flex().gap(px(10.));
             for column in 0..columns {
@@ -1151,13 +2464,30 @@ impl Render for BuildsView {
             }
             grid = grid.child(line);
         }
+        // The arcanes under the mods, two across the grid's width.
+        let arcane_width = (grid_width - 10. - 12.) / 2.;
+        grid = grid.child(
+            div()
+                .flex()
+                .gap(px(10.))
+                .child(self.arcane_card(&data, &build, 0, arcane_width, cx))
+                .child(self.arcane_card(&data, &build, 1, arcane_width, cx)),
+        );
+        grid = grid.child(self.shard_row(&build, grid_width, cx));
+        let board_width = grid_width.max(board.min(content));
         let mut board_column = div()
-            .w(px(grid_width.max(board.min(content))))
+            .w(px(board_width))
+            .max_w_full()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(px(12.))
             .child(grid)
-            .child(self.slot_controls(&data, cx));
+            .child(match (self.arcane_slot, self.shard_slot) {
+                (Some(index), _) => self.arcane_controls(&data, index, cx),
+                (None, Some(index)) => self.shard_controls(index, cx),
+                (None, None) => self.slot_controls(&data, cx),
+            });
         if !issues.is_empty() {
             let mut list = div().flex().flex_col().gap(px(4.));
             for issue in &issues {
@@ -1165,30 +2495,50 @@ impl Render for BuildsView {
             }
             board_column = board_column.child(list);
         }
-        let stats = self.stats_panel(&data, &build, stats_width);
-        sheet = sheet.child(if stats_beside {
-            div()
-                .flex()
-                .gap(px(28.))
-                .items_start()
-                .child(board_column)
-                .child(stats)
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(18.))
-                .child(board_column)
-                .child(stats)
-        });
+        let stats = self.stats_panel(&data, &build, board_width.min(content), cx);
         // The library: what fits the selected slot, as cards to drag or click. Dropping a slotted
         // mod here takes it off.
         let mod_query = self.mod_search.read(cx).text().to_owned();
-        let candidates = self.candidates(&data, &frame.name, &mod_query);
-        let total = candidates.len();
+        let arcane_candidates = self
+            .arcane_slot
+            .map(|_| self.arcane_candidates(&data, &mod_query));
+        let candidates = if arcane_candidates.is_some() {
+            Vec::new()
+        } else {
+            self.candidates(&data, &frame.name, &mod_query)
+        };
+        let total = arcane_candidates
+            .as_ref()
+            .map_or(candidates.len(), Vec::len);
         let polarity = calc::slot_polarity(&build, &frame, self.selected);
-        let library_card = 150.;
+        // Two across at the least, in whatever width the library has.
+        let library_card = ((library_width - 22. - 10.) / 2.).clamp(118., 150.);
         let mut library = div().flex().flex_wrap().gap(px(10.));
+        for arcane in arcane_candidates.into_iter().flatten().take(LIST) {
+            let unique = arcane.unique.clone();
+            let max = arcane.max_rank;
+            let owned = self.owned.is_empty() || self.owned.contains(&arcane.name);
+            library = library.child(
+                div()
+                    .id(SharedString::from(format!("arcane-{}", arcane.unique)))
+                    .cursor_pointer()
+                    .when(!owned, |card| card.opacity(0.55))
+                    .hover(|style| style.opacity(1.))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.put_arcane(unique.clone(), max, cx);
+                        if v.narrow {
+                            v.pane = Pane::Board;
+                        }
+                    }))
+                    .child(arcane_face(
+                        arcane,
+                        max,
+                        library_card * 2. + 10.,
+                        72.,
+                        self.art(arcane.image.as_deref()),
+                    )),
+            );
+        }
         for module in candidates.into_iter().take(LIST) {
             let unique = module.unique.clone();
             let max = module.max_rank;
@@ -1198,100 +2548,163 @@ impl Render for BuildsView {
                 calc::drain(module, max, polarity).to_string()
             };
             let owned = self.owned.is_empty() || self.owned.contains(&module.name);
-            library = library.child(
-                div()
-                    .id(SharedString::from(format!("mod-{}", module.unique)))
-                    .relative()
-                    .cursor_grab()
-                    .when(!owned, |card| card.opacity(0.55))
-                    .hover(|style| style.opacity(1.))
-                    .on_click(cx.listener(move |v, _, _, cx| v.put(unique.clone(), max, cx)))
-                    .on_drag(
-                        Dragged::of(module, max, None),
-                        |dragged: &Dragged, position, _, cx| {
-                            let mut dragged = dragged.clone();
-                            dragged.position = position;
-                            cx.new(|_| dragged)
-                        },
-                    )
-                    .child(face(
-                        module,
-                        max,
-                        self.polarity_icon(module.polarity, 14.),
-                        cost,
-                        library_card,
-                        self.art(module.image.as_deref()),
-                    ))
-                    .when(module.only_for.is_some(), |card| {
-                        card.child(
-                            div()
-                                .absolute()
-                                .bottom(px(14.))
-                                .right(px(6.))
-                                .child(hallmark(
-                                    "AUMENTO",
-                                    palette().touchstone,
-                                    rgb(palette().gold_dim),
-                                )),
+            library =
+                library.child(
+                    div()
+                        .id(SharedString::from(format!("mod-{}", module.unique)))
+                        .relative()
+                        .cursor_grab()
+                        .when(!owned, |card| card.opacity(0.55))
+                        .hover(|style| style.opacity(1.))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.put(unique.clone(), max, cx);
+                            // One section at a time: back to the board to see it in its slot.
+                            if v.narrow {
+                                v.pane = Pane::Board;
+                            }
+                        }))
+                        .on_drag(
+                            Dragged::of(module, max, None),
+                            |dragged: &Dragged, position, _, cx| {
+                                let mut dragged = dragged.clone();
+                                dragged.position = position;
+                                cx.new(|_| dragged)
+                            },
                         )
-                    }),
-            );
+                        .child(face(
+                            module,
+                            max,
+                            self.polarity_icon(module.polarity, 14., true),
+                            cost,
+                            library_card,
+                            self.art(module.image.as_deref()),
+                            false,
+                        ))
+                        .when(module.only_for.is_some(), |card| {
+                            card.child(div().absolute().bottom(px(14.)).right(px(6.)).child(
+                                hallmark("AUMENTO", palette().touchstone, rgb(palette().gold_dim)),
+                            ))
+                        }),
+                );
         }
         let owned_only = self.owned_only;
-        sheet.child(
+        let cards =
             div()
-                .id("build-library")
                 .flex()
                 .flex_col()
                 .gap(px(10.))
-                .p(px(10.))
-                .border_1()
-                .border_color(rgb(palette().rule))
-                .drag_over::<Dragged>(|style, dragged, _, _| {
-                    if dragged.from.is_some() {
-                        style.border_color(rgb(palette().oxblood))
-                    } else {
-                        style
-                    }
-                })
-                .on_drop(cx.listener(|v, dragged: &Dragged, _, cx| {
-                    if let Some(source) = dragged.from {
-                        v.edit(cx, |build| {
-                            if let Some(place) = Self::slot_mut(build, source) {
-                                *place = None;
-                            }
-                        })
-                    }
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(register(
-                            format!("BIBLIOTECA · {} · {total}", slot_label(self.selected)),
-                            9.,
-                            palette().gold,
-                        ))
-                        .child(div().w(px(content.min(320.))).child(self.mod_search.clone()))
-                        .when(!self.owned.is_empty(), |row| {
-                            row.child(
-                                chip("owned-only", "SOLO LOS QUE TENGO", owned_only).on_click(
-                                    cx.listener(move |v, _, _, cx| {
-                                        v.owned_only = !owned_only;
-                                        cx.notify()
-                                    }),
-                                ),
-                            )
-                        }),
-                )
                 .child(library)
                 .when(total > LIST, |column| {
                     column.child(prose(format!(
                         "Se muestran {LIST} de {total}. Escribe para acotar."
                     )))
-                }),
-        )
+                });
+        let library = div()
+            .id("build-library")
+            .w(px(library_width))
+            .max_w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(10.))
+            .border_1()
+            .border_color(rgb(palette().rule))
+            .drag_over::<Dragged>(|style, dragged, _, _| {
+                if dragged.from.is_some() {
+                    style.border_color(rgb(palette().oxblood))
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(|v, dragged: &Dragged, _, cx| {
+                if let Some(source) = dragged.from {
+                    v.edit(cx, |build| {
+                        if let Some(place) = Self::slot_mut(build, source) {
+                            *place = None;
+                        }
+                    })
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(register(
+                        format!("BIBLIOTECA · {} · {total}", self.target_label()),
+                        9.,
+                        palette().gold,
+                    ))
+                    .when(!self.owned.is_empty(), |row| {
+                        row.child(
+                            chip("owned-only", "SOLO LOS QUE TENGO", owned_only).on_click(
+                                cx.listener(move |v, _, _, cx| {
+                                    v.owned_only = !owned_only;
+                                    cx.notify()
+                                }),
+                            ),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .w(px((library_width - 22.).min(420.)))
+                    .max_w_full()
+                    .child(self.mod_search.clone()),
+            );
+        if side {
+            // The library's cards scroll on their own, beside the board's column: siblings, not
+            // nested, and both as tall as the pane.
+            let library = library.child(
+                div()
+                    .id("build-library-cards")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(cards),
+            );
+            return div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .gap(px(24.))
+                .child(column(sheet.child(board_column).child(stats)))
+                .child(library)
+                .into_any_element();
+        }
+        // One section at a time, under a switch.
+        let pane = self.pane;
+        let switch = div().flex().flex_wrap().gap(px(6.)).children(
+            [
+                (Pane::Board, "TABLERO".to_string()),
+                (
+                    Pane::Library,
+                    format!("BIBLIOTECA · {}", self.target_label()),
+                ),
+                (Pane::Stats, "ESTADÍSTICAS".to_string()),
+            ]
+            .into_iter()
+            .map(|(target, label)| {
+                chip(
+                    SharedString::from(format!("build-pane-{label}")),
+                    label,
+                    pane == target,
+                )
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.pane = target;
+                    cx.notify()
+                }))
+            }),
+        );
+        sheet = sheet.child(switch);
+        sheet = match pane {
+            Pane::Board => sheet.child(board_column),
+            Pane::Library => sheet.child(library.child(cards)),
+            Pane::Stats => sheet.child(stats),
+        };
+        column(sheet).into_any_element()
     }
 }

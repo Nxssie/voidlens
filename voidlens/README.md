@@ -213,6 +213,9 @@ voidlens/logs/voidlens.log       registro de la app; rota a voidlens.log.1 al pa
 voidlens/reports/                informes de Diagnóstico guardados (los cinco últimos)
 voidlens/loadouts.json           configuraciones del arsenal de la última sincronización
 voidlens/loadout-rules.json      configuración aprendida y fijada por tipo de misión y facción
+voidlens/game-builds.json        builds de cada warframe de la última sincronización, para importar
+voidlens/builds.json             builds del editor, una por warframe
+voidlens/overframe-frames.json   perfiles de stats de Overframe para las recomendaciones de Builds
 voidlens/catalog/sol-nodes.json  nodos del mapa estelar con su facción (se renueva cada semana)
 ```
 
