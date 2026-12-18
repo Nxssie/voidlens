@@ -59,7 +59,8 @@ nonce.
 |---|---|---|
 | `www-static.warframe.com` | Estadísticas semanales de Rivens para PC al abrir la pestaña | Nada del jugador |
 | `api.warframestat.us` | Catálogo de objetos | Nada del jugador |
-| `wiki.warframe.com` | Armas distintivas y variantes Prime para el filtro de Rivens | Nada del jugador |
+| `drops.warframestat.us` | Tablas oficiales de drops de DE para el Códice, al abrir la pestaña (se guardan en `catalog/codex-1.json` y se renuevan tras 3 días); las búsquedas son locales | Nada del jugador |
+| `wiki.warframe.com` | Armas distintivas y variantes Prime para el filtro de Rivens; en el Códice, la sección de obtención del objeto que abras (solo en memoria) | Nombre del objeto abierto en el Códice |
 | `docs.google.com` | La hoja comunitaria Rolls & Resources, exportada como CSV, con las tiradas recomendadas | Nada del jugador |
 | `overframe.gg` (API no documentada) | Tier lists de la comunidad una vez al día y, al abrir las recomendaciones de un Riven, las builds más votadas de esa arma; al pedir una recomendación en Builds, las de ese warframe | Nombre del arma o del warframe |
 | `tome-wyrm.github.io` | Tabla pública de armas y copia de Rolls & Resources si la hoja no responde | Nada del jugador |

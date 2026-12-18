@@ -185,6 +185,7 @@ enum Tab {
     Relics,
     Rivens,
     Builds,
+    Codex,
 }
 /// The finer filters of the INVENTARIO tab. Each narrows on its own and they combine.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -287,6 +288,7 @@ pub struct Collection {
     /// The ARSENAL tab: saved loadouts and which one each mission type is played with.
     arsenal: Entity<ArsenalView>,
     builds: Entity<crate::builds::view::BuildsView>,
+    codex: Entity<crate::codex::view::CodexView>,
     /// The page scroller every tab but Builds and Rivens sits in; those lay out their own panes.
     body_scroll: ScrollHandle,
     /// The RELIQUIAS tab: the relic planner.
@@ -443,6 +445,7 @@ impl Collection {
         let builds =
             cx.new(|cx| crate::builds::view::BuildsView::new(dir.clone(), backend.clone(), cx));
         let relics = cx.new(|cx| RelicsView::new(dir.clone(), backend.clone(), cx));
+        let codex = cx.new(|cx| crate::codex::view::CodexView::new(dir.clone(), cx));
         let rivens =
             cx.new(|cx| crate::rivens_view::RivensView::new(dir.clone(), backend.clone(), cx));
         cx.observe(&relics, |_, _, cx| cx.notify()).detach();
@@ -504,6 +507,7 @@ impl Collection {
             market,
             arsenal,
             builds,
+            codex,
             body_scroll: ScrollHandle::new(),
             hint: None,
             hint_serial: 0,
@@ -543,6 +547,10 @@ impl Collection {
             }
             "arsenal" => self.tab = Tab::Arsenal,
             "builds" => self.tab = Tab::Builds,
+            "codex" => {
+                self.tab = Tab::Codex;
+                self.codex.update(cx, |codex, cx| codex.refresh(cx));
+            }
             "relics" => {
                 self.tab = Tab::Relics;
                 self.relics.update(cx, |relics, cx| relics.refresh(cx));
@@ -1532,6 +1540,7 @@ impl Collection {
             "4" => Tab::Relics,
             "5" => Tab::Rivens,
             "6" => Tab::Builds,
+            "7" => Tab::Codex,
             _ => return,
         };
         cx.stop_propagation();
@@ -2032,7 +2041,7 @@ impl Collection {
     fn collection_tabs(
         &self,
         cx: &mut Context<Self>,
-    ) -> [(&'static str, &'static str, Tab, usize); 6] {
+    ) -> [(&'static str, &'static str, Tab, usize); 7] {
         let inventory = self.parts.iter().filter(|p| p.quantity > 0).count();
         let market = self.market.read(cx).badge();
         let arsenal = self.arsenal.read(cx).count();
@@ -2052,6 +2061,7 @@ impl Collection {
             ("relics", "Reliquias", Tab::Relics, relics),
             ("rivens", "Rivens", Tab::Rivens, rivens),
             ("builds", "Builds", Tab::Builds, 0),
+            ("codex", "Códice", Tab::Codex, 0),
         ]
     }
 
@@ -2088,6 +2098,10 @@ impl Collection {
             Tab::Arsenal => {}
             Tab::Builds => {
                 self.builds.update(cx, |builds, cx| builds.refresh(cx));
+            }
+            Tab::Codex => {
+                self.codex.read(cx).focus(window, cx);
+                self.codex.update(cx, |codex, cx| codex.refresh(cx));
             }
         }
         if tab == Tab::Inventory {
@@ -3435,6 +3449,19 @@ impl Render for Collection {
                                                     .pt(px(if pad < 32. { 10. } else { 22. }))
                                                     .pb(px(if pad < 32. { 10. } else { 16. }))
                                                     .child(self.builds.clone()),
+                                            )
+                                        },
+                                    )
+                                    .when(
+                                        self.screen.is_none() && self.tab == Tab::Codex,
+                                        |sheet| {
+                                            sheet.child(
+                                                div()
+                                                    .w_full()
+                                                    .px(px(pad))
+                                                    .pt(px(if pad < 32. { 10. } else { 22. }))
+                                                    .pb(px(32.))
+                                                    .child(self.codex.clone()),
                                             )
                                         },
                                     )

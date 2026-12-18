@@ -8,6 +8,7 @@ use gpui::{
     App, AppContext, Application, Bounds, TitlebarOptions, WindowBackgroundAppearance,
     WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
+mod codex;
 mod collection;
 mod desktop;
 mod diagnostics_view;

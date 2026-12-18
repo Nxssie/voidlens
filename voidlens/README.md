@@ -217,6 +217,7 @@ voidlens/game-builds.json        builds de cada warframe de la última sincroniz
 voidlens/builds.json             builds del editor, una por warframe
 voidlens/overframe-frames.json   perfiles de stats de Overframe para las recomendaciones de Builds
 voidlens/catalog/sol-nodes.json  nodos del mapa estelar con su facción (se renueva cada semana)
+voidlens/catalog/codex-1.json    tablas de drops del Códice (se renuevan cada 3 días)
 ```
 
 `VOIDLENS_LOG=debug` (o `trace`, `warn`, `error`) cambia el detalle del registro; por defecto es
@@ -262,6 +263,8 @@ detalle de qué se lee, a dónde se conecta, qué envía y qué guarda está en 
 - Peticiones de red:
   - catálogo de objetos (`api.warframestat.us`) y de reliquias (`raw.githubusercontent.com/WFCD`);
   - resumen de precios (`relics.run`);
+  - tablas oficiales de drops para el Códice (`drops.warframestat.us`), al abrir la pestaña, y la
+    sección de obtención del wiki (`wiki.warframe.com`) del objeto que abras;
   - API y websocket de warframe.market: nombres, órdenes, historial, miniaturas y, con cuenta,
     tus órdenes y presencia;
   - inventario (`mobile.warframe.com`), solo con acceso Completo;
