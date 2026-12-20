@@ -122,17 +122,21 @@ impl Monitor {
                 | StatusKind::CardsNotAllRead
                 | StatusKind::GameWindowNotFound,
             ) => Tone::Problem,
-            Self::Activity(StatusKind::External(reason)) => tone_of_text(reason),
+            Self::Activity(StatusKind::External(line)) | Self::External(line) => tone_of_text(line),
             Self::Activity(_) => Tone::Working,
             Self::ReaderUnavailable
             | Self::OverlayUnavailable(_)
             | Self::ClickThroughFailed
             | Self::OverlayClosed => Tone::Problem,
-            Self::External(line) => tone_of_text(line),
         }
     }
 }
 
+/// Classifies an external status line stored as text because another module owns it: the kiosk
+/// window returns already-translated lines (`Monitor::External`), and the watcher's OCR/capture
+/// reasons arrive as plain strings (`StatusKind::External`). Neither source is typed or editable
+/// from here, so until they return structured state the only remaining text classification is
+/// this one.
 fn tone_of_text(text: &str) -> Tone {
     if text.contains("no disponible")
         || text.contains("unavailable")
@@ -1580,7 +1584,7 @@ impl Collection {
                     .child(switch)
                     .child(trigger)
                     .child(div().flex_1())
-                    .when_some(line.map(str::to_owned), |row, line| {
+                    .when_some(line.map(|line| line.text()), |row, line| {
                         row.child(register(line, 9., palette().platinum_deep))
                     })
                     .child(assay),

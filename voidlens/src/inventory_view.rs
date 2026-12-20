@@ -29,7 +29,73 @@ const PRICE_REFRESH_DELAY: Duration = Duration::from_secs(20);
 enum Event {
     Prices(Option<String>),
     Progress(PricingProgress),
-    Priced(Result<backend::PricingOutcome, String>),
+    Priced(Result<backend::PricingOutcome, backend::PricingError>),
+}
+
+/// What the last live pricing pass, or a failed settings save, left to show. Kept as data so a
+/// language switch redraws it in the new language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PricingLine {
+    Oversize,
+    Partial {
+        stored: usize,
+        asked: usize,
+    },
+    Unreachable,
+    Checked {
+        stored: usize,
+        no_sellers: usize,
+        saved: bool,
+    },
+    Failed(crate::backend::PricingError),
+    SettingNotSaved(String),
+}
+
+impl PricingLine {
+    pub fn text(&self) -> String {
+        match self {
+            Self::Oversize => tr!(
+                "warframe.market envía respuestas demasiado grandes; no se pudo leer ningún precio",
+                "warframe.market sends responses that are too large; no price could be read"
+            )
+            .to_owned(),
+            Self::Partial { stored, asked } => trf!(
+                "warframe.market respondió solo por {} de {}; el resto sigue sin precio",
+                "warframe.market answered only for {} of {}; the rest still has no price",
+                stored,
+                asked
+            ),
+            Self::Unreachable => tr!(
+                "No se pudo contactar con warframe.market",
+                "Could not reach warframe.market"
+            )
+            .to_owned(),
+            Self::Checked {
+                stored,
+                no_sellers,
+                saved,
+            } => {
+                let mut line = trf!(
+                    "{} precios comprobados en vivo · {} sin vendedores",
+                    "{} prices checked live · {} with no sellers",
+                    stored,
+                    no_sellers
+                );
+                if !saved {
+                    line.push_str(tr!(
+                        " · no se pudieron guardar para el próximo inicio",
+                        " · could not be saved for the next launch"
+                    ));
+                }
+                line
+            }
+            Self::Failed(error) => error.text().to_owned(),
+            Self::SettingNotSaved(error) => trf!(
+                "No se pudo guardar el ajuste · {error}",
+                "Could not save the setting · {error}"
+            ),
+        }
+    }
 }
 
 pub struct InventoryView {
@@ -48,7 +114,7 @@ pub struct InventoryView {
     columns: usize,
     price_date: Option<String>,
     pricing: Option<PricingProgress>,
-    pricing_line: Option<String>,
+    pricing_line: Option<PricingLine>,
     loading: bool,
     events: async_channel::Sender<Event>,
     thumbs: HashMap<String, Arc<Image>>,
@@ -129,8 +195,8 @@ impl InventoryView {
 
     /// Rows held in the inventory, for the tab's count.
     /// The pass under way, if one is, and what the last one came to.
-    pub fn pricing_state(&self) -> (Option<PricingProgress>, Option<&str>) {
-        (self.pricing, self.pricing_line.as_deref())
+    pub fn pricing_state(&self) -> (Option<PricingProgress>, Option<&PricingLine>) {
+        (self.pricing, self.pricing_line.as_ref())
     }
 
     /// What the last read holds, for the INVENTARIO register beside the Prime collection.
@@ -179,8 +245,8 @@ impl InventoryView {
             Event::Priced(outcome) => {
                 self.pricing = None;
                 self.pricing_line = Some(match outcome {
-                    Ok(outcome) => pricing_summary(&outcome),
-                    Err(error) => error,
+                    Ok(outcome) => pricing_line(&outcome),
+                    Err(error) => PricingLine::Failed(error),
                 });
                 self.price_date = backend::price_date(&self.backend);
                 self.refresh(cx);
@@ -242,10 +308,7 @@ impl InventoryView {
             let mut backend = self.backend.lock();
             backend.settings.hide_ducats = !backend.settings.hide_ducats;
             if let Err(error) = backend.settings.save(&self.dir) {
-                self.pricing_line = Some(trf!(
-                    "No se pudo guardar el ajuste · {error}",
-                    "Could not save the setting · {error}"
-                ));
+                self.pricing_line = Some(PricingLine::SettingNotSaved(error.to_string()));
             }
         }
         self.reselect();
@@ -366,44 +429,26 @@ impl InventoryView {
     }
 }
 
-fn pricing_summary(outcome: &backend::PricingOutcome) -> String {
+fn pricing_line(outcome: &backend::PricingOutcome) -> PricingLine {
     let warm = outcome.warm;
     if warm.oversize > 0 {
-        return tr!(
-            "warframe.market envía respuestas demasiado grandes; no se pudo leer ningún precio",
-            "warframe.market sends responses that are too large; no price could be read"
-        )
-        .into();
+        return PricingLine::Oversize;
     }
     if warm.unavailable > 0 {
         return if warm.stored > 0 {
-            trf!(
-                "warframe.market respondió solo por {} de {}; el resto sigue sin precio",
-                "warframe.market answered only for {} of {}; the rest still has no price",
-                warm.stored,
-                outcome.asked
-            )
+            PricingLine::Partial {
+                stored: warm.stored,
+                asked: outcome.asked,
+            }
         } else {
-            tr!(
-                "No se pudo contactar con warframe.market",
-                "Could not reach warframe.market"
-            )
-            .into()
+            PricingLine::Unreachable
         };
     }
-    let mut line = trf!(
-        "{} precios comprobados en vivo · {} sin vendedores",
-        "{} prices checked live · {} with no sellers",
-        warm.stored,
-        warm.no_sellers
-    );
-    if !outcome.saved {
-        line.push_str(tr!(
-            " · no se pudieron guardar para el próximo inicio",
-            " · could not be saved for the next launch"
-        ));
+    PricingLine::Checked {
+        stored: warm.stored,
+        no_sellers: warm.no_sellers,
+        saved: outcome.saved,
     }
-    line
 }
 
 /// One button of a tally: pressed, it reads in platinum on the raised plate.
@@ -854,7 +899,7 @@ impl InventoryView {
                     .truncate()
                     .text_size(px(11.))
                     .text_color(rgb(palette().platinum_dim))
-                    .child(line.clone()),
+                    .child(line.text()),
             );
         }
         let price_stamp = if self.pricing.is_some() {

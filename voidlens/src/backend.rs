@@ -192,27 +192,43 @@ pub struct PricingOutcome {
 /// shared clock and progress is published between them. The answers are folded into the price
 /// table on disk, so a price the player spent a request on outlives the live cache's minutes.
 /// `progress` is called after each name with how far the pass has got.
+/// Why a live pricing pass could not start, drawn in the app's language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PricingError {
+    UnresolvedItems,
+    NoMarketClient,
+}
+
+impl PricingError {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::UnresolvedItems => tr!(
+                "No se pudieron resolver los objetos",
+                "Could not resolve the items"
+            ),
+            Self::NoMarketClient => tr!(
+                "No se pudo preparar el cliente del mercado",
+                "Could not set up the market client"
+            ),
+        }
+    }
+}
+
 pub fn price_live(
     dir: &Path,
     shared: &Shared,
     item_ids: &[String],
     mut progress: impl FnMut(PricingProgress),
-) -> Result<PricingOutcome, String> {
+) -> Result<PricingOutcome, PricingError> {
     let (names, live) = {
         let backend = shared.lock();
-        let names = backend.core.market_names_for(item_ids).map_err(|_| {
-            tr!(
-                "No se pudieron resolver los objetos",
-                "Could not resolve the items"
-            )
-            .to_owned()
-        })?;
+        let names = backend
+            .core
+            .market_names_for(item_ids)
+            .map_err(|_| PricingError::UnresolvedItems)?;
         (names, backend.live.clone())
     };
-    let market = WarframeMarketHttp::new().ok_or(tr!(
-        "No se pudo preparar el cliente del mercado",
-        "Could not set up the market client"
-    ))?;
+    let market = WarframeMarketHttp::new().ok_or(PricingError::NoMarketClient)?;
     let outcome = warm_each(shared, &market, &names, &live, &mut progress);
     let mut backend = shared.lock();
     backend.core.set_pricing_progress(None);

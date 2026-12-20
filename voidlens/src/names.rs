@@ -54,6 +54,11 @@ pub struct Names {
 }
 
 static ACTIVE: RwLock<Option<Arc<Names>>> = RwLock::new(None);
+/// Bumped by every [`activate`]: a load that finishes after a newer one started is dropped, so a
+/// slow Spanish load cannot land over a later switch to English.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Loads run one at a time, so two never write the same cache file at once.
+static LOADING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Draw names from these from now on; `None` draws them in English.
 pub fn install(names: Option<Names>) {
@@ -510,9 +515,29 @@ pub fn activate(dir: std::path::PathBuf, setting: crate::settings::Language, cx:
     use gpui::AppContext as _;
     let lang = i18n::chosen(setting);
     i18n::apply(lang);
-    let load = cx.background_spawn(async move { load(&dir, lang) });
+    use std::sync::atomic::Ordering;
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    // English needs no data: switch at once, without queueing behind a slow load.
+    if lang == Lang::En {
+        install(None);
+        cx.refresh_windows();
+        return;
+    }
+    let load = cx.background_spawn(async move {
+        let _one_at_a_time = LOADING.lock();
+        // A newer switch already superseded this one: skip the work.
+        if GENERATION.load(Ordering::SeqCst) != generation {
+            return None;
+        }
+        Some(load(&dir, lang))
+    });
     cx.spawn(async move |cx| {
-        let names = load.await;
+        let Some(names) = load.await else {
+            return;
+        };
+        if GENERATION.load(Ordering::SeqCst) != generation {
+            return;
+        }
         install(names);
         let _ = cx.update(|cx| cx.refresh_windows());
     })
