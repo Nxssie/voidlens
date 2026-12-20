@@ -9,7 +9,7 @@
 
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -156,19 +156,67 @@ fn cached(
     Some(bytes)
 }
 
+/// The image for a request: a wiki polarity icon, a WFCD image URL or an item name. Without a
+/// client only what is already on disk is answered.
+fn resolve(
+    dir: &Path,
+    client: Option<&reqwest::blocking::Client>,
+    items: &mut Option<HashMap<String, (String, String)>>,
+    name: &str,
+) -> Option<Vec<u8>> {
+    let cache = dir.join("thumbs");
+    if let Some((polarity, dark)) = polarity_icon(name) {
+        let folder = cache.join("polarity");
+        let _ = fs::create_dir_all(&folder);
+        let path = folder.join(format!("{polarity}-dark.png"));
+        if dark && let Ok(bytes) = fs::read(&path) {
+            return Some(bytes);
+        }
+        let white = cached(
+            client,
+            folder.join(format!("{polarity}.png")),
+            &format!("{WIKI_IMAGES}{polarity}_Pol%28xWhite%29.png"),
+            MAX_BYTES,
+        );
+        if !dark {
+            return white;
+        }
+        let png = darkened(&white?)?;
+        let _ = fs::write(&path, &png);
+        Some(png)
+    } else if name.starts_with("https://") {
+        let file = wfcd_file(name)?;
+        let _ = fs::create_dir_all(cache.join("wfcd"));
+        cached(client, cache.join("wfcd").join(file), name, MAX_URL_BYTES)
+    } else {
+        if items.is_none() {
+            *items = index(dir);
+        }
+        let (slug, thumb) = items.as_ref()?.get(name)?;
+        cached(
+            client,
+            cache.join(format!("{slug}.png")),
+            &format!("{ASSETS}{thumb}"),
+            MAX_BYTES,
+        )
+    }
+}
+
 /// A thumbnail answer: the item name with its PNG bytes, if it has one.
 pub type Answers = async_channel::Receiver<(String, Option<Vec<u8>>)>;
 
 /// Start the loader. Send item names or WFCD image URLs to the returned sender; each answer is
 /// the request with its image bytes, or `None` when there is no image.
+///
+/// What is already on disk is answered first, before any download, so a page of cached art
+/// never waits behind one that still has to be fetched.
 pub fn start(dir: PathBuf) -> (mpsc::Sender<String>, Answers) {
     let (requests, rx) = mpsc::channel::<String>();
     let (tx, answers) = async_channel::unbounded();
     thread::Builder::new()
         .name("thumbs".into())
         .spawn(move || {
-            let cache = dir.join("thumbs");
-            let _ = fs::create_dir_all(&cache);
+            let _ = fs::create_dir_all(dir.join("thumbs"));
             let client = reqwest::blocking::Client::builder()
                 .user_agent(USER_AGENT)
                 .connect_timeout(Duration::from_secs(5))
@@ -176,54 +224,32 @@ pub fn start(dir: PathBuf) -> (mpsc::Sender<String>, Answers) {
                 .build()
                 .ok();
             let mut items = None;
-            while let Ok(name) = rx.recv() {
-                let bytes = if let Some((polarity, dark)) = polarity_icon(&name) {
-                    let folder = cache.join("polarity");
-                    let _ = fs::create_dir_all(&folder);
-                    let white = cached(
-                        client.as_ref(),
-                        folder.join(format!("{polarity}.png")),
-                        &format!("{WIKI_IMAGES}{polarity}_Pol%28xWhite%29.png"),
-                        MAX_BYTES,
-                    );
-                    if dark {
-                        let path = folder.join(format!("{polarity}-dark.png"));
-                        fs::read(&path).ok().or_else(|| {
-                            let png = darkened(&white?)?;
-                            let _ = fs::write(&path, &png);
-                            Some(png)
-                        })
-                    } else {
-                        white
+            let mut downloads = VecDeque::new();
+            loop {
+                if downloads.is_empty() {
+                    match rx.recv() {
+                        Ok(name) => downloads.push_back(name),
+                        Err(_) => break,
                     }
-                } else if name.starts_with("https://") {
-                    wfcd_file(&name).and_then(|file| {
-                        let _ = fs::create_dir_all(cache.join("wfcd"));
-                        cached(
-                            client.as_ref(),
-                            cache.join("wfcd").join(file),
-                            &name,
-                            MAX_URL_BYTES,
-                        )
-                    })
-                } else {
-                    if items.is_none() {
-                        items = index(&dir);
+                }
+                downloads.extend(rx.try_iter());
+                let mut left = VecDeque::with_capacity(downloads.len());
+                for name in downloads.drain(..) {
+                    match resolve(&dir, None, &mut items, &name) {
+                        Some(bytes) => {
+                            if tx.send_blocking((name, Some(bytes))).is_err() {
+                                return;
+                            }
+                        }
+                        None => left.push_back(name),
                     }
-                    items
-                        .as_ref()
-                        .and_then(|items| items.get(&name))
-                        .and_then(|(slug, thumb)| {
-                            cached(
-                                client.as_ref(),
-                                cache.join(format!("{slug}.png")),
-                                &format!("{ASSETS}{thumb}"),
-                                MAX_BYTES,
-                            )
-                        })
-                };
-                if tx.send_blocking((name, bytes)).is_err() {
-                    break;
+                }
+                downloads = left;
+                if let Some(name) = downloads.pop_front() {
+                    let bytes = resolve(&dir, client.as_ref(), &mut items, &name);
+                    if tx.send_blocking((name, bytes)).is_err() {
+                        return;
+                    }
                 }
             }
         })
@@ -296,6 +322,21 @@ mod tests {
                 "items/images/en/thumbs/k.png".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn without_a_client_only_the_disk_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("thumbs/wfcd")).unwrap();
+        fs::write(dir.path().join("thumbs/wfcd/nova.png"), b"\x89PNG\r\n").unwrap();
+        let mut items = None;
+        let cached = format!("{WFCD_IMAGES}nova.png");
+        let missing = format!("{WFCD_IMAGES}mag.png");
+        assert_eq!(
+            resolve(dir.path(), None, &mut items, &cached).as_deref(),
+            Some(&b"\x89PNG\r\n"[..])
+        );
+        assert_eq!(resolve(dir.path(), None, &mut items, &missing), None);
     }
 
     #[test]
