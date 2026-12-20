@@ -235,6 +235,7 @@ fn place(build: &mut Build, slot: SlotId) -> &mut Option<Slotted> {
     match slot {
         SlotId::Aura => &mut build.aura,
         SlotId::Exilus => &mut build.exilus,
+        SlotId::Stance => &mut build.stance,
         SlotId::General(index) => &mut build.general[index as usize],
     }
 }
@@ -350,7 +351,7 @@ pub fn complete(
     usable: &dyn Fn(&ModDef) -> bool,
     weapons: &[WeaponKind],
 ) -> Proposal {
-    let frame = data.frame(&base.frame);
+    let frame = data.frame(&base.item);
     let base_name = frame.map_or("", |frame| {
         frame
             .name
@@ -529,7 +530,7 @@ mod tests {
 
     fn empty() -> Build {
         Build {
-            frame: "excal".into(),
+            item: "excal".into(),
             reactor: true,
             ..Build::default()
         }
@@ -631,7 +632,7 @@ mod tests {
         let target = community.consensus().unwrap();
         println!("consensus {target:?}");
         let base = Build {
-            frame: frame.unique.clone(),
+            item: frame.unique.clone(),
             reactor: true,
             ..Build::default()
         };
