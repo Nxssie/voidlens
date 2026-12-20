@@ -200,7 +200,10 @@ pub fn verify(bytes: &[u8], expected: &str) -> Result<()> {
     let actual = sha256_hex(bytes);
     ensure!(
         actual.eq_ignore_ascii_case(expected.trim()),
-        "La suma SHA-256 no coincide (esperada {expected}, obtenida {actual})"
+        trf!(
+            "La suma SHA-256 no coincide (esperada {expected}, obtenida {actual})",
+            "SHA-256 sum does not match (expected {expected}, got {actual})"
+        )
     );
     Ok(())
 }
@@ -208,8 +211,14 @@ pub fn verify(bytes: &[u8], expected: &str) -> Result<()> {
 /// The `voidlens` executable out of the release archive, wherever in it the packaging put it.
 pub fn extract_binary(archive: &[u8]) -> Result<Vec<u8>> {
     let mut tar = tar::Archive::new(GzDecoder::new(archive));
-    for entry in tar.entries().context("Archivo de la versión dañado")? {
-        let mut entry = entry.context("Archivo de la versión dañado")?;
+    for entry in tar.entries().context(tr!(
+        "Archivo de la versión dañado",
+        "Damaged release archive"
+    ))? {
+        let mut entry = entry.context(tr!(
+            "Archivo de la versión dañado",
+            "Damaged release archive"
+        ))?;
         let is_binary = entry.header().entry_type().is_file()
             && entry
                 .path()
@@ -221,18 +230,27 @@ pub fn extract_binary(archive: &[u8]) -> Result<Vec<u8>> {
             entry.read_to_end(&mut bytes)?;
             ensure!(
                 bytes.starts_with(b"\x7fELF"),
-                "El archivo `voidlens` de la versión no es un ejecutable"
+                tr!(
+                    "El archivo `voidlens` de la versión no es un ejecutable",
+                    "The release's `voidlens` file is not an executable"
+                )
             );
             return Ok(bytes);
         }
     }
-    bail!("La versión no contiene el ejecutable `voidlens`")
+    bail!(tr!(
+        "La versión no contiene el ejecutable `voidlens`",
+        "The release does not contain the `voidlens` executable"
+    ))
 }
 
 /// Swap `target` for `bytes` with one rename in the same folder, so the binary on disk is always
 /// either the old one or the new one. The running process keeps its own copy until it restarts.
 pub fn replace(target: &Path, bytes: &[u8]) -> Result<()> {
-    let folder = target.parent().context("El ejecutable no tiene carpeta")?;
+    let folder = target.parent().context(tr!(
+        "El ejecutable no tiene carpeta",
+        "The executable has no folder"
+    ))?;
     let staged = folder.join(format!(".voidlens-update-{}", std::process::id()));
     let written = (|| -> std::io::Result<()> {
         let mut file = fs::File::create(&staged)?;
@@ -244,8 +262,9 @@ pub fn replace(target: &Path, bytes: &[u8]) -> Result<()> {
     if let Err(error) = written {
         let _ = fs::remove_file(&staged);
         return Err(error).with_context(|| {
-            format!(
+            trf!(
                 "No se pudo sustituir {} (¿instalado por el sistema?)",
+                "Could not replace {} (installed by the system?)",
                 target.display()
             )
         });
@@ -261,20 +280,27 @@ fn client() -> Result<reqwest::blocking::Client> {
 }
 
 pub fn check() -> Result<Verdict> {
-    let current = Version::parse(CURRENT).context("Versión propia no válida")?;
+    let current =
+        Version::parse(CURRENT).context(tr!("Versión propia no válida", "Invalid own version"))?;
     let releases: Vec<GithubRelease> = client()?
         .get(format!(
             "https://api.github.com/repos/{REPOSITORY}/releases?per_page=50"
         ))
         .header("Accept", "application/vnd.github+json")
         .send()
-        .context("GitHub no responde")?
+        .context(tr!("GitHub no responde", "GitHub is not responding"))?
         .error_for_status()
-        .context("GitHub rechazó la consulta")?
+        .context(tr!(
+            "GitHub rechazó la consulta",
+            "GitHub rejected the request"
+        ))?
         .bytes()
-        .context("GitHub no responde")
+        .context(tr!("GitHub no responde", "GitHub is not responding"))
         .and_then(|bytes| {
-            serde_json::from_slice(&bytes).context("Respuesta de GitHub no válida")
+            serde_json::from_slice(&bytes).context(tr!(
+                "Respuesta de GitHub no válida",
+                "Invalid GitHub response"
+            ))
         })?;
     Ok(verdict(&releases, &current))
 }
@@ -290,10 +316,18 @@ pub fn install(offer: &Offer, target: &Path) -> Result<()> {
             .bytes()?
             .to_vec())
     };
-    let sums = fetch(&offer.checksum).context("No se pudo descargar la suma SHA-256")?;
-    let expected = parse_checksum(&String::from_utf8_lossy(&sums), ASSET)
-        .context("El archivo .sha256 no contiene una suma válida")?;
-    let archive = fetch(&offer.archive).context("No se pudo descargar la versión")?;
+    let sums = fetch(&offer.checksum).context(tr!(
+        "No se pudo descargar la suma SHA-256",
+        "Could not download the SHA-256 sum"
+    ))?;
+    let expected = parse_checksum(&String::from_utf8_lossy(&sums), ASSET).context(tr!(
+        "El archivo .sha256 no contiene una suma válida",
+        "The .sha256 file does not contain a valid sum"
+    ))?;
+    let archive = fetch(&offer.archive).context(tr!(
+        "No se pudo descargar la versión",
+        "Could not download the release"
+    ))?;
     verify(&archive, &expected)?;
     let binary = extract_binary(&archive)?;
     replace(target, &binary)
@@ -372,7 +406,13 @@ impl Updater {
         let offer = offer.clone();
         let Some(target) = self.exe.clone() else {
             self.set(
-                Phase::Failed("No se encuentra el ejecutable en uso".into()),
+                Phase::Failed(
+                    tr!(
+                        "No se encuentra el ejecutable en uso",
+                        "The running executable cannot be found"
+                    )
+                    .into(),
+                ),
                 cx,
             );
             return;
@@ -397,7 +437,10 @@ impl Updater {
         match std::process::Command::new(&exe).spawn() {
             Ok(_) => cx.quit(),
             Err(error) => self.set(
-                Phase::Failed(format!("No se pudo reiniciar Void Lens: {error}")),
+                Phase::Failed(trf!(
+                    "No se pudo reiniciar Void Lens: {error}",
+                    "Could not restart Void Lens: {error}"
+                )),
                 cx,
             ),
         }

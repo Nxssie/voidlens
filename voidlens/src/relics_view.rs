@@ -216,20 +216,39 @@ fn heading_row() -> Div {
         .px(px(14.))
         .py(px(8.))
         .bg(rgb(palette().plate))
-        .child(
-            div()
-                .flex_1()
-                .child(register("RELIQUIA", 8., palette().platinum_deep)),
-        )
-        .child(cell(54., register("CANT.", 8., palette().platinum_deep)))
-        .child(cell(78., register("MEDIA P", 8., palette().platinum_deep)))
-        .child(cell(70., register("MEDIA D", 8., palette().platinum_deep)))
+        .child(div().flex_1().child(register(
+            tr!("RELIQUIA", "RELIC"),
+            8.,
+            palette().platinum_deep,
+        )))
+        .child(cell(
+            54.,
+            register(tr!("CANT.", "QTY."), 8., palette().platinum_deep),
+        ))
+        .child(cell(
+            78.,
+            register(tr!("MEDIA P", "AVG P"), 8., palette().platinum_deep),
+        ))
+        .child(cell(
+            70.,
+            register(tr!("MEDIA D", "AVG D"), 8., palette().platinum_deep),
+        ))
         .child(cell(
             250.,
-            register("MEJOR RECOMPENSA", 8., palette().platinum_deep),
+            register(
+                tr!("MEJOR RECOMPENSA", "BEST REWARD"),
+                8.,
+                palette().platinum_deep,
+            ),
         ))
-        .child(cell(86., register("RADIANTE", 8., palette().platinum_deep)))
-        .child(cell(62., register("VENTA", 8., palette().platinum_deep)))
+        .child(cell(
+            86.,
+            register(tr!("RADIANTE", "RADIANT"), 8., palette().platinum_deep),
+        ))
+        .child(cell(
+            62.,
+            register(tr!("VENTA", "SELL"), 8., palette().platinum_deep),
+        ))
 }
 
 impl RelicsView {
@@ -247,14 +266,14 @@ impl RelicsView {
                 .items_center()
                 .gap(px(if narrow { 6. } else { 10. }))
                 .child(mark(
-                    row.name.clone(),
+                    crate::names::item(&row.name),
                     if narrow { 13. } else { 15. },
                     palette().platinum,
                 ))
                 .child(register(row.refinement.name(), 8., palette().platinum_deep))
                 .when(row.vaulted, |name| {
                     name.child(hallmark(
-                        "BÓVEDA",
+                        tr!("BÓVEDA", "VAULTED"),
                         palette().touchstone,
                         rgb(palette().gold_dim),
                     ))
@@ -265,7 +284,7 @@ impl RelicsView {
             .gap(px(8.))
             .overflow_hidden()
             .child(register(
-                best.map_or_else(String::new, |best| best.reward.name.clone()),
+                best.map_or_else(String::new, |best| crate::names::item(&best.reward.name)),
                 9.,
                 palette().platinum_dim,
             ))
@@ -403,14 +422,14 @@ impl RelicsView {
                             register(valued.reward.rarity.name(), 8., palette().platinum_deep),
                         ))
                         .child(div().flex_1().min_w(px(0.)).child(mark(
-                            valued.reward.name.clone(),
+                            crate::names::item(&valued.reward.name),
                             13.,
                             palette().platinum,
                         )))
                         .child(cell(
                             70.,
                             register(
-                                format!("{:.2}%", valued.reward.chance),
+                                crate::i18n::decimal(format!("{:.2}%", valued.reward.chance)),
                                 9.,
                                 palette().platinum_dim,
                             ),
@@ -427,9 +446,9 @@ impl RelicsView {
                             90.,
                             register(
                                 if owned > 0 {
-                                    format!("TIENES {owned}")
+                                    trf!("TIENES {owned}", "YOU HAVE {owned}")
                                 } else {
-                                    "NO LA TIENES".into()
+                                    tr!("NO LA TIENES", "YOU DON'T HAVE IT").to_owned()
                                 },
                                 8.,
                                 if owned > 0 {
@@ -477,20 +496,30 @@ impl Render for RelicsView {
                 .when(narrow, |head| head.flex_col().items_start())
                 .when(!narrow, |head| head.flex_row().items_end().justify_between())
                 .gap(px(if narrow { 6. } else { 32. }))
-                .child(title("Reliquias", if narrow { 22. } else { 30. }))
+                .child(title(
+                    tr!("Reliquias", "Relics"),
+                    if narrow { 22. } else { 30. },
+                ))
                 .when(!narrow, |head| {
-                    head.child(div().max_w(px(420.)).child(prose(
+                    head.child(div().max_w(px(420.)).child(prose(tr!(
                         "Todas se valoran con el mismo refinamiento: intactas, o maxeadas a radiante. Radiante indica cuánto sube el valor medio al refinar. Selecciona una para ver sus recompensas.",
-                    )))
+                        "All are valued at the same refinement: intact, or maxed to radiant. Radiant shows how much the average value rises when refining. Select one to see its rewards."
+                    ))))
                 }),
         );
         if self.rows.is_empty() {
             let note = if !self.loaded || self.loading {
-                "Leyendo tus reliquias…"
+                tr!("Leyendo tus reliquias…", "Reading your relics…")
             } else if self.table.is_none() {
-                "Aún no está la tabla de reliquias. Se descarga con el catálogo; vuelve en un momento."
+                tr!(
+                    "Aún no está la tabla de reliquias. Se descarga con el catálogo; vuelve en un momento.",
+                    "The relic table is not here yet. It downloads with the catalogue; come back in a moment."
+                )
             } else {
-                "No hay reliquias en el inventario. Se leen al sincronizar con el acceso Completo y Warframe abierto."
+                tr!(
+                    "No hay reliquias en el inventario. Se leen al sincronizar con el acceso Completo y Warframe abierto.",
+                    "There are no relics in the inventory. They are read when syncing with Full access and Warframe open."
+                )
             };
             return sheet.child(div().py(px(28.)).child(prose(note)));
         }
@@ -511,11 +540,14 @@ impl Render for RelicsView {
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(register("VALOR", 8., palette().platinum_deep).mr(px(4.)));
-        for (choice, label) in [(Basis::Intact, "INTACTAS"), (Basis::Radiant, "MAXEADAS")] {
+            .child(register(tr!("VALOR", "VALUE"), 8., palette().platinum_deep).mr(px(4.)));
+        for (choice, key, label) in [
+            (Basis::Intact, "INTACTAS", tr!("INTACTAS", "INTACT")),
+            (Basis::Radiant, "MAXEADAS", tr!("MAXEADAS", "RADIANT")),
+        ] {
             basis = basis.child(
                 chip(
-                    SharedString::from(format!("basis-{label}")),
+                    SharedString::from(format!("basis-{key}")),
                     label,
                     self.basis == choice,
                 )
@@ -529,24 +561,38 @@ impl Render for RelicsView {
                 .items_center()
                 .gap(px(if narrow { 12. } else { 28. }))
                 .child(register(
-                    format!("{} RELIQUIAS · {} TIPOS", thousands(held), self.rows.len()),
+                    trf!(
+                        "{} RELIQUIAS · {} TIPOS",
+                        "{} RELICS · {} TYPES",
+                        thousands(held),
+                        self.rows.len()
+                    ),
                     10.,
                     palette().platinum_dim,
                 ))
                 .child(register(
-                    format!("ABRIRLAS TODAS · ~{}p", thousands(platinum.round() as u64)),
+                    trf!(
+                        "ABRIRLAS TODAS · ~{}p",
+                        "OPEN THEM ALL · ~{}p",
+                        thousands(platinum.round() as u64)
+                    ),
                     10.,
                     palette().gold,
                 ))
                 .child(register(
-                    format!("~{} DUCADOS", thousands(ducats.round() as u64)),
+                    trf!(
+                        "~{} DUCADOS",
+                        "~{} DUCATS",
+                        thousands(ducats.round() as u64)
+                    ),
                     10.,
                     palette().platinum_dim,
                 ))
                 .when(self.basis == Basis::Radiant, |line| {
                     line.child(register(
-                        format!(
+                        trf!(
                             "+{}p FRENTE A INTACTAS",
+                            "+{}p VS INTACT",
                             thousands(gain.max(0.).round() as u64)
                         ),
                         10.,
@@ -557,45 +603,44 @@ impl Render for RelicsView {
                 .child(basis),
         );
         let mut eras = div().flex().flex_wrap().gap(px(6.)).child(
-            chip("era-all", "TODAS", self.era.is_none())
+            chip("era-all", tr!("TODAS", "ALL"), self.era.is_none())
                 .on_click(cx.listener(|v, _, _, cx| v.set_era(None, cx))),
         );
-        for era in Era::ALL {
-            let label = match era {
-                Era::Lith => "LITH",
-                Era::Meso => "MESO",
-                Era::Neo => "NEO",
-                Era::Axi => "AXI",
-                Era::Requiem => "RÉQUIEM",
-            };
+        for (era, key) in Era::ALL
+            .into_iter()
+            .zip(["LITH", "MESO", "NEO", "AXI", "RÉQUIEM"])
+        {
             eras = eras.child(
                 chip(
-                    SharedString::from(format!("era-{label}")),
-                    label,
+                    SharedString::from(format!("era-{key}")),
+                    era.label(),
                     self.era == Some(era),
                 )
                 .on_click(cx.listener(move |v, _, _, cx| v.set_era(Some(era), cx))),
             );
         }
         eras = eras.child(div().w(px(10.))).child(
-            chip("vaulted", "SOLO BÓVEDA", self.vaulted_only).on_click(cx.listener(
-                |v, _, _, cx| {
-                    v.vaulted_only = !v.vaulted_only;
-                    v.page = 0;
-                    cx.notify()
-                },
-            )),
+            chip(
+                "vaulted",
+                tr!("SOLO BÓVEDA", "VAULTED ONLY"),
+                self.vaulted_only,
+            )
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.vaulted_only = !v.vaulted_only;
+                v.page = 0;
+                cx.notify()
+            })),
         );
         let mut sorts = div()
             .flex()
             .items_center()
             .gap(px(6.))
             .flex_wrap()
-            .child(register("ORDEN", 8., palette().platinum_deep).mr(px(4.)));
+            .child(register(tr!("ORDEN", "SORT"), 8., palette().platinum_deep).mr(px(4.)));
         for sort in PlanSort::ALL {
             sorts = sorts.child(
                 chip(
-                    SharedString::from(format!("sort-{}", sort.label())),
+                    SharedString::from(format!("sort-{}", sort.key())),
                     sort.label(),
                     self.sort == sort,
                 )
@@ -605,7 +650,7 @@ impl Render for RelicsView {
         // Ties under the first order, settled by a second: count, then platinum, says which relics
         // to open first. Name already breaks the last ties, so it is not offered here.
         sorts = sorts.child(
-            register("LUEGO", 8., palette().platinum_deep)
+            register(tr!("LUEGO", "THEN"), 8., palette().platinum_deep)
                 .ml(px(10.))
                 .mr(px(4.)),
         );
@@ -621,7 +666,7 @@ impl Render for RelicsView {
         {
             sorts = sorts.child(
                 chip(
-                    SharedString::from(format!("then-{}", then.map_or("none", PlanSort::label))),
+                    SharedString::from(format!("then-{}", then.map_or("none", PlanSort::key))),
                     then.map_or("—", PlanSort::label),
                     self.then == then,
                 )
@@ -645,17 +690,20 @@ impl Render for RelicsView {
                     .gap(px(12.))
                     .items_center()
                     .child(mark(
-                        "Ninguna reliquia coincide con los filtros.",
+                        tr!(
+                            "Ninguna reliquia coincide con los filtros.",
+                            "No relic matches the filters."
+                        ),
                         14.,
                         palette().platinum_dim,
                     ))
                     .child(
-                        stamp("clear-relics", "Limpiar filtros").on_click(cx.listener(
-                            |v, _, _, cx| {
+                        stamp("clear-relics", tr!("Limpiar filtros", "Clear filters")).on_click(
+                            cx.listener(|v, _, _, cx| {
                                 v.vaulted_only = false;
                                 v.set_era(None, cx);
-                            },
-                        )),
+                            }),
+                        ),
                     ),
             );
         }
@@ -687,33 +735,36 @@ impl Render for RelicsView {
                     .justify_end()
                     .gap(px(10.))
                     .child(register(
-                        format!(
+                        trf!(
                             "{}–{} DE {count}",
+                            "{}–{} OF {count}",
                             page * self.page_size + 1,
                             (page * self.page_size + self.page_size).min(count)
                         ),
                         9.,
                         palette().platinum_deep,
                     ))
-                    .child(action_stamp("relics-prev", "‹ Anterior", page > 0).when(
-                        page > 0,
-                        |b| {
-                            b.on_click(cx.listener(move |v, _, _, cx| {
-                                v.page = page.saturating_sub(1);
-                                cx.notify()
-                            }))
-                        },
-                    ))
                     .child(
-                        action_stamp("relics-next", "Siguiente ›", page + 1 < pages).when(
-                            page + 1 < pages,
-                            |b| {
+                        action_stamp("relics-prev", tr!("‹ Anterior", "‹ Previous"), page > 0)
+                            .when(page > 0, |b| {
                                 b.on_click(cx.listener(move |v, _, _, cx| {
-                                    v.page = (page + 1).min(pages - 1);
+                                    v.page = page.saturating_sub(1);
                                     cx.notify()
                                 }))
-                            },
-                        ),
+                            }),
+                    )
+                    .child(
+                        action_stamp(
+                            "relics-next",
+                            tr!("Siguiente ›", "Next ›"),
+                            page + 1 < pages,
+                        )
+                        .when(page + 1 < pages, |b| {
+                            b.on_click(cx.listener(move |v, _, _, cx| {
+                                v.page = (page + 1).min(pages - 1);
+                                cx.notify()
+                            }))
+                        }),
                     ),
             );
         }

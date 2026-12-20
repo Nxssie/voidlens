@@ -45,7 +45,7 @@ impl ArsenalView {
             .rules
             .save(&self.dir)
             .err()
-            .map(|error| format!("No se pudo guardar · {error}"));
+            .map(|error| trf!("No se pudo guardar · {error}", "Could not save · {error}"));
         drop(backend);
         cx.notify()
     }
@@ -101,7 +101,7 @@ impl ArsenalView {
 
 fn preset_cell(preset: &Preset, equipped: bool) -> Div {
     let title = if preset.name.trim().is_empty() {
-        format!("Config {}", preset.slot)
+        trf!("Config {}", "Loadout {}", preset.slot)
     } else {
         preset.name.trim().to_owned()
     };
@@ -122,13 +122,13 @@ fn preset_cell(preset: &Preset, equipped: bool) -> Div {
                 .flex()
                 .justify_between()
                 .child(register(
-                    format!("CONFIG {}", preset.slot),
+                    trf!("CONFIG {}", "LOADOUT {}", preset.slot),
                     9.,
                     palette().platinum_deep,
                 ))
                 .when(equipped, |row| {
                     row.child(hallmark(
-                        "EQUIPADA",
+                        tr!("EQUIPADA", "EQUIPPED"),
                         palette().touchstone,
                         rgb(palette().gold),
                     ))
@@ -136,7 +136,10 @@ fn preset_cell(preset: &Preset, equipped: bool) -> Div {
         )
         .child(mark(title, 19., palette().platinum))
         .child(mark(
-            preset.warframe.clone().unwrap_or_else(|| "—".into()),
+            preset
+                .warframe
+                .as_deref()
+                .map_or_else(|| "—".to_owned(), crate::names::item),
             14.,
             palette().platinum_dim,
         ))
@@ -163,17 +166,19 @@ impl Render for ArsenalView {
                 .when(narrow, |head| head.flex_col().items_start())
                 .when(!narrow, |head| head.flex_row().items_end().justify_between())
                 .gap(px(if narrow { 6. } else { 32. }))
-                .child(title("Arsenal", if narrow { 22. } else { 30. }))
+                .child(title(tr!("Arsenal", "Arsenal"), if narrow { 22. } else { 30. }))
                 .when(!narrow, |head| {
-                    head.child(div().max_w(px(380.)).child(prose(
+                    head.child(div().max_w(px(380.)).child(prose(tr!(
                         "Al elegir un nodo verás la configuración sugerida. El cambio se hace en el juego.",
-                    )))
+                        "When you pick a node you will see the suggested loadout. The change is made in the game."
+                    ))))
                 }),
         );
         if loadouts.presets.is_empty() {
-            return sheet.child(div().py(px(28.)).child(prose(
+            return sheet.child(div().py(px(28.)).child(prose(tr!(
                 "Aún no hay configuraciones. Se leen del inventario al sincronizar con el acceso Completo y Warframe abierto.",
-            )));
+                "There are no loadouts yet. They are read from the inventory when syncing with Full access and Warframe open."
+            ))));
         }
         let mut grid = div()
             .flex()
@@ -199,14 +204,15 @@ impl Render for ArsenalView {
                 .when(!narrow, |head| head.flex_row().items_end().justify_between())
                 .gap(px(if narrow { 6. } else { 0. }))
                 .child(mark(
-                    "Configuración por misión",
+                    tr!("Configuración por misión", "Loadout per mission"),
                     if narrow { 18. } else { 21. },
                     palette().platinum,
                 ))
                 .when(!narrow, |head| {
-                    head.child(div().max_w(px(380.)).child(prose(
+                    head.child(div().max_w(px(380.)).child(prose(tr!(
                         "Usa las flechas para fijar una configuración. La facción tiene prioridad. AUTO recupera la sugerencia guardada.",
-                    )))
+                        "Use the arrows to pin a loadout. Faction takes priority. AUTO restores the saved suggestion."
+                    ))))
                 }),
         );
         let mut table = div()
@@ -224,15 +230,15 @@ impl Render for ArsenalView {
                 Some(s) => (
                     loadouts
                         .get(s.slot)
-                        .map_or_else(|| format!("Config {}", s.slot), Preset::label),
+                        .map_or_else(|| trf!("Config {}", "Loadout {}", s.slot), Preset::label),
                     match s.reason {
-                        Reason::Pinned => "FIJADA".to_owned(),
-                        Reason::Learned(n) => format!("APRENDIDA ×{n}"),
+                        Reason::Pinned => tr!("FIJADA", "PINNED").to_owned(),
+                        Reason::Learned(n) => trf!("APRENDIDA ×{n}", "LEARNED ×{n}"),
                     },
                     palette().platinum,
                 ),
                 None => (
-                    "Sin datos todavía".into(),
+                    tr!("Sin datos todavía", "No data yet").to_owned(),
                     String::new(),
                     palette().platinum_deep,
                 ),
@@ -241,7 +247,7 @@ impl Render for ArsenalView {
             let (back, forward, auto, add) = (key.clone(), key.clone(), key.clone(), key.clone());
             let heading = match scope.faction {
                 Some(faction) => div().pl(px(16.)).child(register(
-                    format!("CONTRA {}", faction.name().to_uppercase()),
+                    trf!("CONTRA {}", "AGAINST {}", faction.name().to_uppercase()),
                     9.,
                     palette().platinum_deep,
                 )),
@@ -272,16 +278,22 @@ impl Render for ArsenalView {
                 .when(!narrow, |cell| cell.w(px(62.)).flex_none())
                 .when(pinned, |cell| {
                     cell.child(
-                        stamp(SharedString::from(format!("auto-{key}")), "AUTO")
-                            .on_click(cx.listener(move |v, _, _, cx| v.unpin(&auto, cx))),
+                        stamp(
+                            SharedString::from(format!("auto-{key}")),
+                            tr!("AUTO", "AUTO"),
+                        )
+                        .on_click(cx.listener(move |v, _, _, cx| v.unpin(&auto, cx))),
                     )
                 });
             let add_cell = div()
                 .when(!narrow, |cell| cell.w(px(104.)).flex_none())
                 .when(scope.faction.is_none(), |cell| {
                     cell.child(
-                        stamp(SharedString::from(format!("add-{key}")), "+ FACCIÓN")
-                            .on_click(cx.listener(move |v, _, _, cx| v.add_faction(&add, cx))),
+                        stamp(
+                            SharedString::from(format!("add-{key}")),
+                            tr!("+ FACCIÓN", "+ FACTION"),
+                        )
+                        .on_click(cx.listener(move |v, _, _, cx| v.add_faction(&add, cx))),
                     )
                 });
             let row = div().px(px(14.)).py(px(8.)).bg(rgb(palette().touchstone));

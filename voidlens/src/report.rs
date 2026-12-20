@@ -28,11 +28,11 @@ pub enum State {
 impl State {
     pub fn word(self) -> &'static str {
         match self {
-            Self::Ready => "LISTO",
-            Self::Idle => "EN ESPERA",
-            Self::Off => "APAGADO",
-            Self::Degraded => "DEGRADADO",
-            Self::Failed => "FALLO",
+            Self::Ready => tr!("LISTO", "READY"),
+            Self::Idle => tr!("EN ESPERA", "IDLE"),
+            Self::Off => tr!("APAGADO", "OFF"),
+            Self::Degraded => tr!("DEGRADADO", "DEGRADED"),
+            Self::Failed => tr!("FALLO", "FAILED"),
         }
     }
 
@@ -63,13 +63,16 @@ pub struct Stage {
 }
 
 /// The acquisition stages in app-core's order, under the names this page shows.
-pub const STAGES: [(&str, &str); 5] = [
-    ("game_discovery", "Localizar el juego"),
-    ("memory_permission", "Permiso de memoria"),
-    ("authorization_discovery", "Credenciales de sesión"),
-    ("endpoint_fetch", "Descarga del inventario"),
-    ("schema_validation", "Validación del inventario"),
-];
+pub fn stage_name(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "game_discovery" => tr!("Localizar el juego", "Locate the game"),
+        "memory_permission" => tr!("Permiso de memoria", "Memory permission"),
+        "authorization_discovery" => tr!("Credenciales de sesión", "Session credentials"),
+        "endpoint_fetch" => tr!("Descarga del inventario", "Inventory download"),
+        "schema_validation" => tr!("Validación del inventario", "Inventory validation"),
+        _ => return None,
+    })
+}
 
 /// The stages of the last acquisition, from app-core's serialised health.
 pub fn stages(health: &serde_json::Value) -> Vec<Stage> {
@@ -81,7 +84,7 @@ pub fn stages(health: &serde_json::Value) -> Vec<Stage> {
                 .iter()
                 .filter_map(|stage| {
                     let key = stage.get("stage")?.as_str()?;
-                    let name = STAGES.iter().find(|(k, _)| *k == key)?.1;
+                    let name = stage_name(key)?;
                     Some(Stage {
                         name,
                         state: State::from_core(stage.get("state")?.as_str()?),
@@ -116,22 +119,28 @@ pub fn assemble(meta: &Meta, rows: &[Row], stages: &[Stage]) -> String {
         std::env::consts::ARCH,
         meta.timestamp
     );
-    text.push_str(&format!(
+    let session =
+        std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| tr!("desconocida", "unknown").into());
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_else(|_| tr!("escritorio desconocido", "unknown desktop").into());
+    let display = if std::env::var_os("DISPLAY").is_some() {
+        tr!("presente", "present")
+    } else {
+        tr!("ausente", "absent")
+    };
+    text.push_str(&trf!(
         "Pantalla: sesión {}, {}, DISPLAY {}\n",
-        std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "desconocida".into()),
-        std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "escritorio desconocido".into()),
-        if std::env::var_os("DISPLAY").is_some() {
-            "presente"
-        } else {
-            "ausente"
-        },
+        "Display: session {}, {}, DISPLAY {}\n",
+        session,
+        desktop,
+        display
     ));
-    text.push_str(&format!("Acceso: {}\n", meta.access));
+    text.push_str(&trf!("Acceso: {}\n", "Access: {}\n", meta.access));
     for line in &meta.settings {
         text.push_str(line);
         text.push('\n');
     }
-    text.push_str("\nSubsistemas\n");
+    text.push_str(tr!("\nSubsistemas\n", "\nSubsystems\n"));
     for row in rows {
         text.push_str(&format!(
             "{}: {}, {}\n",
@@ -140,9 +149,12 @@ pub fn assemble(meta: &Meta, rows: &[Row], stages: &[Stage]) -> String {
             row.message
         ));
     }
-    text.push_str("\nÚltima adquisición\n");
+    text.push_str(tr!("\nÚltima adquisición\n", "\nLast acquisition\n"));
     if stages.is_empty() {
-        text.push_str("(sin adquisición en esta sesión)\n");
+        text.push_str(tr!(
+            "(sin adquisición en esta sesión)\n",
+            "(no acquisition this session)\n"
+        ));
     }
     for stage in stages {
         text.push_str(&format!(
@@ -152,9 +164,12 @@ pub fn assemble(meta: &Meta, rows: &[Row], stages: &[Stage]) -> String {
             stage.message
         ));
     }
-    text.push_str("\nRegistro: últimos avisos y errores\n");
+    text.push_str(tr!(
+        "\nRegistro: últimos avisos y errores\n",
+        "\nLog: last warnings and errors\n"
+    ));
     if meta.log_tail.is_empty() {
-        text.push_str("(ninguno)\n");
+        text.push_str(tr!("(ninguno)\n", "(none)\n"));
     }
     for line in &meta.log_tail {
         text.push_str(line);
@@ -219,16 +234,21 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
 pub fn sanitize(text: &str, home: &Path, username: Option<&str>) -> String {
     // Addresses and secrets first: a user name scrubbed out of an email would hide it from the
     // email pattern and leave its domain behind.
-    let out = SECRET.replace_all(text, "$1$2[oculto]");
-    let out = ACCOUNT_ID.replace_all(&out, "[id-oculto]");
-    let out = EMAIL.replace_all(&out, "[email-oculto]");
-    let out = IPV6.replace_all(&out, "[ip-oculta]");
-    let mut out = IPV4.replace_all(&out, "[ip-oculta]").into_owned();
+    let hidden = tr!("[oculto]", "[hidden]");
+    let hidden_id = tr!("[id-oculto]", "[hidden-id]");
+    let hidden_email = tr!("[email-oculto]", "[hidden-email]");
+    let hidden_ip = tr!("[ip-oculta]", "[hidden-ip]");
+    let user_placeholder = tr!("<usuario>", "<user>");
+    let out = SECRET.replace_all(text, format!("$1$2{hidden}"));
+    let out = ACCOUNT_ID.replace_all(&out, hidden_id);
+    let out = EMAIL.replace_all(&out, hidden_email);
+    let out = IPV6.replace_all(&out, hidden_ip);
+    let mut out = IPV4.replace_all(&out, hidden_ip).into_owned();
     if let Some(home) = home.to_str().filter(|home| !home.is_empty()) {
         out = replace_bounded(&out, home, "~");
     }
     if let Some(username) = username.filter(|username| !username.is_empty()) {
-        out = replace_bounded(&out, username, "<usuario>");
+        out = replace_bounded(&out, username, user_placeholder);
     }
     out
 }

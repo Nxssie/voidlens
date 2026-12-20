@@ -4,7 +4,7 @@
 //! comes from the last inventory sync, when there is one, only to filter the list.
 
 use super::{
-    ArcaneDef, Build, BuildData, ModDef, Polarity, SlotId, Slotted, calc, data,
+    ArcaneDef, Build, BuildData, FrameDef, ModDef, Polarity, SlotId, Slotted, calc, data,
     import::{self, GameBuilds, GameConfig},
     recommend::{self, Community, Proposal, WeaponKind},
     shards::{self as shard_table, Color as ShardColor},
@@ -160,11 +160,74 @@ fn polarity_short(polarity: Option<Polarity>) -> &'static str {
     }
 }
 
-fn slot_label(slot: SlotId) -> String {
+/// A mod's or arcane's name in the app's language, else the English one.
+fn shown_name(unique: &str, english: &str) -> String {
+    crate::names::text(unique).map_or_else(|| english.to_owned(), |text| text.name)
+}
+
+/// A warframe's name in the app's language, else the English one.
+fn shown_frame_name(frame: &FrameDef) -> String {
+    crate::names::text(&frame.unique)
+        .map(|text| text.name)
+        .unwrap_or_else(|| crate::names::item(&frame.name))
+}
+
+/// A mod's stat lines at `rank` in the app's language, else the English ones.
+fn mod_lines(module: &ModDef, rank: u8) -> Vec<String> {
+    let english = module
+        .ranks
+        .get(usize::from(rank))
+        .map(|rank| rank.text.clone())
+        .unwrap_or_default();
+    crate::names::text(&module.unique)
+        .and_then(|text| text.ranks.get(usize::from(rank)).cloned())
+        .filter(|lines| !lines.is_empty())
+        .unwrap_or(english)
+}
+
+/// An arcane's stat lines at `rank` in the app's language, else the English ones.
+fn arcane_lines(arcane: &ArcaneDef, rank: u8) -> Vec<String> {
+    let rank = rank.min(arcane.max_rank);
+    let english = arcane
+        .ranks
+        .get(usize::from(rank))
+        .map(|rank| rank.text.clone())
+        .unwrap_or_default();
+    crate::names::text(&arcane.unique)
+        .and_then(|text| text.ranks.get(usize::from(rank)).cloned())
+        .filter(|lines| !lines.is_empty())
+        .unwrap_or(english)
+}
+
+/// Whether every word of `query` is in the normalized `haystack`.
+fn words_match(haystack: &str, query: &str) -> bool {
+    let query = crate::names::normalize(query);
+    query.split_whitespace().all(|word| haystack.contains(word))
+}
+
+/// The English name, the item name and the uniqueName's own text, normalized.
+fn search_haystack(english: &str, unique: &str) -> String {
+    let mut hay = crate::names::searchable(english);
+    if let Some(text) = crate::names::text(unique) {
+        hay.push(' ');
+        hay.push_str(&crate::names::normalize(&text.name));
+    }
+    hay
+}
+
+fn slot_id(slot: SlotId) -> String {
     match slot {
         SlotId::Aura => "AURA".into(),
         SlotId::Exilus => "EXILUS".into(),
         SlotId::General(index) => format!("RANURA {}", index + 1),
+    }
+}
+
+fn slot_label(slot: SlotId) -> String {
+    match slot {
+        SlotId::Aura => tr!("AURA", "AURA").into(),
+        SlotId::Exilus => tr!("EXILUS", "EXILUS").into(),
+        SlotId::General(index) => trf!("RANURA {}", "SLOT {}", index + 1),
     }
 }
 
@@ -211,8 +274,10 @@ fn percent(value: f32) -> String {
 
 impl BuildsView {
     pub fn new(dir: PathBuf, backend: Shared, cx: &mut Context<Self>) -> Self {
-        let frame_search = cx.new(|cx| TextField::new("Buscar warframe", cx));
-        let mod_search = cx.new(|cx| TextField::new("Buscar mod o atributo", cx));
+        let frame_search =
+            cx.new(|cx| TextField::translated("Buscar warframe", "Search warframe", cx));
+        let mod_search =
+            cx.new(|cx| TextField::translated("Buscar mod o atributo", "Search mod or stat", cx));
         cx.subscribe(&frame_search, |_, _, _: &FieldEvent, cx| cx.notify())
             .detach();
         cx.subscribe(&mod_search, |_, _, _: &FieldEvent, cx| cx.notify())
@@ -606,7 +671,10 @@ impl BuildsView {
             .border_color(rgb(palette().rule));
         if self.asking.as_deref() == Some(build.frame.as_str()) {
             return panel.child(register(
-                "Consultando las builds más votadas en Overframe…",
+                tr!(
+                    "Consultando las builds más votadas en Overframe…",
+                    "Checking the most voted builds on Overframe…"
+                ),
                 9.,
                 palette().platinum_deep,
             ));
@@ -624,15 +692,23 @@ impl BuildsView {
                         .items_center()
                         .gap(px(10.))
                         .child(
-                            chip("recommend", "RECOMENDAR BUILD", false)
-                                .on_click(cx.listener(|v, _, _, cx| v.recommend(cx))),
+                            chip(
+                                "recommend",
+                                tr!("RECOMENDAR BUILD", "RECOMMEND BUILD"),
+                                false,
+                            )
+                            .on_click(cx.listener(|v, _, _, cx| v.recommend(cx))),
                         )
-                        .child(div().flex_1().min_w(px(200.)).child(prose(
+                        .child(div().flex_1().min_w(px(200.)).child(prose(tr!(
                             "Completa las ranuras libres hacia lo que juega la comunidad con este warframe, con tus mods. Lo que ya has puesto se queda.",
-                        ))),
+                            "Fills the empty slots toward how the community plays this warframe, using your mods. What you have already placed stays."
+                        )))),
                 )
                 .when_some(failed, |panel, error| {
-                    panel.child(prose(format!("Sin datos de Overframe: {error}")))
+                    panel.child(prose(trf!(
+                        "Sin datos de Overframe: {error}",
+                        "No Overframe data: {error}"
+                    )))
                 });
         };
         let community = match self.community.get(&build.frame) {
@@ -644,12 +720,12 @@ impl BuildsView {
             .flex_wrap()
             .items_center()
             .gap(px(6.))
-            .child(register("OBJETIVO", 8., palette().platinum_deep).mr(px(4.)));
+            .child(register(tr!("OBJETIVO", "TARGET"), 8., palette().platinum_deep).mr(px(4.)));
         if let Some(community) = community {
             aims = aims.child(
                 chip(
                     "aim-consensus",
-                    format!("CONSENSO DE {}", community.builds.len()),
+                    trf!("CONSENSO DE {}", "CONSENSUS OF {}", community.builds.len()),
                     self.aim.is_none(),
                 )
                 .on_click(cx.listener(|v, _, _, cx| {
@@ -666,7 +742,11 @@ impl BuildsView {
                 aims = aims.child(
                     chip(
                         SharedString::from(format!("aim-{index}")),
-                        format!("{} · {}", title.to_uppercase(), chosen.score),
+                        format!(
+                            "{} · {}",
+                            title.to_uppercase(),
+                            crate::i18n::thousands(chosen.score)
+                        ),
                         self.aim == Some(index),
                     )
                     .on_click(cx.listener(move |v, _, _, cx| {
@@ -678,16 +758,18 @@ impl BuildsView {
             }
         }
         let target = proposal.target;
-        let goal = format!(
+        let goal = trf!(
             "Fuerza {} · Duración {} · Rango {} · Eficiencia {}",
+            "Strength {} · Duration {} · Range {} · Efficiency {}",
             percent(target.strength),
             percent(target.duration),
             percent(target.range),
             percent(target.efficiency)
         );
         let result = calc::stats(&proposal.build, data).map(|stats| {
-            format!(
+            trf!(
                 "Fuerza {} · Duración {} · Rango {} · Eficiencia {}",
+                "Strength {} · Duration {} · Range {} · Efficiency {}",
                 percent(stats.strength),
                 percent(stats.duration),
                 percent(stats.range),
@@ -706,7 +788,7 @@ impl BuildsView {
                 let module = data.module(&slotted.unique)?;
                 Some(format!(
                     "{} ({})",
-                    module.name,
+                    shown_name(&module.unique, &module.name),
                     slot_label(*slot).to_lowercase()
                 ))
             })
@@ -722,25 +804,40 @@ impl BuildsView {
         let spent =
             calc::capacity(&proposal.build, data).is_some_and(|capacity| capacity.remaining() < 4);
         let short = (free > 0 && spent).then(|| {
-            format!(
-                "Quedan {free} ranuras libres sin capacidad para más: con forma que coincida con estos mods cabrían más."
-            )
+            if free == 1 {
+                trf!(
+                    "Quedan {free} ranuras libres sin capacidad para más: con forma que coincida con estos mods cabrían más.",
+                    "{free} free slot remains with no capacity for more: Forma matching these mods would fit more."
+                )
+            } else {
+                trf!(
+                    "Quedan {free} ranuras libres sin capacidad para más: con forma que coincida con estos mods cabrían más.",
+                    "{free} free slots remain with no capacity for more: Forma matching these mods would fit more."
+                )
+            }
         });
         panel
             .child(register(
-                "RECOMENDACIÓN · BUILDS MÁS VOTADAS EN OVERFRAME (NO OFICIAL)",
+                tr!(
+                    "RECOMENDACIÓN · BUILDS MÁS VOTADAS EN OVERFRAME (NO OFICIAL)",
+                    "RECOMMENDATION · MOST VOTED BUILDS ON OVERFRAME (UNOFFICIAL)"
+                ),
                 9.,
                 palette().gold,
             ))
             .child(aims)
-            .child(prose(format!("Objetivo: {goal}")))
+            .child(prose(trf!("Objetivo: {}", "Target: {}", goal)))
             .when_some(result, |panel, result| {
-                panel.child(prose(format!("Con la propuesta: {result}")))
+                panel.child(prose(trf!("Con la propuesta: {}", "With the proposal: {}", result)))
             })
             .child(prose(if added.is_empty() {
-                "Ningún mod calculable acerca más la build al objetivo: lo que falta es de fragmentos, arcanos o mods de utilidad.".to_string()
+                tr!(
+                    "Ningún mod calculable acerca más la build al objetivo: lo que falta es de fragmentos, arcanos o mods de utilidad.",
+                    "No computable mod brings the build any closer to the target: what is missing comes from shards, arcanes or utility mods."
+                )
+                .to_string()
             } else {
-                format!("Añade {}.", added.join(", "))
+                trf!("Añade {}.", "Adds {}.", added.join(", "))
             }))
             .when_some(proposal.aura_reason.clone(), |panel, why| {
                 panel.child(prose(format!("Aura · {why}")))
@@ -755,37 +852,45 @@ impl BuildsView {
                     .items_center()
                     .gap(px(6.))
                     .when(!added.is_empty(), |row| {
-                        row.child(chip("apply-proposal", "APLICAR", true).on_click(
-                            cx.listener(|v, _, _, cx| {
-                                if let Some(proposal) = v.proposal.take() {
-                                    v.build = Some(proposal.build);
-                                    v.store();
-                                    cx.notify();
-                                }
-                            }),
-                        ))
-                    })
-                    .child(chip("dismiss-proposal", "DESCARTAR", false).on_click(cx.listener(
-                        |v, _, _, cx| {
-                            v.proposal = None;
-                            cx.notify()
-                        },
-                    )))
-                    .when(!self.owned.is_empty(), |row| {
                         row.child(
-                            chip("proposal-owned", "SOLO MIS MODS", only_owned).on_click(
+                            chip("apply-proposal", tr!("APLICAR", "APPLY"), true).on_click(
                                 cx.listener(|v, _, _, cx| {
-                                    v.aim_any = !v.aim_any;
-                                    v.propose();
-                                    cx.notify()
+                                    if let Some(proposal) = v.proposal.take() {
+                                        v.build = Some(proposal.build);
+                                        v.store();
+                                        cx.notify();
+                                    }
                                 }),
                             ),
                         )
+                    })
+                    .child(
+                        chip("dismiss-proposal", tr!("DESCARTAR", "DISCARD"), false).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                v.proposal = None;
+                                cx.notify()
+                            }),
+                        ),
+                    )
+                    .when(!self.owned.is_empty(), |row| {
+                        row.child(
+                            chip(
+                                "proposal-owned",
+                                tr!("SOLO MIS MODS", "ONLY MY MODS"),
+                                only_owned,
+                            )
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.aim_any = !v.aim_any;
+                                v.propose();
+                                cx.notify()
+                            })),
+                        )
                     }),
             )
-            .child(prose(
+            .child(prose(tr!(
                 "Los objetivos incluyen fragmentos de Archon y arcanos que el editor no calcula: quedarse algo corto es normal.",
-            ))
+                "Targets include Archon shards and arcanes the editor does not compute: falling a little short is normal."
+            )))
     }
 
     /// A game config as the editor's build: forma the frame already has innately is no forma.
@@ -841,12 +946,14 @@ impl BuildsView {
             .as_ref()
             .filter(|(equipped, _)| equipped == frame)
             .map(|(_, index)| *index);
-        let mut row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .child(register("IMPORTAR DEL JUEGO", 8., palette().platinum_deep).mr(px(4.)));
+        let mut row = div().flex().flex_wrap().items_center().gap(px(6.)).child(
+            register(
+                tr!("IMPORTAR DEL JUEGO", "IMPORT FROM GAME"),
+                8.,
+                palette().platinum_deep,
+            )
+            .mr(px(4.)),
+        );
         for config in configs {
             let on = self.build.as_ref() == Some(&self.imported(config));
             let mut label = config.letter().to_string();
@@ -854,7 +961,7 @@ impl BuildsView {
                 label = format!("{label} · {}", config.build.name.to_uppercase());
             }
             if equipped == Some(config.index) {
-                label = format!("{label} · EQUIPADA");
+                label = format!("{label} · {}", tr!("EQUIPADA", "EQUIPPED"));
             }
             let config = config.clone();
             row = row.child(
@@ -877,9 +984,10 @@ impl BuildsView {
             Some(
                 chip(
                     "open-equipped",
-                    format!(
+                    trf!(
                         "EQUIPADO EN EL JUEGO · {} · {}",
-                        frame.name.to_uppercase(),
+                        "EQUIPPED IN GAME · {} · {}",
+                        shown_frame_name(frame).to_uppercase(),
                         config.letter()
                     ),
                     false,
@@ -917,12 +1025,14 @@ impl BuildsView {
             return None;
         }
         builds.sort_by(|a, b| a.1.name.cmp(&b.1.name));
-        let mut row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .child(register("TUS BUILDS", 8., palette().platinum_deep).mr(px(4.)));
+        let mut row = div().flex().flex_wrap().items_center().gap(px(6.)).child(
+            register(
+                tr!("TUS BUILDS", "YOUR BUILDS"),
+                8.,
+                palette().platinum_deep,
+            )
+            .mr(px(4.)),
+        );
         for (build, frame) in builds {
             let on = Some(build.frame.as_str()) == current;
             let unique = build.frame.clone();
@@ -962,7 +1072,7 @@ impl BuildsView {
                         },
                     ))
                     .child(register(
-                        frame.name.to_uppercase(),
+                        shown_frame_name(frame).to_uppercase(),
                         9.,
                         if on {
                             palette().platinum
@@ -984,7 +1094,7 @@ impl BuildsView {
         frame_name: &str,
         query: &str,
     ) -> Vec<&'a ModDef> {
-        let query = query.trim().to_lowercase();
+        let query = query.trim();
         let build = self.build.as_ref();
         let equipped: HashSet<&str> = build
             .map(|build| {
@@ -1012,12 +1122,25 @@ impl BuildsView {
             .filter(|module| !equipped.contains(module.unique.as_str()))
             .filter(|module| !self.owned_only || self.owned.contains(&module.name))
             .filter(|module| {
-                query.is_empty()
-                    || module.name.to_lowercase().contains(&query)
-                    || module.ranks.last().is_some_and(|rank| {
-                        rank.text
+                if query.is_empty() {
+                    return true;
+                }
+                if words_match(&search_haystack(&module.name, &module.unique), query) {
+                    return true;
+                }
+                if module.ranks.last().is_some_and(|rank| {
+                    rank.text
+                        .iter()
+                        .any(|line| words_match(&crate::names::normalize(line), query))
+                }) {
+                    return true;
+                }
+                crate::names::text(&module.unique)
+                    .and_then(|text| text.ranks.last().cloned())
+                    .is_some_and(|lines| {
+                        lines
                             .iter()
-                            .any(|line| line.to_lowercase().contains(&query))
+                            .any(|line| words_match(&crate::names::normalize(line), query))
                     })
             })
             .collect::<Vec<_>>();
@@ -1078,24 +1201,37 @@ fn fill_from_game(build: &mut Build, game: &GameBuilds) -> bool {
 
 fn issue_text(issue: &calc::Issue) -> String {
     match issue {
-        calc::Issue::UnknownFrame => "Warframe desconocido en los datos actuales".into(),
-        calc::Issue::UnknownMod(slot) => format!("{}: mod desconocido", slot_label(*slot)),
-        calc::Issue::OverCapacity(over) => format!("Te pasas de capacidad por {over}"),
-        calc::Issue::Duplicate(slot) => {
-            format!(
-                "{}: mod repetido o variante de otro equipado",
-                slot_label(*slot)
-            )
+        calc::Issue::UnknownFrame => tr!(
+            "Warframe desconocido en los datos actuales",
+            "Unknown warframe in the current data"
+        )
+        .into(),
+        calc::Issue::UnknownMod(slot) => {
+            trf!("{}: mod desconocido", "{}: unknown mod", slot_label(*slot))
         }
-        calc::Issue::WrongSlot(slot) => {
-            format!("{}: este mod no va en esta ranura", slot_label(*slot))
+        calc::Issue::OverCapacity(over) => {
+            trf!("Te pasas de capacidad por {}", "Over capacity by {}", over)
         }
-        calc::Issue::NotForFrame(slot) => {
-            format!("{}: aumento de otro warframe", slot_label(*slot))
-        }
-        calc::Issue::RankTooHigh(slot) => {
-            format!("{}: rango por encima del máximo", slot_label(*slot))
-        }
+        calc::Issue::Duplicate(slot) => trf!(
+            "{}: mod repetido o variante de otro equipado",
+            "{}: duplicate mod or variant of another equipped",
+            slot_label(*slot)
+        ),
+        calc::Issue::WrongSlot(slot) => trf!(
+            "{}: este mod no va en esta ranura",
+            "{}: this mod does not go in this slot",
+            slot_label(*slot)
+        ),
+        calc::Issue::NotForFrame(slot) => trf!(
+            "{}: aumento de otro warframe",
+            "{}: augment for another warframe",
+            slot_label(*slot)
+        ),
+        calc::Issue::RankTooHigh(slot) => trf!(
+            "{}: rango por encima del máximo",
+            "{}: rank above the maximum",
+            slot_label(*slot)
+        ),
     }
 }
 
@@ -1111,8 +1247,8 @@ impl Format {
     fn value(self, value: f32) -> String {
         match self {
             Self::Percent => percent(value),
-            Self::Whole => format!("{value:.0}"),
-            Self::Decimal => format!("{value:.2}"),
+            Self::Whole => crate::i18n::thousands(value.round() as u64),
+            Self::Decimal => crate::i18n::decimal(format!("{value:.2}")),
         }
     }
 
@@ -1122,8 +1258,8 @@ impl Format {
         let size = delta.abs();
         match self {
             Self::Percent => format!("{sign}{:.0}%", size * 100.),
-            Self::Whole => format!("{sign}{size:.0}"),
-            Self::Decimal => format!("{sign}{size:.2}"),
+            Self::Whole => format!("{sign}{}", crate::i18n::thousands(size.round() as u64)),
+            Self::Decimal => format!("{sign}{}", crate::i18n::decimal(format!("{size:.2}"))),
         }
     }
 }
@@ -1193,7 +1329,7 @@ impl Dragged {
             from,
             unique: module.unique.clone(),
             rank,
-            name: module.name.clone(),
+            name: shown_name(&module.unique, &module.name),
             rarity: module.rarity.clone(),
             aura: module.aura,
             exilus: module.exilus,
@@ -1269,11 +1405,11 @@ fn face(
     art: Option<Arc<Image>>,
     compact: bool,
 ) -> Div {
-    let line = module
-        .ranks
-        .get(rank as usize)
-        .and_then(|rank| rank.text.first().cloned())
+    let line = mod_lines(module, rank)
+        .into_iter()
+        .next()
         .unwrap_or_default();
+    let name = shown_name(&module.unique, &module.name);
     if compact {
         return div()
             .w(px(width))
@@ -1305,11 +1441,11 @@ fn face(
                     .items_center()
                     .px(px(4.))
                     .overflow_hidden()
-                    .child(div().text_center().child(mark(
-                        module.name.clone(),
-                        11.,
-                        palette().platinum,
-                    ))),
+                    .child(
+                        div()
+                            .text_center()
+                            .child(mark(name, 11., palette().platinum)),
+                    ),
             )
             .child(pips(rank, module.max_rank));
     }
@@ -1366,11 +1502,11 @@ fn face(
                 .gap(px(2.))
                 .px(px(6.))
                 .overflow_hidden()
-                .child(div().text_center().child(mark(
-                    module.name.clone(),
-                    12.,
-                    palette().platinum,
-                )))
+                .child(
+                    div()
+                        .text_center()
+                        .child(mark(name, 12., palette().platinum)),
+                )
                 .child(
                     div()
                         .w_full()
@@ -1387,13 +1523,13 @@ fn shard_short(shard: &shard_table::Shard, tauforged: bool) -> String {
     use super::Stat;
     let amount = shard.amount(tauforged);
     let tag = match shard.stat {
-        Some(Stat::AbilityStrength) => "FUE",
-        Some(Stat::AbilityDuration) => "DUR",
-        Some(Stat::CastingSpeed) => "LANZ",
-        Some(Stat::Health) => "SAL",
-        Some(Stat::Shield) => "ESC",
-        Some(Stat::Energy) => "ENE",
-        Some(Stat::Armor) => "ARM",
+        Some(Stat::AbilityStrength) => tr!("FUE", "STR"),
+        Some(Stat::AbilityDuration) => tr!("DUR", "DUR"),
+        Some(Stat::CastingSpeed) => tr!("LANZ", "CAST"),
+        Some(Stat::Health) => tr!("SAL", "HP"),
+        Some(Stat::Shield) => tr!("ESC", "SHD"),
+        Some(Stat::Energy) => tr!("ENE", "EN"),
+        Some(Stat::Armor) => tr!("ARM", "ARM"),
         _ => return shard.color.label().to_string(),
     };
     let percent = matches!(
@@ -1422,11 +1558,11 @@ fn arcane_face(
     height: f32,
     art: Option<Arc<Image>>,
 ) -> Div {
-    let line = arcane
-        .ranks
-        .get(usize::from(rank.min(arcane.max_rank)))
-        .and_then(|rank| rank.text.first().cloned())
+    let line = arcane_lines(arcane, rank)
+        .into_iter()
+        .next()
         .unwrap_or_default();
+    let name = shown_name(&arcane.unique, &arcane.name);
     div()
         .w(px(width))
         .h(px(height))
@@ -1454,7 +1590,7 @@ fn arcane_face(
                 .flex_col()
                 .gap(px(3.))
                 .overflow_hidden()
-                .child(mark(arcane.name.clone(), 11., palette().platinum))
+                .child(mark(name, 11., palette().platinum))
                 .child(register(line, 7., palette().platinum_deep))
                 .child(pips(rank.min(arcane.max_rank), arcane.max_rank).justify_start()),
         )
@@ -1576,7 +1712,7 @@ impl BuildsView {
                     empty.child(register("FORMA", 7., palette().gold))
                 }),
         };
-        let id = SharedString::from(format!("build-slot-{}", slot_label(slot)));
+        let id = SharedString::from(format!("build-slot-{}", slot_id(slot)));
         let mut card = div()
             .id(id)
             .flex_none()
@@ -1622,10 +1758,19 @@ impl BuildsView {
         card
     }
 
+    /// What the library is filling: a mod slot, or an arcane slot. An id that does not change
+    /// with the language.
+    fn target_id(&self) -> String {
+        match self.arcane_slot {
+            Some(index) => format!("ARCANO {}", index + 1),
+            None => slot_id(self.selected),
+        }
+    }
+
     /// What the library is filling: a mod slot, or an arcane slot.
     fn target_label(&self) -> String {
         match self.arcane_slot {
-            Some(index) => format!("ARCANO {}", index + 1),
+            Some(index) => trf!("ARCANO {}", "ARCANE {}", index + 1),
             None => slot_label(self.selected),
         }
     }
@@ -1651,7 +1796,7 @@ impl BuildsView {
 
     /// Arcanes for the library, filtered by the search: those the editor computes first.
     fn arcane_candidates<'a>(&self, data: &'a BuildData, query: &str) -> Vec<&'a ArcaneDef> {
-        let query = query.trim().to_lowercase();
+        let query = query.trim();
         let equipped: HashSet<&str> = self
             .build
             .iter()
@@ -1664,12 +1809,25 @@ impl BuildsView {
             .filter(|arcane| !equipped.contains(arcane.unique.as_str()))
             .filter(|arcane| !self.owned_only || self.owned.contains(&arcane.name))
             .filter(|arcane| {
-                query.is_empty()
-                    || arcane.name.to_lowercase().contains(&query)
-                    || arcane.ranks.last().is_some_and(|rank| {
-                        rank.text
+                if query.is_empty() {
+                    return true;
+                }
+                if words_match(&search_haystack(&arcane.name, &arcane.unique), query) {
+                    return true;
+                }
+                if arcane.ranks.last().is_some_and(|rank| {
+                    rank.text
+                        .iter()
+                        .any(|line| words_match(&crate::names::normalize(line), query))
+                }) {
+                    return true;
+                }
+                crate::names::text(&arcane.unique)
+                    .and_then(|text| text.ranks.last().cloned())
+                    .is_some_and(|lines| {
+                        lines
                             .iter()
-                            .any(|line| line.to_lowercase().contains(&query))
+                            .any(|line| words_match(&crate::names::normalize(line), query))
                     })
             })
             .collect();
@@ -1714,7 +1872,7 @@ impl BuildsView {
                 .border_1()
                 .border_color(rgb(palette().rule_control))
                 .child(register(
-                    format!("ARCANO {}", index + 1),
+                    trf!("ARCANO {}", "ARCANE {}", index + 1),
                     8.,
                     palette().platinum_deep,
                 )),
@@ -1756,7 +1914,7 @@ impl BuildsView {
             let selected = self.shard_slot == Some(index);
             let (fill, label) = match parsed {
                 Some((shard, tauforged)) => (shard.color.rgb(), shard_short(shard, tauforged)),
-                None => (palette().well, format!("FRAGMENTO {}", index + 1)),
+                None => (palette().well, trf!("FRAGMENTO {}", "SHARD {}", index + 1)),
             };
             row = row.child(
                 div()
@@ -1808,41 +1966,41 @@ impl BuildsView {
             .and_then(|build| build.shards[place].as_deref())
             .and_then(shard_table::parse);
         let tauforged = self.tauforged;
-        let mut controls =
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .p(px(12.))
-                .bg(rgb(palette().well))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(register(
-                            format!("FRAGMENTO {}", index + 1),
-                            9.,
-                            palette().gold,
-                        ))
-                        .child(mark(
-                            current.map_or_else(
-                                || "Elige un fragmento".to_string(),
-                                |(shard, tauforged)| {
-                                    let mut text = shard.describe(tauforged);
-                                    if tauforged {
-                                        text.push_str(" · tauforjado");
-                                    }
-                                    text
-                                },
-                            ),
-                            14.,
-                            palette().platinum,
-                        ))
-                        .child(div().flex_1())
-                        .child(chip("shard-tauforged", "TAUFORJADO", tauforged).on_click(
-                            cx.listener(move |v, _, _, cx| {
+        let mut controls = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .bg(rgb(palette().well))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(register(
+                        trf!("FRAGMENTO {}", "SHARD {}", index + 1),
+                        9.,
+                        palette().gold,
+                    ))
+                    .child(mark(
+                        current.map_or_else(
+                            || tr!("Elige un fragmento", "Choose a shard").to_string(),
+                            |(shard, tauforged)| {
+                                let mut text = shard.describe(tauforged);
+                                if tauforged {
+                                    text.push_str(tr!(" · tauforjado", " · tauforged"));
+                                }
+                                text
+                            },
+                        ),
+                        14.,
+                        palette().platinum,
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        chip("shard-tauforged", tr!("TAUFORJADO", "TAUFORGED"), tauforged)
+                            .on_click(cx.listener(move |v, _, _, cx| {
                                 v.tauforged = !tauforged;
                                 // The socket's own shard follows, so the toggle reads on it at once.
                                 v.edit(cx, |build| {
@@ -1853,14 +2011,16 @@ impl BuildsView {
                                             Some(shard_table::path(shard, !tauforged));
                                     }
                                 });
+                            })),
+                    )
+                    .when(current.is_some(), |row| {
+                        row.child(stamp("remove-shard", tr!("Quitar", "Remove")).on_click(
+                            cx.listener(move |v, _, _, cx| {
+                                v.edit(cx, |build| build.shards[place] = None)
                             }),
                         ))
-                        .when(current.is_some(), |row| {
-                            row.child(stamp("remove-shard", "Quitar").on_click(cx.listener(
-                                move |v, _, _, cx| v.edit(cx, |build| build.shards[place] = None),
-                            )))
-                        }),
-                );
+                    }),
+            );
         for color in ShardColor::ALL {
             let mut line = div().flex().flex_wrap().items_center().gap(px(6.)).child(
                 div()
@@ -1891,9 +2051,10 @@ impl BuildsView {
             }
             controls = controls.child(line);
         }
-        controls.child(prose(
+        controls.child(prose(tr!(
             "Se calculan los de Fuerza, Duración, Velocidad de lanzamiento, Salud, Escudos, Energía y Armadura; el resto solo se muestra.",
-        ))
+            "Ability Strength, Duration, Casting Speed, Health, Shields, Energy and Armor are computed; the rest are only shown."
+        )))
     }
 
     /// The selected arcane slot's controls: rank, removal, its words and its condition.
@@ -1919,14 +2080,20 @@ impl BuildsView {
                     .items_center()
                     .gap(px(12.))
                     .child(register(
-                        format!("ARCANO {}", index + 1),
+                        trf!("ARCANO {}", "ARCANE {}", index + 1),
                         9.,
                         palette().gold,
                     ))
                     .child(mark(
                         arcane.as_ref().map_or_else(
-                            || "Elige un arcano de la lista".into(),
-                            |a| a.name.clone(),
+                            || {
+                                tr!(
+                                    "Elige un arcano de la lista",
+                                    "Choose an arcane from the list"
+                                )
+                                .into()
+                            },
+                            |a| shown_name(&a.unique, &a.name),
                         ),
                         14.,
                         palette().platinum,
@@ -1944,7 +2111,7 @@ impl BuildsView {
                 .flex_wrap()
                 .items_center()
                 .gap(px(8.))
-                .child(register("RANGO", 8., palette().platinum_deep))
+                .child(register(tr!("RANGO", "RANK"), 8., palette().platinum_deep))
                 .child(
                     action_stamp("arcane-down", "−", rank > 0).when(rank > 0, |b| {
                         b.on_click(cx.listener(move |v, _, _, cx| {
@@ -1969,25 +2136,28 @@ impl BuildsView {
                     }),
                 )
                 .child(div().flex_1())
-                .child(stamp("remove-arcane", "Quitar").on_click(
+                .child(stamp("remove-arcane", tr!("Quitar", "Remove")).on_click(
                     cx.listener(move |v, _, _, cx| v.edit(cx, |build| build.arcanes[place] = None)),
                 )),
         );
         let level = arcane.ranks.get(usize::from(rank));
-        controls = controls.children(
-            level
-                .map(|level| level.text.clone())
-                .unwrap_or_default()
-                .into_iter()
-                .map(prose),
-        );
+        controls = controls.children(arcane_lines(&arcane, rank).into_iter().map(prose));
         let note = match level {
-            Some(level) if level.bonus.effects.is_empty() && level.bonus.strength_per_health.is_none() => {
-                Some("El editor no calcula este efecto: solo se muestra.".to_string())
+            Some(level)
+                if level.bonus.effects.is_empty() && level.bonus.strength_per_health.is_none() =>
+            {
+                Some(
+                    tr!(
+                        "El editor no calcula este efecto: solo se muestra.",
+                        "The editor does not compute this effect: it is only shown."
+                    )
+                    .to_string(),
+                )
             }
             Some(level) => level.bonus.condition.as_ref().map(|condition| {
-                format!(
-                    "Condicional ({condition}): el arsenal no lo cuenta. Actívalo en Estadísticas para verlo con la condición cumplida y todas sus acumulaciones."
+                trf!(
+                    "Condicional ({condition}): el arsenal no lo cuenta. Actívalo en Estadísticas para verlo con la condición cumplida y todas sus acumulaciones.",
+                    "Conditional ({condition}): the Arsenal does not count it. Enable it in Stats to see it with the condition met and all its stacks."
                 )
             }),
             None => None,
@@ -2013,15 +2183,20 @@ impl BuildsView {
             SlotId::Exilus => build.forma_exilus,
             SlotId::General(index) => build.forma_general[index as usize],
         });
-        forma = forma.child(chip("forma-none", "SIN FORMA", current.is_none()).on_click(
-            cx.listener(move |v, _, _, cx| {
+        forma = forma.child(
+            chip(
+                "forma-none",
+                tr!("SIN FORMA", "NO FORMA"),
+                current.is_none(),
+            )
+            .on_click(cx.listener(move |v, _, _, cx| {
                 v.edit(cx, |build| {
                     if let Some(place) = Self::forma_mut(build, slot) {
                         *place = None;
                     }
                 })
-            }),
-        ));
+            })),
+        );
         for polarity in POLARITIES {
             let on = current == Some(polarity);
             forma = forma.child(
@@ -2089,9 +2264,10 @@ impl BuildsView {
                     .gap(px(12.))
                     .child(register(slot_label(slot), 9., palette().gold))
                     .child(mark(
-                        module
-                            .as_ref()
-                            .map_or_else(|| "Elige un mod de la lista".into(), |m| m.name.clone()),
+                        module.as_ref().map_or_else(
+                            || tr!("Elige un mod de la lista", "Choose a mod from the list").into(),
+                            |m| shown_name(&m.unique, &m.name),
+                        ),
                         14.,
                         palette().platinum,
                     )),
@@ -2099,57 +2275,50 @@ impl BuildsView {
         if let (Some(slotted), Some(module)) = (slotted, module.as_ref()) {
             let rank = slotted.rank;
             let max = module.max_rank;
-            controls = controls
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(register("RANGO", 8., palette().platinum_deep))
-                        .child(
-                            action_stamp("rank-down", "−", rank > 0).when(rank > 0, |b| {
-                                b.on_click(cx.listener(move |v, _, _, cx| {
+            controls =
+                controls
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(register(tr!("RANGO", "RANK"), 8., palette().platinum_deep))
+                            .child(
+                                action_stamp("rank-down", "−", rank > 0).when(rank > 0, |b| {
+                                    b.on_click(cx.listener(move |v, _, _, cx| {
+                                        v.edit(cx, |build| {
+                                            if let Some(Some(place)) = Self::slot_mut(build, slot) {
+                                                place.rank = rank - 1;
+                                            }
+                                        })
+                                    }))
+                                }),
+                            )
+                            .child(register(format!("{rank} / {max}"), 11., palette().platinum))
+                            .child(
+                                action_stamp("rank-up", "+", rank < max).when(rank < max, |b| {
+                                    b.on_click(cx.listener(move |v, _, _, cx| {
+                                        v.edit(cx, |build| {
+                                            if let Some(Some(place)) = Self::slot_mut(build, slot) {
+                                                place.rank = rank + 1;
+                                            }
+                                        })
+                                    }))
+                                }),
+                            )
+                            .child(div().flex_1())
+                            .child(stamp("remove-mod", tr!("Quitar", "Remove")).on_click(
+                                cx.listener(move |v, _, _, cx| {
                                     v.edit(cx, |build| {
-                                        if let Some(Some(place)) = Self::slot_mut(build, slot) {
-                                            place.rank = rank - 1;
+                                        if let Some(place) = Self::slot_mut(build, slot) {
+                                            *place = None;
                                         }
                                     })
-                                }))
-                            }),
-                        )
-                        .child(register(format!("{rank} / {max}"), 11., palette().platinum))
-                        .child(
-                            action_stamp("rank-up", "+", rank < max).when(rank < max, |b| {
-                                b.on_click(cx.listener(move |v, _, _, cx| {
-                                    v.edit(cx, |build| {
-                                        if let Some(Some(place)) = Self::slot_mut(build, slot) {
-                                            place.rank = rank + 1;
-                                        }
-                                    })
-                                }))
-                            }),
-                        )
-                        .child(div().flex_1())
-                        .child(stamp("remove-mod", "Quitar").on_click(cx.listener(
-                            move |v, _, _, cx| {
-                                v.edit(cx, |build| {
-                                    if let Some(place) = Self::slot_mut(build, slot) {
-                                        *place = None;
-                                    }
-                                })
-                            },
-                        ))),
-                )
-                .children(
-                    module
-                        .ranks
-                        .get(rank as usize)
-                        .map(|rank| rank.text.clone())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(prose),
-                );
+                                }),
+                            )),
+                    )
+                    .children(mod_lines(module, rank).into_iter().map(prose));
         }
         controls.child(forma)
     }
@@ -2177,27 +2346,62 @@ impl BuildsView {
         let columns = if width >= 600. { 2. } else { 1. };
         let row = (width - 4. * (columns - 1.)) / columns;
         let rows = [
-            ("FUERZA", base.strength, stats.strength, Format::Percent),
-            ("DURACIÓN", base.duration, stats.duration, Format::Percent),
-            ("RANGO", base.range, stats.range, Format::Percent),
             (
-                "EFICIENCIA",
+                tr!("FUERZA", "STRENGTH"),
+                base.strength,
+                stats.strength,
+                Format::Percent,
+            ),
+            (
+                tr!("DURACIÓN", "DURATION"),
+                base.duration,
+                stats.duration,
+                Format::Percent,
+            ),
+            (
+                tr!("RANGO", "RANGE"),
+                base.range,
+                stats.range,
+                Format::Percent,
+            ),
+            (
+                tr!("EFICIENCIA", "EFFICIENCY"),
                 base.efficiency,
                 stats.efficiency,
                 Format::Percent,
             ),
             (
-                "VEL. DE LANZAMIENTO",
+                tr!("VEL. DE LANZAMIENTO", "CAST SPEED"),
                 base.casting_speed,
                 stats.casting_speed,
                 Format::Percent,
             ),
-            ("SALUD", base.health, stats.health, Format::Whole),
-            ("ESCUDOS", base.shield, stats.shield, Format::Whole),
-            ("ARMADURA", base.armor, stats.armor, Format::Whole),
-            ("ENERGÍA", base.energy, stats.energy, Format::Whole),
             (
-                "VEL. DE CARRERA",
+                tr!("SALUD", "HEALTH"),
+                base.health,
+                stats.health,
+                Format::Whole,
+            ),
+            (
+                tr!("ESCUDOS", "SHIELDS"),
+                base.shield,
+                stats.shield,
+                Format::Whole,
+            ),
+            (
+                tr!("ARMADURA", "ARMOR"),
+                base.armor,
+                stats.armor,
+                Format::Whole,
+            ),
+            (
+                tr!("ENERGÍA", "ENERGY"),
+                base.energy,
+                stats.energy,
+                Format::Whole,
+            ),
+            (
+                tr!("VEL. DE CARRERA", "SPRINT SPEED"),
                 base.sprint,
                 stats.sprint,
                 Format::Decimal,
@@ -2215,15 +2419,25 @@ impl BuildsView {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.))
-                    .child(register("ESTADÍSTICAS · RANGO 30", 9., palette().gold))
+                    .child(register(
+                        tr!("ESTADÍSTICAS · RANGO 30", "STATS · RANK 30"),
+                        9.,
+                        palette().gold,
+                    ))
                     .child(div().flex_1())
                     .when(has_conditional(build, data), |line| {
                         line.child(
-                            chip("stats-conditional", "ARCANOS CONDICIONALES", conditional)
-                                .on_click(cx.listener(move |v, _, _, cx| {
+                            chip(
+                                "stats-conditional",
+                                tr!("ARCANOS CONDICIONALES", "CONDITIONAL ARCANES"),
+                                conditional,
+                            )
+                            .on_click(cx.listener(
+                                move |v, _, _, cx| {
                                     v.conditional = !conditional;
                                     cx.notify()
-                                })),
+                                },
+                            )),
                         )
                     }),
             )
@@ -2293,20 +2507,28 @@ impl Render for BuildsView {
                     .gap(px(18.))
                     .child(title("Builds", if narrow_page { 22. } else { 30. }))
                     .when(!narrow_page, |row| {
-                        row.child(div().max_w(px(460.)).child(prose(
+                        row.child(div().max_w(px(460.)).child(prose(tr!(
                             "Arrastra los mods de la biblioteca a las ranuras, o entre ranuras para cambiarlos de sitio; suelta uno en la biblioteca para quitarlo. Todo se calcula aquí, sin tocar el juego.",
-                        )))
+                            "Drag mods from the library to the slots, or between slots to move them; drop one on the library to remove it. Everything is computed here, without touching the game."
+                        ))))
                     }),
             );
         let Some(data) = self.data.clone() else {
             let note = match &self.failed {
-                Some(error) => format!("No se pudieron descargar los datos de mods: {error}"),
-                None => "Cargando los datos de warframes y mods…".into(),
+                Some(error) => trf!(
+                    "No se pudieron descargar los datos de mods: {error}",
+                    "Could not download the mod data: {error}"
+                ),
+                None => tr!(
+                    "Cargando los datos de warframes y mods…",
+                    "Loading warframe and mod data…"
+                )
+                .into(),
             };
             return column(sheet.child(prose(note))).into_any_element();
         };
         // Frame picker.
-        let query = self.frame_search.read(cx).text().trim().to_lowercase();
+        let query = self.frame_search.read(cx).text().trim().to_owned();
         let mut picker = div().flex().flex_col().gap(px(8.)).child(
             div()
                 .w(px(content.min(360.)))
@@ -2317,14 +2539,14 @@ impl Render for BuildsView {
             for frame in data
                 .frames
                 .iter()
-                .filter(|frame| frame.name.to_lowercase().contains(&query))
+                .filter(|frame| words_match(&search_haystack(&frame.name, &frame.unique), &query))
                 .take(16)
             {
                 let unique = frame.unique.clone();
                 matches = matches.child(
                     chip(
                         SharedString::from(format!("frame-{}", frame.unique)),
-                        frame.name.to_uppercase(),
+                        shown_frame_name(frame).to_uppercase(),
                         false,
                     )
                     .on_click(cx.listener(move |v, _, _, cx| v.open_frame(unique.clone(), cx))),
@@ -2336,13 +2558,17 @@ impl Render for BuildsView {
         }
         sheet = sheet.child(picker);
         let Some(build) = self.build.clone() else {
-            return column(sheet.child(prose("Busca un warframe para empezar su build.")))
-                .into_any_element();
+            return column(sheet.child(prose(tr!(
+                "Busca un warframe para empezar su build.",
+                "Search for a warframe to start its build."
+            ))))
+            .into_any_element();
         };
         let Some(frame) = data.frame(&build.frame).cloned() else {
-            return column(sheet.child(prose(
+            return column(sheet.child(prose(tr!(
                 "El warframe de esta build ya no está en los datos. Elige otro.",
-            )))
+                "The warframe of this build is no longer in the data. Choose another."
+            ))))
             .into_any_element();
         };
         let capacity = calc::capacity(&build, &data);
@@ -2361,23 +2587,27 @@ impl Render for BuildsView {
                 )
             })
             .child(mark(
-                frame.name.clone(),
+                shown_frame_name(&frame),
                 if narrow_page { 18. } else { 26. },
                 palette().platinum,
             ))
-            .child(chip("reactor", "REACTOR OROKIN", reactor).on_click(
-                cx.listener(move |v, _, _, cx| v.edit(cx, |build| build.reactor = !reactor)),
-            ))
             .child(
-                stamp("clear-build", "Vaciar build").on_click(cx.listener(|v, _, _, cx| {
-                    v.edit(cx, |build| {
-                        *build = Build {
-                            frame: build.frame.clone(),
-                            reactor: build.reactor,
-                            ..Build::default()
-                        }
-                    })
-                })),
+                chip("reactor", tr!("REACTOR OROKIN", "OROKIN REACTOR"), reactor).on_click(
+                    cx.listener(move |v, _, _, cx| v.edit(cx, |build| build.reactor = !reactor)),
+                ),
+            )
+            .child(
+                stamp("clear-build", tr!("Vaciar build", "Clear build")).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.edit(cx, |build| {
+                            *build = Build {
+                                frame: build.frame.clone(),
+                                reactor: build.reactor,
+                                ..Build::default()
+                            }
+                        })
+                    },
+                )),
             );
         if !frame.abilities.is_empty() && !narrow_page {
             head = head.child(register(
@@ -2403,7 +2633,11 @@ impl Render for BuildsView {
                 .items_center()
                 .gap(px(8.))
                 .when(columns == 4, |figure| figure.flex_col().gap(px(2.)))
-                .child(register("CAPACIDAD", 8., palette().platinum_deep))
+                .child(register(
+                    tr!("CAPACIDAD", "CAPACITY"),
+                    8.,
+                    palette().platinum_deep,
+                ))
                 .child(register(
                     format!("{} / {}", capacity.total - capacity.used, capacity.total),
                     16.,
@@ -2582,7 +2816,11 @@ impl Render for BuildsView {
                         ))
                         .when(module.only_for.is_some(), |card| {
                             card.child(div().absolute().bottom(px(14.)).right(px(6.)).child(
-                                hallmark("AUMENTO", palette().touchstone, rgb(palette().gold_dim)),
+                                hallmark(
+                                    tr!("AUMENTO", "AUGMENT"),
+                                    palette().touchstone,
+                                    rgb(palette().gold_dim),
+                                ),
                             ))
                         }),
                 );
@@ -2595,8 +2833,9 @@ impl Render for BuildsView {
                 .gap(px(10.))
                 .child(library)
                 .when(total > LIST, |column| {
-                    column.child(prose(format!(
-                        "Se muestran {LIST} de {total}. Escribe para acotar."
+                    column.child(prose(trf!(
+                        "Se muestran {LIST} de {total}. Escribe para acotar.",
+                        "Showing {LIST} of {total}. Type to narrow down."
                     )))
                 });
         let library = div()
@@ -2633,18 +2872,27 @@ impl Render for BuildsView {
                     .items_center()
                     .gap(px(12.))
                     .child(register(
-                        format!("BIBLIOTECA · {} · {total}", self.target_label()),
+                        trf!(
+                            "BIBLIOTECA · {} · {total}",
+                            "LIBRARY · {} · {total}",
+                            self.target_label()
+                        ),
                         9.,
                         palette().gold,
                     ))
                     .when(!self.owned.is_empty(), |row| {
                         row.child(
-                            chip("owned-only", "SOLO LOS QUE TENGO", owned_only).on_click(
-                                cx.listener(move |v, _, _, cx| {
+                            chip(
+                                "owned-only",
+                                tr!("SOLO LOS QUE TENGO", "ONLY OWNED"),
+                                owned_only,
+                            )
+                            .on_click(cx.listener(
+                                move |v, _, _, cx| {
                                     v.owned_only = !owned_only;
                                     cx.notify()
-                                }),
-                            ),
+                                },
+                            )),
                         )
                     }),
             )
@@ -2679,17 +2927,26 @@ impl Render for BuildsView {
         let pane = self.pane;
         let switch = div().flex().flex_wrap().gap(px(6.)).children(
             [
-                (Pane::Board, "TABLERO".to_string()),
+                (
+                    Pane::Board,
+                    "TABLERO".to_string(),
+                    tr!("TABLERO", "BOARD").to_string(),
+                ),
                 (
                     Pane::Library,
-                    format!("BIBLIOTECA · {}", self.target_label()),
+                    format!("BIBLIOTECA · {}", self.target_id()),
+                    trf!("BIBLIOTECA · {}", "LIBRARY · {}", self.target_label()),
                 ),
-                (Pane::Stats, "ESTADÍSTICAS".to_string()),
+                (
+                    Pane::Stats,
+                    "ESTADÍSTICAS".to_string(),
+                    tr!("ESTADÍSTICAS", "STATS").to_string(),
+                ),
             ]
             .into_iter()
-            .map(|(target, label)| {
+            .map(|(target, id, label)| {
                 chip(
-                    SharedString::from(format!("build-pane-{label}")),
+                    SharedString::from(format!("build-pane-{id}")),
                     label,
                     pane == target,
                 )

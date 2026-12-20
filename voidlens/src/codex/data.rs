@@ -45,29 +45,29 @@ pub enum Kind {
 impl Kind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Mission => "MISIÓN",
-            Self::Relic => "RELIQUIA",
-            Self::Bounty => "BOUNTY",
-            Self::Special => "ESPECIAL",
-            Self::Key => "LLAVE",
-            Self::Sortie => "INCURSIÓN",
-            Self::Enemy => "ENEMIGO",
-            Self::Container => "CONTENEDOR",
-            Self::Syndicate => "SINDICATO",
+            Self::Mission => tr!("MISIÓN", "MISSION"),
+            Self::Relic => tr!("RELIQUIA", "RELIC"),
+            Self::Bounty => tr!("BOUNTY", "BOUNTY"),
+            Self::Special => tr!("ESPECIAL", "SPECIAL"),
+            Self::Key => tr!("LLAVE", "KEY"),
+            Self::Sortie => tr!("INCURSIÓN", "SORTIE"),
+            Self::Enemy => tr!("ENEMIGO", "ENEMY"),
+            Self::Container => tr!("CONTENEDOR", "CONTAINER"),
+            Self::Syndicate => tr!("SINDICATO", "SYNDICATE"),
         }
     }
 
     /// What one try is, plural, for "~ 10 rotaciones".
     pub fn unit(self) -> &'static str {
         match self {
-            Self::Mission | Self::Key => "rotaciones",
-            Self::Special => "intentos",
-            Self::Relic => "reliquias",
-            Self::Bounty => "etapas",
-            Self::Sortie => "incursiones",
-            Self::Enemy => "bajas",
-            Self::Container => "objetos",
-            Self::Syndicate => "compras",
+            Self::Mission | Self::Key => tr!("rotaciones", "rotations"),
+            Self::Special => tr!("intentos", "tries"),
+            Self::Relic => tr!("reliquias", "relics"),
+            Self::Bounty => tr!("etapas", "stages"),
+            Self::Sortie => tr!("incursiones", "sorties"),
+            Self::Enemy => tr!("bajas", "kills"),
+            Self::Container => tr!("objetos", "objects"),
+            Self::Syndicate => tr!("compras", "purchases"),
         }
     }
 }
@@ -266,7 +266,7 @@ impl Codex {
         self.search = self
             .families
             .keys()
-            .map(|family| (family.to_lowercase(), family.clone()))
+            .map(|family| (crate::names::normalize(family), family.clone()))
             .collect();
     }
 
@@ -279,29 +279,43 @@ impl Codex {
         self.index();
     }
 
-    /// Families matching every word of `query`, best first: an exact name, then those starting
-    /// with it, then by name length. At most `limit`.
+    /// Families matching every word of `query`, in English or in the app's language, without
+    /// minding accents, best first: an exact name, then those starting with it, then by name
+    /// length. At most `limit`.
     pub fn find(&self, query: &str, limit: usize) -> Vec<&str> {
-        let query = query.trim().to_lowercase();
+        let query = crate::names::normalize(query.trim());
         let words: Vec<&str> = query.split_whitespace().collect();
         if words.is_empty() {
             return Vec::new();
         }
+        let rank_of = |name: &str| -> Option<(u8, usize)> {
+            if !words.iter().all(|word| name.contains(word)) {
+                return None;
+            }
+            let rank = if name == query {
+                0
+            } else if name.starts_with(&query) {
+                1
+            } else if name.split_whitespace().any(|w| w.starts_with(words[0])) {
+                2
+            } else {
+                3
+            };
+            Some((rank, name.len()))
+        };
         let mut found: Vec<(u8, usize, &str)> = self
             .search
             .iter()
-            .filter(|(lower, _)| words.iter().all(|word| lower.contains(word)))
-            .map(|(lower, family)| {
-                let rank = if *lower == query {
-                    0
-                } else if lower.starts_with(&query) {
-                    1
-                } else if lower.split_whitespace().any(|w| w.starts_with(words[0])) {
-                    2
-                } else {
-                    3
+            .filter_map(|(lower, family)| {
+                let local = crate::names::item(family);
+                let translated = (local != *family)
+                    .then(|| rank_of(&crate::names::normalize(&local)))
+                    .flatten();
+                let best = match (rank_of(lower), translated) {
+                    (Some(a), Some(b)) => a.min(b),
+                    (a, b) => a.or(b)?,
                 };
-                (rank, lower.len(), family.as_str())
+                Some((best.0, best.1, family.as_str()))
             })
             .collect();
         found.sort();
@@ -345,6 +359,26 @@ impl Codex {
         let mut drops: Vec<&Drop> = self.drops_of(relic).collect();
         drops.sort_by(|a, b| b.chance.total_cmp(&a.chance));
         drops
+    }
+
+    /// The star chart places a node name stands for (`Mot` -> `Void/Mot (Survival)`), for where
+    /// an enemy is met. Empty when the tables have no such node (an open world, a hub).
+    pub fn node_sources(&self, node: &str) -> Vec<&str> {
+        let mut found: Vec<&str> = self
+            .drops
+            .iter()
+            .filter(|drop| drop.kind == Kind::Mission)
+            .map(|drop| drop.source.as_str())
+            .filter(|source| {
+                source.split_once('/').is_some_and(|(_, rest)| {
+                    let name = rest.split_once(" (").map_or(rest, |(name, _)| name);
+                    name.eq_ignore_ascii_case(node)
+                })
+            })
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
     }
 
     /// Whether a relic drops nowhere now.
@@ -903,6 +937,17 @@ mod tests {
         assert_eq!(sources[0].rotation, "C");
         assert!(!codex.vaulted("Axi A17 Relic"));
         assert!(codex.vaulted("Axi B7 Relic"));
+    }
+
+    #[test]
+    fn nodes_lead_to_their_star_chart_places() {
+        let codex = codex();
+        assert_eq!(codex.node_sources("io"), ["Jupiter/Io (Defense)"]);
+        assert_eq!(
+            codex.node_sources("The Ropalolyst"),
+            ["Jupiter/The Ropalolyst (Assassination)"]
+        );
+        assert!(codex.node_sources("Orb Vallis").is_empty());
     }
 
     #[test]

@@ -123,8 +123,8 @@ pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .border_1()
         .border_color(rgb(palette().rule_control))
         .bg(rgb(palette().well))
-        .child(side("NO", !on))
-        .child(side("SÍ", on))
+        .child(side(tr!("NO", "NO"), !on))
+        .child(side(tr!("SÍ", "YES"), on))
 }
 
 pub fn state_color(state: State) -> u32 {

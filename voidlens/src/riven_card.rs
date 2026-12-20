@@ -37,8 +37,11 @@ fn glyph(polarity: &str) -> Option<Arc<Image>> {
 
 fn attribute(tag: &str, value: Option<&str>) -> String {
     match value.map(str::trim).filter(|v| !v.is_empty()) {
-        Some(v) => format!("{v} {}", tag.trim_start_matches(['+', '-', '−']).trim()),
-        None => tag.to_owned(),
+        Some(v) => format!(
+            "{v} {}",
+            crate::rivens::stat_label(tag.trim_start_matches(['+', '-', '−']).trim())
+        ),
+        None => crate::rivens::trait_label(tag),
     }
 }
 
@@ -73,16 +76,16 @@ pub(super) fn card(row: &Row, width: f32) -> Div {
         .text_center()
         .px(px(3. * s))
         .child(
-            strong(row.title_name(), 18. * s, ink)
+            strong(crate::names::item(&row.title_name()), 18. * s, ink)
                 .truncate()
                 .line_height(px(23. * s)),
         );
     if row.raw || row.detail.traits.is_empty() {
         lines = lines.child(plain(
             if row.raw {
-                "Velado"
+                tr!("Velado", "Veiled")
             } else {
-                "Sin atributos disponibles"
+                tr!("Sin atributos disponibles", "No attributes available")
             },
             15. * s,
             ink,

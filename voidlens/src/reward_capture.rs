@@ -84,9 +84,10 @@ impl GameCapture {
         Self
     }
     pub fn capture_candidates(&mut self) -> Result<Vec<CapturedFrame>, &'static str> {
-        let (conn, screen) = x11rb::connect(None).map_err(|_| "X11 no disponible")?;
-        let (id, rect) =
-            locate(&conn, conn.setup().roots[screen].root).ok_or("Warframe no está visible")?;
+        let (conn, screen) =
+            x11rb::connect(None).map_err(|_| tr!("X11 no disponible", "X11 not available"))?;
+        let (id, rect) = locate(&conn, conn.setup().roots[screen].root)
+            .ok_or(tr!("Warframe no está visible", "Warframe is not visible"))?;
         let frame = conn
             .get_image(
                 ImageFormat::Z_PIXMAP,
@@ -97,13 +98,21 @@ impl GameCapture {
                 rect.height as u16,
                 u32::MAX,
             )
-            .map_err(|_| "No se pudo solicitar la captura")?
+            .map_err(|_| {
+                tr!(
+                    "No se pudo solicitar la captura",
+                    "Could not request the capture"
+                )
+            })?
             .reply()
-            .map_err(|_| "No se pudo capturar Warframe")?;
+            .map_err(|_| tr!("No se pudo capturar Warframe", "Could not capture Warframe"))?;
         if !matches!(frame.depth, 24 | 32)
             || frame.data.len() != rect.width as usize * rect.height as usize * 4
         {
-            return Err("Formato de color no compatible");
+            return Err(tr!(
+                "Formato de color no compatible",
+                "Unsupported color format"
+            ));
         }
         let mut pixels = frame.data;
         for pixel in pixels.chunks_exact_mut(4) {
@@ -111,7 +120,8 @@ impl GameCapture {
             pixel[3] = 255;
         }
         let image = DynamicImage::ImageRgba8(
-            RgbaImage::from_raw(rect.width, rect.height, pixels).ok_or("Captura incompleta")?,
+            RgbaImage::from_raw(rect.width, rect.height, pixels)
+                .ok_or(tr!("Captura incompleta", "Incomplete capture"))?,
         );
         Ok(vec![CapturedFrame {
             rect,

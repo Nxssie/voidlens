@@ -27,34 +27,108 @@ use warframe_market::{
 use warframe_status::{Presence, StatusLink};
 
 /// What the interface says about a failure. None names a credential or an address.
-pub const fn failure_message(error: MarketError) -> &'static str {
+pub fn failure_message(error: MarketError) -> &'static str {
     match error {
-        MarketError::Unreachable => "No se pudo contactar con warframe.market",
-        MarketError::RateLimited => {
-            "warframe.market está limitando las peticiones; prueba en un momento"
-        }
-        MarketError::Unauthorized => "La cuenta vinculada necesita iniciar sesión de nuevo",
-        MarketError::Rejected => "warframe.market no aceptó esos datos",
-        MarketError::SigninUnavailable => {
-            "El inicio de sesión desde la app no está disponible; vincula pegando un token"
-        }
-        MarketError::Malformed => "warframe.market envió una respuesta que Void Lens no entiende",
-        MarketError::CredentialUnavailable => "No se pudo guardar la credencial en esta máquina",
+        MarketError::Unreachable => tr!(
+            "No se pudo contactar con warframe.market",
+            "Could not reach warframe.market"
+        ),
+        MarketError::RateLimited => tr!(
+            "warframe.market está limitando las peticiones; prueba en un momento",
+            "warframe.market is rate limiting requests; try again in a moment"
+        ),
+        MarketError::Unauthorized => tr!(
+            "La cuenta vinculada necesita iniciar sesión de nuevo",
+            "The linked account needs to sign in again"
+        ),
+        MarketError::Rejected => tr!(
+            "warframe.market no aceptó esos datos",
+            "warframe.market did not accept those details"
+        ),
+        MarketError::SigninUnavailable => tr!(
+            "El inicio de sesión desde la app no está disponible; vincula pegando un token",
+            "Signing in from the app is unavailable; link by pasting a token"
+        ),
+        MarketError::Malformed => tr!(
+            "warframe.market envió una respuesta que Void Lens no entiende",
+            "warframe.market sent a response Void Lens does not understand"
+        ),
+        MarketError::CredentialUnavailable => tr!(
+            "No se pudo guardar la credencial en esta máquina",
+            "The credential could not be stored on this machine"
+        ),
     }
 }
 
-pub const ORDER_NOT_HELD: &str = "Esa orden no está en la lista actual";
-pub const ORDER_NOT_OVERSHOOT: &str = "Esa orden no supera lo que tienes";
-pub const ORDER_NOT_ON_A_ROW: &str = "Esa orden no corresponde a una pieza de tu colección";
-pub const ORDER_NOT_A_SELL: &str = "Solo se pueden editar órdenes de venta";
-pub const ORDER_EXCEEDS_HOLDING: &str = "Es más de lo que tiene tu colección";
-pub const ITEM_NOT_OWNED: &str = "Tu colección no tiene esa pieza";
-pub const ITEM_NOT_LISTABLE: &str =
-    "Esa pieza no se puede publicar desde Void Lens: warframe.market pide datos que no se conocen";
-pub const NEEDS_FULL: &str =
-    "Los cambios que dependen de tu inventario necesitan el acceso Completo";
-pub const NOT_LINKED: &str = "No hay ninguna cuenta de warframe.market vinculada";
-pub const NO_ITEMS: &str = "La tabla de objetos de warframe.market aún no se ha cargado";
+pub fn order_not_held() -> &'static str {
+    tr!(
+        "Esa orden no está en la lista actual",
+        "That order is not in the current list"
+    )
+}
+
+pub fn order_not_overshoot() -> &'static str {
+    tr!(
+        "Esa orden no supera lo que tienes",
+        "That order does not exceed what you have"
+    )
+}
+
+pub fn order_not_on_a_row() -> &'static str {
+    tr!(
+        "Esa orden no corresponde a una pieza de tu colección",
+        "That order does not match a piece of your collection"
+    )
+}
+
+pub fn order_not_a_sell() -> &'static str {
+    tr!(
+        "Solo se pueden editar órdenes de venta",
+        "Only sell orders can be edited"
+    )
+}
+
+pub fn order_exceeds_holding() -> &'static str {
+    tr!(
+        "Es más de lo que tiene tu colección",
+        "That is more than your collection holds"
+    )
+}
+
+pub fn item_not_owned() -> &'static str {
+    tr!(
+        "Tu colección no tiene esa pieza",
+        "Your collection does not have that piece"
+    )
+}
+
+pub fn item_not_listable() -> &'static str {
+    tr!(
+        "Esa pieza no se puede publicar desde Void Lens: warframe.market pide datos que no se conocen",
+        "That piece cannot be listed from Void Lens: warframe.market asks for details that are not known"
+    )
+}
+
+pub fn needs_full() -> &'static str {
+    tr!(
+        "Los cambios que dependen de tu inventario necesitan el acceso Completo",
+        "Changes that depend on your inventory need Full access"
+    )
+}
+
+pub fn not_linked() -> &'static str {
+    tr!(
+        "No hay ninguna cuenta de warframe.market vinculada",
+        "No warframe.market account is linked"
+    )
+}
+
+pub fn no_items() -> &'static str {
+    tr!(
+        "La tabla de objetos de warframe.market aún no se ha cargado",
+        "warframe.market's item table has not loaded yet"
+    )
+}
 
 /// The market's own bounds on a price.
 pub const MAX_PLATINUM: u32 = 900_000;
@@ -65,7 +139,13 @@ pub fn parse_price(text: &str) -> Result<u32, String> {
         .parse::<u32>()
         .ok()
         .filter(|price| (1..=MAX_PLATINUM).contains(price))
-        .ok_or_else(|| "El platino debe ser un número entero de 1 a 900.000".to_owned())
+        .ok_or_else(|| {
+            trf!(
+                "El platino debe ser un número entero de 1 a {}",
+                "Platinum must be a whole number from 1 to {}",
+                crate::i18n::thousands(u64::from(MAX_PLATINUM))
+            )
+        })
 }
 
 /// A typed count, bounded by what the collection holds: offering more than that is the very
@@ -76,7 +156,12 @@ pub fn parse_quantity(text: &str, held: u32) -> Result<u32, String> {
         .parse::<u32>()
         .ok()
         .filter(|quantity| (1..=max).contains(quantity))
-        .ok_or_else(|| format!("La cantidad debe ser un número entero de 1 a {max}"))
+        .ok_or_else(|| {
+            trf!(
+                "La cantidad debe ser un número entero de 1 a {max}",
+                "The quantity must be a whole number from 1 to {max}"
+            )
+        })
 }
 
 /// Whether the reconciliation is making a claim about this order rather than declining to.
@@ -87,12 +172,13 @@ pub fn is_flagged(status: OrderStatus) -> bool {
 /// What the row says about the order against the collection, or `None` when it matches.
 pub fn status_label(entry: &ReconciledOrder) -> Option<String> {
     match entry.status {
-        OrderStatus::Missing => Some("YA NO LA TIENES".into()),
-        OrderStatus::Overshoot { owned } => Some(format!(
+        OrderStatus::Missing => Some(tr!("YA NO LA TIENES", "YOU NO LONGER HAVE IT").into()),
+        OrderStatus::Overshoot { owned } => Some(trf!(
             "TIENES {owned} DE {} PUBLICADAS",
+            "YOU HAVE {owned} OF {} LISTED",
             entry.order.quantity
         )),
-        OrderStatus::Unverifiable => Some("SIN VERIFICAR".into()),
+        OrderStatus::Unverifiable => Some(tr!("SIN VERIFICAR", "UNVERIFIED").into()),
         OrderStatus::Ok => None,
     }
 }
@@ -106,9 +192,9 @@ pub fn order_value(order: &MarketOrder) -> Option<u32> {
 /// Why a row adds nothing to the total, for the rows that do not.
 pub fn uncounted_reason(order: &MarketOrder) -> Option<&'static str> {
     if order.kind != OrderKind::Sell {
-        Some("COMPRA")
+        Some(tr!("COMPRA", "BUY"))
     } else if !order.visible {
-        Some("OCULTA")
+        Some(tr!("OCULTA", "HIDDEN"))
     } else {
         None
     }
@@ -140,9 +226,13 @@ pub fn listed_order_for<'a>(
 
 pub fn backing_label(backing: Option<CredentialBacking>) -> &'static str {
     match backing {
-        Some(CredentialBacking::Keyring) => "el llavero del sistema",
-        Some(CredentialBacking::Database) => "la base de datos local",
-        None => "ningún sitio",
+        Some(CredentialBacking::Keyring) => {
+            tr!("el llavero del sistema", "the system keyring")
+        }
+        Some(CredentialBacking::Database) => {
+            tr!("la base de datos local", "the local database")
+        }
+        None => tr!("ningún sitio", "nowhere"),
     }
 }
 
@@ -152,7 +242,9 @@ pub fn find_order<'a>(view: &'a MarketAccountView, order_id: &str) -> Option<&'a
 
 /// Only an id the held view lists may reach a delete.
 pub fn authorize_removal(view: &MarketAccountView, order_id: &str) -> Result<(), &'static str> {
-    find_order(view, order_id).map(|_| ()).ok_or(ORDER_NOT_HELD)
+    find_order(view, order_id)
+        .map(|_| ())
+        .ok_or_else(order_not_held)
 }
 
 /// The only quantity a repair may send: the collection's own count on an overshoot.
@@ -162,7 +254,7 @@ pub fn authorize_quantity_write(
 ) -> Result<u32, &'static str> {
     match find_order(view, order_id).map(|entry| entry.status) {
         Some(OrderStatus::Overshoot { owned }) => Ok(owned),
-        _ => Err(ORDER_NOT_OVERSHOOT),
+        _ => Err(order_not_overshoot()),
     }
 }
 
@@ -181,13 +273,13 @@ pub fn authorize_update(
     order_id: &str,
     quantity: u32,
 ) -> Result<(), &'static str> {
-    let entry = find_order(view, order_id).ok_or(ORDER_NOT_HELD)?;
+    let entry = find_order(view, order_id).ok_or_else(order_not_held)?;
     if entry.order.kind != OrderKind::Sell {
-        return Err(ORDER_NOT_A_SELL);
+        return Err(order_not_a_sell());
     }
-    let row_id = entry.row_id.as_deref().ok_or(ORDER_NOT_ON_A_ROW)?;
-    if quantity > held(collection, row_id).ok_or(ITEM_NOT_OWNED)? {
-        return Err(ORDER_EXCEEDS_HOLDING);
+    let row_id = entry.row_id.as_deref().ok_or_else(order_not_on_a_row)?;
+    if quantity > held(collection, row_id).ok_or_else(item_not_owned)? {
+        return Err(order_exceeds_holding());
     }
     Ok(())
 }
@@ -203,10 +295,10 @@ pub fn authorize_sell<'a>(
         .entries()
         .find(|entry| entry.item.id.as_str() == row_id)
         .filter(|entry| entry.quantity > 0)
-        .ok_or(ITEM_NOT_OWNED)?;
+        .ok_or_else(item_not_owned)?;
     items
         .listing_for(row_id, entry.at_max_rank().unwrap_or(false))
-        .ok_or(ITEM_NOT_LISTABLE)
+        .ok_or_else(item_not_listable)
 }
 
 /// Which credential a read belongs to, so a reply that lands after a sign-out or a write is
@@ -465,10 +557,13 @@ impl Market {
         let (full, collection, snapshot) = {
             let backend = self.backend.lock();
             let full = Self::full(&backend.settings);
-            let collection = backend
-                .core
-                .collection_for_reconciliation()
-                .map_err(|_| "No se pudo leer la colección".to_owned())?;
+            let collection = backend.core.collection_for_reconciliation().map_err(|_| {
+                tr!(
+                    "No se pudo leer la colección",
+                    "Could not read the collection"
+                )
+                .to_owned()
+            })?;
             let snapshot = if full {
                 backend.core.latest_snapshot_meta().ok().flatten()
             } else {
@@ -585,7 +680,7 @@ impl Market {
         if Self::full(&self.backend.lock().settings) {
             Ok(())
         } else {
-            Err(NEEDS_FULL.to_owned())
+            Err(needs_full().to_owned())
         }
     }
 
@@ -612,10 +707,13 @@ impl Market {
         self.require_full()?;
         {
             let backend = self.backend.lock();
-            let collection = backend
-                .core
-                .collection_for_reconciliation()
-                .map_err(|_| "No se pudo leer la colección".to_owned())?;
+            let collection = backend.core.collection_for_reconciliation().map_err(|_| {
+                tr!(
+                    "No se pudo leer la colección",
+                    "Could not read the collection"
+                )
+                .to_owned()
+            })?;
             authorize_update(
                 backend.core.market_account(),
                 &collection,
@@ -639,16 +737,22 @@ impl Market {
         self.require_full()?;
         let items = self
             .with_session(|session| session.items.clone())
-            .ok_or_else(|| NO_ITEMS.to_owned())?;
+            .ok_or_else(|| no_items().to_owned())?;
         let collection = self
             .backend
             .lock()
             .core
             .collection_for_reconciliation()
-            .map_err(|_| "No se pudo leer la colección".to_owned())?;
-        let held = held(&collection, row_id).ok_or(ITEM_NOT_OWNED)?;
+            .map_err(|_| {
+                tr!(
+                    "No se pudo leer la colección",
+                    "Could not read the collection"
+                )
+                .to_owned()
+            })?;
+        let held = held(&collection, row_id).ok_or_else(|| item_not_owned().to_owned())?;
         if quantity > held {
-            return Err(ORDER_EXCEEDS_HOLDING.to_owned());
+            return Err(order_exceeds_holding().to_owned());
         }
         let listing = authorize_sell(&items, &collection, row_id).map_err(str::to_owned)?;
         self.write("create", |transport, token| {
@@ -668,7 +772,7 @@ impl Market {
             self.with_session(|session| session.token())
                 .map_err(|error| failure_message(error).to_owned())?
                 .map(|token| token.expose().to_owned())
-                .ok_or_else(|| NOT_LINKED.to_owned())
+                .ok_or_else(|| not_linked().to_owned())
         })
     }
 
@@ -913,10 +1017,10 @@ mod tests {
         );
         assert_eq!(snapshot.account.flagged, 0);
         assert!(snapshot.account.listable.is_empty());
-        assert_eq!(rig.market.lower("o-over"), Err(NEEDS_FULL.to_owned()));
+        assert_eq!(rig.market.lower("o-over"), Err(needs_full().to_owned()));
         assert_eq!(
             rig.market.create(CHASSIS, 10, 1, true),
-            Err(NEEDS_FULL.to_owned())
+            Err(needs_full().to_owned())
         );
         // Removal needs no inventory.
         rig.market.remove("o-ok").unwrap();
@@ -927,22 +1031,25 @@ mod tests {
         let rig = rig(Access::Full);
         rig.market.sign_in("tenno@example.com", "secret").unwrap();
         let before = rig.fake.seen().len();
-        assert_eq!(rig.market.remove("forged"), Err(ORDER_NOT_HELD.to_owned()));
+        assert_eq!(
+            rig.market.remove("forged"),
+            Err(order_not_held().to_owned())
+        );
         assert_eq!(
             rig.market.lower("o-ok"),
-            Err(ORDER_NOT_OVERSHOOT.to_owned())
+            Err(order_not_overshoot().to_owned())
         );
         assert_eq!(
             rig.market.update("o-ok", 12, 3),
-            Err(ORDER_EXCEEDS_HOLDING.to_owned())
+            Err(order_exceeds_holding().to_owned())
         );
         assert_eq!(
             rig.market.create(CHASSIS, 12, 3, true),
-            Err(ORDER_EXCEEDS_HOLDING.to_owned())
+            Err(order_exceeds_holding().to_owned())
         );
         assert_eq!(
             rig.market.create("/Lotus/Nothing", 12, 1, true),
-            Err(ITEM_NOT_OWNED.to_owned())
+            Err(item_not_owned().to_owned())
         );
         assert_eq!(rig.fake.seen().len(), before);
     }
@@ -1033,7 +1140,7 @@ mod tests {
         assert_eq!(rig.market.snapshot().account.presence.wanted, None);
         assert_eq!(
             rig.market.set_presence(Some(Presence::Online), false),
-            Err(NOT_LINKED.to_owned())
+            Err(not_linked().to_owned())
         );
     }
 

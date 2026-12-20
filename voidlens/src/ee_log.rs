@@ -30,9 +30,12 @@ pub enum Source {
 impl Source {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Environment => "variable VOIDLENS_EE_LOG",
-            Self::Setting => "ruta de Ajustes",
-            Self::Detected => "detección automática",
+            Self::Environment => tr!(
+                "variable VOIDLENS_EE_LOG",
+                "VOIDLENS_EE_LOG environment variable"
+            ),
+            Self::Setting => tr!("ruta de Ajustes", "Settings path"),
+            Self::Detected => tr!("detección automática", "automatic detection"),
         }
     }
 }

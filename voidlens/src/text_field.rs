@@ -169,6 +169,8 @@ pub struct TextField {
     state: TextState,
     focus: FocusHandle,
     placeholder: SharedString,
+    /// The placeholder in Spanish and English, drawn in the app's language.
+    translated: Option<(&'static str, &'static str)>,
     masked: bool,
 }
 
@@ -186,8 +188,16 @@ impl TextField {
             state: TextState::new(256),
             focus: cx.focus_handle(),
             placeholder: placeholder.into(),
+            translated: None,
             masked: false,
         }
+    }
+
+    /// A field whose placeholder follows the app's language, even after a switch.
+    pub fn translated(es: &'static str, en: &'static str, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(es, cx);
+        field.translated = Some((es, en));
+        field
     }
 
     pub fn masked(mut self) -> Self {
@@ -319,7 +329,15 @@ impl Render for TextField {
             .map(|field| {
                 if empty {
                     field.child(caret).child(
-                        register(self.placeholder.clone(), 9., palette().platinum_deep).ml(px(6.)),
+                        register(
+                            match self.translated {
+                                Some((es, en)) => SharedString::from(tr!(es, en)),
+                                None => self.placeholder.clone(),
+                            },
+                            9.,
+                            palette().platinum_deep,
+                        )
+                        .ml(px(6.)),
                     )
                 } else if selected {
                     field.child(

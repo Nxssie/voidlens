@@ -158,7 +158,15 @@ pub fn fetch(frame: &str) -> Result<Community> {
             });
         }
     }
-    anyhow::ensure!(!builds.is_empty(), "Overframe no tiene builds de {frame}");
+    let local_frame = crate::names::item(frame);
+    anyhow::ensure!(
+        !builds.is_empty(),
+        "{}",
+        trf!(
+            "Overframe no tiene builds de {local_frame}",
+            "Overframe has no builds for {local_frame}"
+        )
+    );
     Ok(Community {
         fetched: now(),
         builds,
@@ -264,11 +272,32 @@ impl WeaponKind {
     /// The aura that adds damage to this class, by its name in the mod data, and how to say so.
     fn aura(self) -> (&'static str, &'static str) {
         match self {
-            Self::Rifle => ("Rifle Amp", "más daño para tu primaria"),
-            Self::Sniper => ("Dead Eye", "más daño para tu francotirador"),
-            Self::Shotgun => ("Shotgun Amp", "más daño para tu escopeta"),
-            Self::Pistol => ("Pistol Amp", "más daño para tu secundaria"),
-            Self::Melee => ("Steel Charge", "más daño cuerpo a cuerpo"),
+            Self::Rifle => (
+                "Rifle Amp",
+                tr!("más daño para tu primaria", "more damage for your primary"),
+            ),
+            Self::Sniper => (
+                "Dead Eye",
+                tr!(
+                    "más daño para tu francotirador",
+                    "more damage for your sniper"
+                ),
+            ),
+            Self::Shotgun => (
+                "Shotgun Amp",
+                tr!("más daño para tu escopeta", "more damage for your shotgun"),
+            ),
+            Self::Pistol => (
+                "Pistol Amp",
+                tr!(
+                    "más daño para tu secundaria",
+                    "more damage for your secondary"
+                ),
+            ),
+            Self::Melee => (
+                "Steel Charge",
+                tr!("más daño cuerpo a cuerpo", "more damage in melee"),
+            ),
         }
     }
 }
@@ -354,7 +383,11 @@ pub fn complete(
         {
             picks.push((
                 module,
-                "reduce la armadura enemiga para todo tu arsenal".into(),
+                tr!(
+                    "reduce la armadura enemiga para todo tu arsenal",
+                    "reduces enemy armor for your whole arsenal"
+                )
+                .to_owned(),
             ));
         }
         for (module, why) in picks {
@@ -369,7 +402,11 @@ pub fn complete(
             if valid(&trial, data) {
                 build = trial;
                 added.push(SlotId::Aura);
-                aura_reason = Some(format!("{}: {why}", module.name));
+                aura_reason = Some(format!(
+                    "{}: {why}",
+                    crate::names::text(&module.unique)
+                        .map_or_else(|| module.name.clone(), |text| text.name)
+                ));
                 break;
             }
         }

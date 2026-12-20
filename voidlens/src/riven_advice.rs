@@ -114,6 +114,20 @@ fn literal<T: serde::de::DeserializeOwned>(source: &str, key: &str) -> Result<T>
     }
     Ok(serde_json::from_str(&json)?)
 }
+/// Where a guide came from, as stored (in Spanish), drawn in the app's language.
+pub fn source_label(source: &str) -> String {
+    if !crate::i18n::is_en() {
+        return source.to_owned();
+    }
+    if let Some(date) = source.strip_prefix("Copia de Tome Wyrm del ") {
+        format!("Tome Wyrm copy from {date}")
+    } else if let Some(date) = source.strip_prefix("Hoja comunitaria leída el ") {
+        format!("Community sheet read on {date}")
+    } else {
+        source.to_owned()
+    }
+}
+
 fn fetch() -> Result<Guide> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -137,6 +151,7 @@ fn fetch() -> Result<Guide> {
         picks: literal(&p, "PICKS")?,
         families: literal(&p, "PICK_FAMILY")?,
         weapons: literal(&read("weapons")?, "WEAPONS")?,
+        // Kept in Spanish, as cached on disk; `source_label` draws it in the app's language.
         source: format!("Copia de Tome Wyrm del {updated}"),
     };
     ensure!(guide.picks.len() > 200 && guide.weapons.len() > 400);
@@ -325,9 +340,14 @@ struct Roll {
 }
 impl Roll {
     fn text(&self) -> String {
-        let mut s = self.pos.join(" + ");
+        let mut s = self
+            .pos
+            .iter()
+            .map(|stat| super::stat_label(stat))
+            .collect::<Vec<_>>()
+            .join(" + ");
         if let Some(n) = self.neg {
-            s.push_str(&format!(" · −{n}"))
+            s.push_str(&format!(" · −{}", super::stat_label(n)))
         }
         s
     }
@@ -507,18 +527,36 @@ impl Guide {
             .copied()
             .collect();
         let mut reason = if matched.is_empty() {
-            "Ningún atributo positivo coincide con el objetivo más cercano.".into()
+            tr!(
+                "Ningún atributo positivo coincide con el objetivo más cercano.",
+                "No positive attribute matches the nearest target."
+            )
+            .to_string()
         } else {
-            format!(
+            let names = matched
+                .iter()
+                .map(|s| super::stat_label(s))
+                .collect::<Vec<_>>()
+                .join(" + ");
+            trf!(
                 "Coinciden con el objetivo más cercano · {}",
-                matched.join(" + ")
+                "Matches the nearest target · {}",
+                names
             )
         };
         if let Some(n) = r.neg {
             if nearest.neg == Some(n) {
-                reason.push_str(&format!(" · −{n} favorable"));
+                reason.push_str(&trf!(
+                    " · −{} favorable",
+                    " · −{} favourable",
+                    super::stat_label(n)
+                ));
             } else if nearest.pos.contains(&n) {
-                reason.push_str(&format!(" · −{n} penaliza un atributo buscado"));
+                reason.push_str(&trf!(
+                    " · −{} penaliza un atributo buscado",
+                    " · −{} penalises a sought attribute",
+                    super::stat_label(n)
+                ));
             }
         }
         let prob = odds(&goals, &p, &r, None);
@@ -546,20 +584,38 @@ impl Guide {
                 for i in (1..digits.len()).rev().skip(2).step_by(3) {
                     digits.insert(i, ' ');
                 }
-                format!(" · ≈ {digits} Kuva de media")
+                trf!(
+                    " · ≈ {digits} Kuva de media",
+                    " · ≈ {digits} Kuva on average"
+                )
             } else {
                 String::new()
             }
         };
         let lock = match best {
-            Some(((stat, curse), chance)) if d.rolls.is_some() => format!(
-                "Bloquear {}{stat} · {:.3} % por ciclo{}",
-                if curse { "−" } else { "+" },
-                chance * 100.,
-                cost_text(cost)
-            ),
-            _ if d.rolls.is_none() => "Faltan los ciclos para comparar costes.".into(),
-            _ => "Sin bloqueo: menor coste medio estimado.".into(),
+            Some(((stat, curse), chance)) if d.rolls.is_some() => {
+                let stat_text = format!(
+                    "{}{}",
+                    if curse { "−" } else { "+" },
+                    super::stat_label(stat)
+                );
+                let percent = chance * 100.;
+                let cost = cost_text(cost);
+                trf!(
+                    "Bloquear {stat_text} · {percent:.3} % por ciclo{cost}",
+                    "Lock {stat_text} · {percent:.3} % per cycle{cost}"
+                )
+            }
+            _ if d.rolls.is_none() => tr!(
+                "Faltan los ciclos para comparar costes.",
+                "Missing the cycle count to compare costs."
+            )
+            .into(),
+            _ => tr!(
+                "Sin bloqueo: menor coste medio estimado.",
+                "No lock: lower average cost estimated."
+            )
+            .into(),
         };
         let mut examples: Vec<_> = goals.iter().collect();
         examples.sort_by_key(|(g, t)| std::cmp::Reverse((**t, overlap(g))));
@@ -581,11 +637,14 @@ impl Guide {
             goals: shown,
             special,
             lock,
-            odds: format!(
-                "A o S sin bloqueo · {:.3} % por ciclo{}",
-                prob * 100.,
-                cost_text(expected(d.rolls.unwrap_or(9), prob))
-            ),
+            odds: {
+                let percent = prob * 100.;
+                let cost = cost_text(expected(d.rolls.unwrap_or(9), prob));
+                trf!(
+                    "A o S sin bloqueo · {percent:.3} % por ciclo{cost}",
+                    "A or S without lock · {percent:.3} % per cycle{cost}"
+                )
+            },
         })
     }
 }

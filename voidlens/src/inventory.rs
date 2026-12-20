@@ -12,7 +12,7 @@ pub const PAGE: usize = 24;
 /// The minimum-price steps, per copy. Each cuts off a band of a real account's held mods.
 pub const MIN_PRICE_STEPS: [u32; 5] = [0, 3, 5, 10, 20];
 
-/// The categories in the order the shields stand, with their tally letter and Spanish name.
+/// The categories in the order the shields stand, with their tally letter and stable key.
 pub const CATEGORIES: [(Category, &str, &str); 10] = [
     (Category::Frame, "F", "WARFRAMES"),
     (Category::Weapon, "A", "ARMAS"),
@@ -26,19 +26,35 @@ pub const CATEGORIES: [(Category, &str, &str); 10] = [
     (Category::Arcane, "N", "ARCANOS"),
 ];
 
+/// A category's plural name in the active language.
+pub fn category_label(category: Category) -> &'static str {
+    match category {
+        Category::Frame => tr!("WARFRAMES", "WARFRAMES"),
+        Category::Weapon => tr!("ARMAS", "WEAPONS"),
+        Category::Companion => tr!("COMPAÑEROS", "COMPANIONS"),
+        Category::PrimePart => tr!("PIEZAS PRIME", "PRIME PARTS"),
+        Category::Relic => tr!("RELIQUIAS", "RELICS"),
+        Category::Resource => tr!("RECURSOS", "RESOURCES"),
+        Category::Blueprint => tr!("PLANOS", "BLUEPRINTS"),
+        Category::Vehicle => tr!("VEHÍCULOS", "VEHICLES"),
+        Category::Mod => tr!("MODS", "MODS"),
+        Category::Arcane => tr!("ARCANOS", "ARCANES"),
+    }
+}
+
 /// A category's name on a card, in the singular.
 pub fn category_name(category: Category) -> &'static str {
     match category {
-        Category::Frame => "WARFRAME",
-        Category::Weapon => "ARMA",
-        Category::Companion => "COMPAÑERO",
-        Category::PrimePart => "PIEZA PRIME",
-        Category::Relic => "RELIQUIA",
-        Category::Resource => "RECURSO",
-        Category::Blueprint => "PLANO",
-        Category::Vehicle => "VEHÍCULO",
-        Category::Mod => "MOD",
-        Category::Arcane => "ARCANO",
+        Category::Frame => tr!("WARFRAME", "WARFRAME"),
+        Category::Weapon => tr!("ARMA", "WEAPON"),
+        Category::Companion => tr!("COMPAÑERO", "COMPANION"),
+        Category::PrimePart => tr!("PIEZA PRIME", "PRIME PART"),
+        Category::Relic => tr!("RELIQUIA", "RELIC"),
+        Category::Resource => tr!("RECURSO", "RESOURCE"),
+        Category::Blueprint => tr!("PLANO", "BLUEPRINT"),
+        Category::Vehicle => tr!("VEHÍCULO", "VEHICLE"),
+        Category::Mod => tr!("MOD", "MOD"),
+        Category::Arcane => tr!("ARCANO", "ARCANE"),
     }
 }
 
@@ -118,11 +134,11 @@ impl Ownership {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "TODO",
-            Self::Owned => "TENGO",
-            Self::Mastered => "DOMINADO",
-            Self::Missing => "ME FALTA",
-            Self::Tradeable => "COMERCIABLE",
+            Self::All => tr!("TODO", "ALL"),
+            Self::Owned => tr!("TENGO", "OWNED"),
+            Self::Mastered => tr!("DOMINADO", "MASTERED"),
+            Self::Missing => tr!("ME FALTA", "MISSING"),
+            Self::Tradeable => tr!("COMERCIABLE", "TRADEABLE"),
         }
     }
 
@@ -158,11 +174,11 @@ impl Sort {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Name => "NOMBRE",
-            Self::Quantity => "CANTIDAD",
-            Self::Category => "CATEGORÍA",
-            Self::Platinum => "PLATINO",
-            Self::Ducats => "DUCADOS",
+            Self::Name => tr!("NOMBRE", "NAME"),
+            Self::Quantity => tr!("CANTIDAD", "QUANTITY"),
+            Self::Category => tr!("CATEGORÍA", "CATEGORY"),
+            Self::Platinum => tr!("PLATINO", "PLATINUM"),
+            Self::Ducats => tr!("DUCADOS", "DUCATS"),
         }
     }
 }
@@ -208,8 +224,8 @@ pub fn meets_min_price(row: &impl Row, min_price: u32) -> bool {
 pub fn rank_label(row: &impl Row) -> Option<String> {
     let rank = row.rank()?;
     Some(match row.max_rank() {
-        Some(max) => format!("RANGO {rank}/{max}"),
-        None => format!("RANGO {rank}"),
+        Some(max) => trf!("RANGO {rank}/{max}", "RANK {rank}/{max}"),
+        None => trf!("RANGO {rank}", "RANK {rank}"),
     })
 }
 
@@ -297,7 +313,7 @@ pub fn select<R: Row>(rows: &[R], filters: &Filters) -> Vec<usize> {
     let mut kept = rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| query.is_empty() || row.name().to_lowercase().contains(query))
+        .filter(|(_, row)| query.is_empty() || crate::names::matches(row.name(), query))
         .filter(|(_, row)| filters.category.is_none_or(|c| row.category() == c))
         .filter(|(_, row)| filters.ownership.keeps(*row))
         .filter(|(_, row)| !filters.spare || row.quantity() >= 2)

@@ -36,9 +36,6 @@ const MARK_RATIO: f32 = 163.0 / 160.0;
 /// the pane still fades them within a few ticks.
 const NULL_STREAK_TO_FADE: u32 = 3;
 
-const UNMASTERED: &str = "SIN DOMINAR";
-const NO_LIVE_INVENTORY: &str = "DOMINIO: SIN INVENTARIO EN VIVO";
-
 /// What the window draws and where the grid currently sits; the UI-thread half of the Tauri
 /// frontend's session, offset and fade bookkeeping, kept free of GPUI so it can be tested.
 #[derive(Default)]
@@ -183,10 +180,11 @@ impl KioskWindow {
         };
         let price = platinum(cell.platinum);
         let fraction = format!("{}/{}", mastery.held, mastery.uses);
+        let unmastered = tr!("SIN DOMINAR", "UNMASTERED");
         let gap = 5. * s;
         // Padding and the hairline on both sides.
         let mut width =
-            10. * s + 2. + measure(UNMASTERED, 10. * s) + gap + measure(&price, 15. * s);
+            10. * s + 2. + measure(unmastered, 10. * s) + gap + measure(&price, 15. * s);
         let fraction_width = measure(&fraction, 11. * s) + gap;
         let mark_width = 14. * s * MARK_RATIO + gap;
         let show_fraction = mastery.uses >= 2;
@@ -200,7 +198,7 @@ impl KioskWindow {
             .overflow_hidden()
             .items_end()
             .gap(px(gap))
-            .child(Self::text(UNMASTERED, 10. * s))
+            .child(Self::text(unmastered, 10. * s))
             .when(show_fraction, |strip| {
                 strip.child(Self::text(fraction, 11. * s).text_color(rgb(palette().platinum_dim)))
             })
@@ -272,7 +270,13 @@ impl Render for KioskWindow {
             Self::plate(s)
                 .left(px(NOTE_LEFT * s))
                 .top(px(NOTE_TOP * s))
-                .child(Self::text(NO_LIVE_INVENTORY, 10. * s))
+                .child(Self::text(
+                    tr!(
+                        "DOMINIO: SIN INVENTARIO EN VIVO",
+                        "MASTERY: NO LIVE INVENTORY"
+                    ),
+                    10. * s,
+                ))
         });
         root.child(
             div()
@@ -311,7 +315,7 @@ impl Controller {
     /// leaves the status alone, except after a close, where the reader's idle line returns.
     pub fn on_event(&mut self, event: Event, cx: &mut App) -> Option<String> {
         match event {
-            Event::Opened => Some("Quiosco de ducados abierto".into()),
+            Event::Opened => Some(tr!("Quiosco de ducados abierto", "Ducat kiosk opened").into()),
             Event::Closed => {
                 self.close(cx);
                 self.refused.set(None);
@@ -332,10 +336,17 @@ impl Controller {
             }
             Event::View(rect, view) => {
                 if self.refused.get() == Some(view.session) {
-                    return Some("No se pudo activar el paso de clics en X11".into());
+                    return Some(
+                        tr!(
+                            "No se pudo activar el paso de clics en X11",
+                            "Could not enable click-through on X11"
+                        )
+                        .into(),
+                    );
                 }
-                let line = format!(
+                let line = trf!(
                     "Quiosco · {} fichas · total {} pl",
+                    "Kiosk · {} chips · total {} pl",
                     view.cells.len(),
                     view.total_plat
                 );
@@ -351,14 +362,20 @@ impl Controller {
                         .is_err()
                     {
                         self.window = None;
-                        return Some("Se cerró la ventana del quiosco".into());
+                        return Some(
+                            tr!("Se cerró la ventana del quiosco", "The kiosk window closed")
+                                .into(),
+                        );
                     }
                     return Some(line);
                 }
                 self.close(cx);
                 match self.open(rect, view, cx) {
                     Ok(()) => Some(line),
-                    Err(error) => Some(format!("Overlay del quiosco no disponible · {error}")),
+                    Err(error) => Some(trf!(
+                        "Overlay del quiosco no disponible · {error}",
+                        "Kiosk overlay unavailable · {error}"
+                    )),
                 }
             }
         }

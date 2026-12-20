@@ -63,7 +63,7 @@ pub fn detail(
                     .items_center()
                     .gap(px(2.))
                     .child(theme::register(
-                        "Ducados por pieza",
+                        tr!("Ducados por pieza", "Ducats per part"),
                         11.,
                         palette().platinum_dim,
                     ))
@@ -136,7 +136,11 @@ fn header(portrait: &Portrait, vaulted: Option<bool>, narrow: bool) -> Div {
                         .font_family(REGISTER)
                         .text_size(px(11.))
                         .text_color(rgb(palette().gold))
-                        .child(format!("En tu inventario  × {}", portrait.quantity)),
+                        .child(trf!(
+                            "En tu inventario  × {}",
+                            "In your inventory  × {}",
+                            portrait.quantity
+                        )),
                 )
                 .child(
                     div()
@@ -194,19 +198,23 @@ fn price_block(price: Option<u32>, advice: Option<&SellAdvice>, loading: bool) -
     let (value, label, color) = match price {
         Some(price) => (
             price.to_string(),
-            "Precio de referencia",
+            tr!("Precio de referencia", "Reference price"),
             palette().platinum,
         ),
-        None if loading => ("—".to_owned(), "Cargando precio", palette().platinum_deep),
+        None if loading => (
+            "—".to_owned(),
+            tr!("Cargando precio", "Loading price"),
+            palette().platinum_deep,
+        ),
         None => match advice {
             Some(advice) => (
                 advice.current.to_string(),
-                "Último cierre",
+                tr!("Último cierre", "Last close"),
                 palette().platinum,
             ),
             None => (
                 "—".to_owned(),
-                "Precio de referencia",
+                tr!("Precio de referencia", "Reference price"),
                 palette().platinum_deep,
             ),
         },
@@ -267,18 +275,27 @@ fn history_chart(history: &[u32], reference: Option<u32>) -> Div {
 fn placeholder_chart(loading: bool, failed: bool) -> Div {
     let (title, detail) = if failed {
         (
-            "Historial no disponible",
-            "Selecciona la pieza para reintentar",
+            tr!("Historial no disponible", "History unavailable"),
+            tr!(
+                "Selecciona la pieza para reintentar",
+                "Select the part to retry"
+            ),
         )
     } else if loading {
         (
-            "Cargando historial…",
-            "Consultando 90 días de ventas cerradas",
+            tr!("Cargando historial…", "Loading history…"),
+            tr!(
+                "Consultando 90 días de ventas cerradas",
+                "Checking 90 days of closed sales"
+            ),
         )
     } else {
         (
-            "Sin historial de mercado",
-            "Hacen falta 14 días de ventas cerradas",
+            tr!("Sin historial de mercado", "No market history"),
+            tr!(
+                "Hacen falta 14 días de ventas cerradas",
+                "14 days of closed sales are needed"
+            ),
         )
     };
     div()
@@ -321,7 +338,7 @@ fn placeholder_chart(loading: bool, failed: bool) -> Div {
                         .font_family(REGISTER)
                         .text_size(px(11.))
                         .text_color(rgb(palette().platinum_deep))
-                        .child("90 días"),
+                        .child(tr!("90 días", "90 days")),
                 ),
         )
 }
@@ -337,9 +354,9 @@ fn chart_header(days: usize, extremes: Option<(u32, u32)>) -> Div {
                 .text_size(px(11.))
                 .text_color(rgb(palette().platinum_deep))
                 .child(if extremes.is_some() {
-                    format!("{days} DÍAS CON VENTAS")
+                    trf!("{days} DÍAS CON VENTAS", "{days} DAYS WITH SALES")
                 } else {
-                    "HISTÓRICO · 90 DÍAS".into()
+                    tr!("HISTÓRICO · 90 DÍAS", "HISTORY · 90 DAYS").into()
                 }),
         )
         .child(
@@ -353,8 +370,8 @@ fn chart_header(days: usize, extremes: Option<(u32, u32)>) -> Div {
 
 fn chart_legend(min: u32, max: u32, reference: Option<u32>) -> Div {
     let reference = reference.map_or_else(
-        || "sin referencia".to_owned(),
-        |price| format!("ref. {price} pl"),
+        || tr!("sin referencia", "no reference").to_owned(),
+        |price| trf!("ref. {price} pl", "ref. {price} pl"),
     );
     div()
         .flex()
@@ -365,7 +382,7 @@ fn chart_legend(min: u32, max: u32, reference: Option<u32>) -> Div {
                 .font_family(REGISTER)
                 .text_size(px(11.))
                 .text_color(rgb(palette().platinum_deep))
-                .child(format!("mín {min} pl")),
+                .child(trf!("mín {min} pl", "min {min} pl")),
         )
         .child(
             div()
@@ -379,7 +396,7 @@ fn chart_legend(min: u32, max: u32, reference: Option<u32>) -> Div {
                 .font_family(REGISTER)
                 .text_size(px(11.))
                 .text_color(rgb(palette().platinum_deep))
-                .child(format!("máx {max} pl")),
+                .child(trf!("máx {max} pl", "max {max} pl")),
         )
 }
 
@@ -398,19 +415,31 @@ fn recommendation(
             advice_reason(advice),
         ),
         None if failed => (
-            "Sin recomendación",
+            tr!("Sin recomendación", "No recommendation"),
             palette().platinum_deep,
-            "No se pudo consultar o guardar el historial de mercado.".to_owned(),
+            tr!(
+                "No se pudo consultar o guardar el historial de mercado.",
+                "Could not read or save the market history."
+            )
+            .to_owned(),
         ),
         None if loading => (
-            "Cargando historial",
+            tr!("Cargando historial", "Loading history"),
             palette().platinum_deep,
-            "Consultando el precio y los últimos 90 días de ventas cerradas.".to_owned(),
+            tr!(
+                "Consultando el precio y los últimos 90 días de ventas cerradas.",
+                "Checking the price and the last 90 days of closed sales."
+            )
+            .to_owned(),
         ),
         None => (
-            "Sin datos suficientes",
+            tr!("Sin datos suficientes", "Not enough data"),
             palette().platinum_deep,
-            "Necesito al menos 14 días de ventas cerradas para recomendar.".to_owned(),
+            tr!(
+                "Necesito al menos 14 días de ventas cerradas para recomendar.",
+                "Need at least 14 days of closed sales to recommend."
+            )
+            .to_owned(),
         ),
     };
     let mut block = div()
@@ -461,8 +490,16 @@ fn recommendation(
                             .text_size(px(12.))
                             .text_color(rgb(palette().platinum_dim))
                             .child(match lowest {
-                                Some(_) => "Venta más baja ahora, en el juego",
-                                None => "Nadie lo vende ahora en el juego",
+                                Some(_) => {
+                                    tr!(
+                                        "Venta más baja ahora, en el juego",
+                                        "Lowest sale right now, in game"
+                                    )
+                                }
+                                None => tr!(
+                                    "Nadie lo vende ahora en el juego",
+                                    "Nobody is selling it right now in game"
+                                ),
                             }),
                     )
                     .when_some(lowest, |row, price| {
@@ -495,17 +532,17 @@ fn stats(advice: &SellAdvice) -> Div {
         .border_color(rgb(palette().rule))
         .pt(px(7.))
         .child(stat(
-            "VENTAS / DÍA",
+            tr!("VENTAS / DÍA", "SALES / DAY"),
             volume_text(advice.daily_volume),
             palette().platinum,
         ))
         .child(stat(
-            "TENDENCIA 7 D",
+            tr!("TENDENCIA 7 D", "7 D TREND"),
             signed_percent(advice.trend_percent),
             palette().platinum,
         ))
         .child(stat(
-            "OBJETIVO",
+            tr!("OBJETIVO", "TARGET"),
             format!("{} pl", advice.good),
             palette().gold,
         ))
@@ -534,10 +571,16 @@ fn stat(label: &str, value: String, color: u32) -> Div {
 
 fn footer(vaulted: Option<bool>, loading: bool) -> Div {
     let (label, color) = match vaulted {
-        Some(true) => ("Fuera de rotación", palette().gold),
-        Some(false) => ("En rotación", palette().platinum),
-        None if loading => ("Consultando rotación…", palette().platinum_deep),
-        None => ("Rotación desconocida", palette().platinum_deep),
+        Some(true) => (tr!("Fuera de rotación", "Vaulted"), palette().gold),
+        Some(false) => (tr!("En rotación", "In rotation"), palette().platinum),
+        None if loading => (
+            tr!("Consultando rotación…", "Checking rotation…"),
+            palette().platinum_deep,
+        ),
+        None => (
+            tr!("Rotación desconocida", "Rotation unknown"),
+            palette().platinum_deep,
+        ),
     };
     div()
         .flex()
@@ -571,17 +614,17 @@ fn footer(vaulted: Option<bool>, loading: bool) -> Div {
 
 fn vault_badge(vaulted: Option<bool>) -> (&'static str, u32) {
     match vaulted {
-        Some(true) => ("EN BÓVEDA", palette().gold),
-        Some(false) => ("EN ROTACIÓN", palette().platinum),
-        None => ("SIN DATOS", palette().platinum_deep),
+        Some(true) => (tr!("EN BÓVEDA", "VAULTED"), palette().gold),
+        Some(false) => (tr!("EN ROTACIÓN", "IN ROTATION"), palette().platinum),
+        None => (tr!("SIN DATOS", "NO DATA"), palette().platinum_deep),
     }
 }
 
 fn advice_title(verdict: SellVerdict) -> &'static str {
     match verdict {
-        SellVerdict::SellNow => "Vende ahora",
-        SellVerdict::Hold => "Espera",
-        SellVerdict::Neutral => "Normal",
+        SellVerdict::SellNow => tr!("Vende ahora", "Sell now"),
+        SellVerdict::Hold => tr!("Espera", "Wait"),
+        SellVerdict::Neutral => tr!("Normal", "Normal"),
     }
 }
 
@@ -597,30 +640,40 @@ fn advice_reason(advice: &SellAdvice) -> String {
     let percentile = advice.percentile;
     let volume = volume_text(advice.daily_volume);
     match advice.reason {
-        SellReason::HighForItsHistory => {
-            format!("El {percentile} % de los días cerró a este precio o por debajo.")
-        }
-        SellReason::Falling => format!(
+        SellReason::HighForItsHistory => trf!(
+            "El {percentile} % de los días cerró a este precio o por debajo.",
+            "The {percentile} % of days closed at this price or below."
+        ),
+        SellReason::Falling => trf!(
             "La media semanal bajó un {} % frente a los 23 días anteriores.",
+            "The weekly average fell {} % versus the previous 23 days.",
             advice.trend_percent.abs()
         ),
-        SellReason::SlowToSell => format!(
-            "Se vende poco ({volume} ventas al día). Un pico de precio puede quedarse sin comprador."
+        SellReason::SlowToSell => trf!(
+            "Se vende poco ({volume} ventas al día). Un pico de precio puede quedarse sin comprador.",
+            "It sells slowly ({volume} sales per day). A price spike may find no buyer."
         ),
-        SellReason::LowAndVaulted => {
-            "El precio es bajo y sus reliquias están fuera de la rotación habitual.".to_owned()
-        }
-        SellReason::LowForItsHistory => format!(
+        SellReason::LowAndVaulted => tr!(
+            "El precio es bajo y sus reliquias están fuera de la rotación habitual.",
+            "The price is low and its relics are out of the usual rotation."
+        )
+        .to_owned(),
+        SellReason::LowForItsHistory => trf!(
             "Está bajo y tiene salida ({volume} ventas al día). Espera un día cerca de {} pl.",
+            "It is low and moves ({volume} sales per day). Wait a day near {} pl.",
             advice.good
         ),
-        SellReason::Rising => format!(
+        SellReason::Rising => trf!(
             "Sube un {} % en la última semana. Puedes esperar a {} pl.",
-            advice.trend_percent, advice.good
+            "It is up {} % in the last week. You can wait for {} pl.",
+            advice.trend_percent,
+            advice.good
         ),
-        SellReason::Typical => {
-            "Precio normal en su histórico. Ni urge vender ni compensa esperar.".to_owned()
-        }
+        SellReason::Typical => tr!(
+            "Precio normal en su histórico. Ni urge vender ni compensa esperar.",
+            "A normal price for its history. Neither urgent to sell nor worth waiting."
+        )
+        .to_owned(),
     }
 }
 
@@ -634,11 +687,11 @@ fn trend_text(advice: &SellAdvice) -> String {
 
 fn trend_word(percent: i32) -> &'static str {
     if percent >= 10 {
-        "sube"
+        tr!("sube", "up")
     } else if percent <= -10 {
-        "baja"
+        tr!("baja", "down")
     } else {
-        "estable"
+        tr!("estable", "stable")
     }
 }
 
@@ -647,7 +700,7 @@ fn signed_percent(percent: i32) -> String {
 }
 
 fn volume_text(volume: f32) -> String {
-    format!("{volume:.1}").replace('.', ",")
+    crate::i18n::decimal(format!("{volume:.1}"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

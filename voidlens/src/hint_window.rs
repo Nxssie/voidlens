@@ -34,8 +34,8 @@ pub struct HintSlip {
 impl Render for HintSlip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (verdict, color) = match self.hint.matches {
-            Some(true) => ("LA LLEVAS", palette().platinum_dim),
-            Some(false) => ("NO LA LLEVAS", palette().gold),
+            Some(true) => (tr!("LA LLEVAS", "YOU HAVE IT"), palette().platinum_dim),
+            Some(false) => (tr!("NO LA LLEVAS", "YOU DON'T HAVE IT"), palette().gold),
             None => ("", palette().platinum_dim),
         };
         panel(self.hint.matches == Some(false))
@@ -90,13 +90,19 @@ pub fn hint_for(
     let scope = Scope::new(&mission.kind, faction.filter(|_| suggestion.by_faction)).describe();
     let preset = loadouts.get(suggestion.slot);
     let reason = match suggestion.reason {
-        Reason::Pinned => format!("fijada para {scope}"),
-        Reason::Learned(1) => format!("la usaste en 1 misión de {scope}"),
-        Reason::Learned(n) => format!("la usaste en {n} misiones de {scope}"),
+        Reason::Pinned => trf!("fijada para {scope}", "pinned for {scope}"),
+        Reason::Learned(1) => trf!(
+            "la usaste en 1 misión de {scope}",
+            "you used it in 1 mission of {scope}"
+        ),
+        Reason::Learned(n) => trf!(
+            "la usaste en {n} misiones de {scope}",
+            "you used it in {n} missions of {scope}"
+        ),
     };
     let mut line = vec![crate::mission::kind_name(&mission.kind).to_uppercase()];
     match node {
-        Some(node) => line.push(node.name.clone()),
+        Some(node) => line.push(node_name(&node.name)),
         None if !mission.location.is_empty() => line.push(mission.location.clone()),
         None => {}
     }
@@ -106,7 +112,10 @@ pub fn hint_for(
     let weapons = preset.map(Preset::weapons).unwrap_or_default();
     Some(Hint {
         mission: line.join(" · "),
-        suggested: preset.map_or_else(|| format!("Config {}", suggestion.slot), Preset::label),
+        suggested: preset.map_or_else(
+            || trf!("Config {}", "Loadout {}", suggestion.slot),
+            Preset::label,
+        ),
         weapons: if weapons.is_empty() {
             reason
         } else {
@@ -114,6 +123,21 @@ pub fn hint_for(
         },
         matches,
     })
+}
+
+/// A node as `Outer Terminus (Pluto)`, in the active language.
+fn node_name(name: &str) -> String {
+    match name.split_once(" (") {
+        Some((node, rest)) => match rest.strip_suffix(')') {
+            Some(planet) => format!(
+                "{} ({})",
+                crate::names::node(node),
+                crate::names::planet(planet)
+            ),
+            None => crate::names::node(name),
+        },
+        None => crate::names::node(name),
+    }
 }
 
 fn placement(game: WindowRect) -> WindowRect {

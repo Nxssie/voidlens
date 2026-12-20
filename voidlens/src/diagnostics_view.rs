@@ -3,11 +3,13 @@
 
 use crate::{
     backend::{self, Shared},
+    collection::{Monitor, PricesState, SyncState, access_name},
     desktop::*,
     ee_log,
     pages::{self, note, prose, section, state_chip},
     report::{self, Row, Stage, State},
     settings::Access,
+    watcher::Idle,
 };
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, time::Duration};
@@ -15,18 +17,35 @@ use warframe_acquisition::CatalogLoadSource;
 
 /// What the collection window knows and the backend does not: the log follower's word, the
 /// overlay, the price dump and the history requests. Handed over each time the page is drawn.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Signals {
-    pub monitor: String,
-    pub idle: String,
+    pub monitor: Monitor,
+    pub idle: Idle,
     pub overlay: bool,
-    pub prices: String,
-    pub sync_line: String,
+    pub prices: PricesState,
+    pub sync_line: SyncState,
     pub syncing: bool,
     pub histories: usize,
     pub history_failures: usize,
     pub parts: usize,
     pub copies: u64,
+}
+
+impl Default for Signals {
+    fn default() -> Self {
+        Self {
+            monitor: Monitor::PreparingReader,
+            idle: Idle::Standby,
+            overlay: false,
+            prices: PricesState::Empty,
+            sync_line: SyncState::LoadingCatalog,
+            syncing: false,
+            histories: 0,
+            history_failures: 0,
+            parts: 0,
+            copies: 0,
+        }
+    }
 }
 
 /// What the page looks up on the machine itself, off the window's thread.
@@ -37,13 +56,47 @@ struct Probe {
     game_process: bool,
 }
 
+enum Outcome {
+    Copied,
+    Saved(PathBuf),
+    SaveFailed(String),
+}
+
+impl Outcome {
+    fn text(&self) -> String {
+        match self {
+            Self::Copied => tr!(
+                "Informe copiado al portapapeles. Sin rutas personales, direcciones ni secretos.",
+                "Report copied to clipboard. No personal paths, addresses or secrets."
+            )
+            .to_owned(),
+            Self::Saved(path) => trf!(
+                "Informe guardado en {}",
+                "Report saved to {}",
+                path.display()
+            ),
+            Self::SaveFailed(error) => trf!(
+                "No se pudo guardar el informe · {error}",
+                "Could not save the report · {error}"
+            ),
+        }
+    }
+
+    fn color(&self) -> u32 {
+        match self {
+            Self::SaveFailed(_) => palette().oxblood,
+            _ => palette().platinum,
+        }
+    }
+}
+
 pub struct DiagnosticsView {
     dir: PathBuf,
     backend: Shared,
     signals: Signals,
     probe: Option<Probe>,
     probing: bool,
-    outcome: Option<(String, u32)>,
+    outcome: Option<Outcome>,
     saved: Option<PathBuf>,
 }
 
@@ -99,8 +152,14 @@ impl DiagnosticsView {
         let access = self.access();
         let watches = access.is_some_and(Access::watches_game);
         let off_reason = match access {
-            None => "Sin nivel de acceso confirmado",
-            Some(_) => "Apagado · el acceso Compañero no lee el juego",
+            None => tr!(
+                "Sin nivel de acceso confirmado",
+                "No access level confirmed"
+            ),
+            Some(_) => tr!(
+                "Apagado · el acceso Compañero no lee el juego",
+                "Off · Companion access does not read the game"
+            ),
         };
         let row = |label, state, message: String| Row {
             label,
@@ -111,25 +170,41 @@ impl DiagnosticsView {
 
         let (path, source) = ee_log::resolved();
         rows.push(if !watches {
-            row("Lector de EE.log", State::Off, off_reason.into())
-        } else if s.idle.starts_with("Escuchando") {
             row(
-                "Lector de EE.log",
+                tr!("Lector de EE.log", "EE.log reader"),
+                State::Off,
+                off_reason.into(),
+            )
+        } else if s.idle == Idle::ListeningLog {
+            row(
+                tr!("Lector de EE.log", "EE.log reader"),
                 State::Ready,
-                format!("Escuchando {} ({})", path.display(), source.label()),
+                trf!(
+                    "Escuchando {} ({})",
+                    "Listening to {} ({})",
+                    path.display(),
+                    source.label()
+                ),
             )
         } else if path.is_file() {
             row(
-                "Lector de EE.log",
+                tr!("Lector de EE.log", "EE.log reader"),
                 State::Idle,
-                format!("{} · {} ({})", s.idle, path.display(), source.label()),
+                trf!(
+                    "{} · {} ({})",
+                    "{} · {} ({})",
+                    s.idle.text(),
+                    path.display(),
+                    source.label()
+                ),
             )
         } else {
             row(
-                "Lector de EE.log",
+                tr!("Lector de EE.log", "EE.log reader"),
                 State::Degraded,
-                format!(
+                trf!(
                     "No se encuentra {} ({}). Indica la ruta en Ajustes.",
+                    "{} ({}) not found. Set the path in Settings.",
                     path.display(),
                     source.label()
                 ),
@@ -138,49 +213,78 @@ impl DiagnosticsView {
 
         let probe = self.probe.clone();
         rows.push(if !watches {
-            row("Captura de recompensas", State::Off, off_reason.into())
+            row(
+                tr!("Captura de recompensas", "Reward capture"),
+                State::Off,
+                off_reason.into(),
+            )
         } else if std::env::var_os("DISPLAY").is_none() {
             row(
-                "Captura de recompensas",
+                tr!("Captura de recompensas", "Reward capture"),
                 State::Failed,
-                "Sin servidor X11 (DISPLAY): la captura y el overlay lo necesitan".into(),
+                tr!(
+                    "Sin servidor X11 (DISPLAY): la captura y el overlay lo necesitan",
+                    "No X11 server (DISPLAY): capture and the overlay need it"
+                )
+                .into(),
             )
         } else if let Some(probe) = probe {
             if !probe.tesseract {
                 row(
-                    "Captura de recompensas",
+                    tr!("Captura de recompensas", "Reward capture"),
                     State::Failed,
-                    "No se encuentra tesseract en el PATH: el OCR no puede leer las tarjetas"
-                        .into(),
+                    tr!(
+                        "No se encuentra tesseract en el PATH: el OCR no puede leer las tarjetas",
+                        "tesseract not found in PATH: OCR cannot read the cards"
+                    )
+                    .into(),
                 )
-            } else if s.monitor.contains("Overlay no disponible")
-                || s.monitor.contains("paso de clics")
-            {
-                row("Captura de recompensas", State::Degraded, s.monitor.clone())
+            } else if s.monitor.overlay_problem() {
+                row(
+                    tr!("Captura de recompensas", "Reward capture"),
+                    State::Degraded,
+                    s.monitor.text(),
+                )
             } else if s.overlay {
                 row(
-                    "Captura de recompensas",
+                    tr!("Captura de recompensas", "Reward capture"),
                     State::Ready,
-                    "Leyendo una pantalla de recompensas".into(),
+                    tr!(
+                        "Leyendo una pantalla de recompensas",
+                        "Reading a reward screen"
+                    )
+                    .into(),
                 )
             } else if probe.game_window {
                 row(
-                    "Captura de recompensas",
+                    tr!("Captura de recompensas", "Reward capture"),
                     State::Ready,
-                    "Ventana de Warframe localizada · tesseract disponible".into(),
+                    tr!(
+                        "Ventana de Warframe localizada · tesseract disponible",
+                        "Warframe window found · tesseract available"
+                    )
+                    .into(),
                 )
             } else {
                 row(
-                    "Captura de recompensas",
+                    tr!("Captura de recompensas", "Reward capture"),
                     State::Idle,
-                    "tesseract disponible · sin ventana de Warframe visible".into(),
+                    tr!(
+                        "tesseract disponible · sin ventana de Warframe visible",
+                        "tesseract available · no visible Warframe window"
+                    )
+                    .into(),
                 )
             }
         } else {
             row(
-                "Captura de recompensas",
+                tr!("Captura de recompensas", "Reward capture"),
                 State::Idle,
-                "Comprobando tesseract y la ventana del juego…".into(),
+                tr!(
+                    "Comprobando tesseract y la ventana del juego…",
+                    "Checking tesseract and the game window…"
+                )
+                .into(),
             )
         });
 
@@ -192,91 +296,143 @@ impl DiagnosticsView {
             .map(|(_, source, fetched)| (*source, *fetched));
         rows.push(match items {
             Some((source, fetched)) => row(
-                "Catálogo de objetos",
+                tr!("Catálogo de objetos", "Item catalog"),
                 if source == CatalogLoadSource::StaleCache {
                     State::Degraded
                 } else {
                     State::Ready
                 },
-                format!(
+                trf!(
                     "{} · descargado {}",
+                    "{} · downloaded {}",
                     match source {
-                        CatalogLoadSource::Network => "Recién descargado de WFCD",
-                        CatalogLoadSource::FreshCache => "Copia local del día",
-                        CatalogLoadSource::StaleCache => "Copia local caducada: sin red",
+                        CatalogLoadSource::Network => {
+                            tr!("Recién descargado de WFCD", "Freshly downloaded from WFCD")
+                        }
+                        CatalogLoadSource::FreshCache => {
+                            tr!("Copia local del día", "Today's local copy")
+                        }
+                        CatalogLoadSource::StaleCache => {
+                            tr!(
+                                "Copia local caducada: sin red",
+                                "Stale local copy: no network"
+                            )
+                        }
                     },
                     report::utc_civil(Duration::from_secs(fetched))
                 ),
             ),
-            None if s.sync_line.starts_with("Cargando") => row(
-                "Catálogo de objetos",
+            None if matches!(&s.sync_line, SyncState::LoadingCatalog) => row(
+                tr!("Catálogo de objetos", "Item catalog"),
                 State::Idle,
-                "Cargando el catálogo de WFCD…".into(),
+                tr!("Cargando el catálogo de WFCD…", "Loading the WFCD catalog…").into(),
             ),
-            None => row("Catálogo de objetos", State::Failed, s.sync_line.clone()),
+            None => row(
+                tr!("Catálogo de objetos", "Item catalog"),
+                State::Failed,
+                s.sync_line.text(),
+            ),
         });
 
-        rows.push(if s.prices.starts_with("PRECIOS DEL") {
-            row(
-                "Precios de la colección",
+        rows.push(match &s.prices {
+            PricesState::Dated(date) => row(
+                tr!("Precios de la colección", "Collection prices"),
                 State::Ready,
-                format!(
+                trf!(
                     "Resumen diario de warframe.market del {}",
-                    s.prices.trim_start_matches("PRECIOS DEL ")
+                    "Daily warframe.market summary from {}",
+                    crate::collection::dump_date(date)
                 ),
-            )
-        } else if s.prices.is_empty() || s.prices.starts_with("Cargando") {
-            row(
-                "Precios de la colección",
+            ),
+            PricesState::Empty | PricesState::Loading => row(
+                tr!("Precios de la colección", "Collection prices"),
                 State::Idle,
-                "Cargando el resumen de precios…".into(),
-            )
-        } else {
-            row("Precios de la colección", State::Failed, s.prices.clone())
+                tr!(
+                    "Cargando el resumen de precios…",
+                    "Loading the price summary…"
+                )
+                .into(),
+            ),
+            PricesState::Error(error) => row(
+                tr!("Precios de la colección", "Collection prices"),
+                State::Failed,
+                error.clone(),
+            ),
         });
 
         rows.push(match (s.histories, s.history_failures) {
             (0, 0) => row(
-                "Mercado",
+                tr!("Mercado", "Market"),
                 State::Idle,
-                "Sin consultas de historial todavía".into(),
+                tr!(
+                    "Sin consultas de historial todavía",
+                    "No price-history lookups yet"
+                )
+                .into(),
             ),
             (0, failed) => row(
-                "Mercado",
+                tr!("Mercado", "Market"),
                 State::Failed,
-                format!("{failed} consultas de historial fallidas: warframe.market no responde"),
+                trf!(
+                    "{failed} consultas de historial fallidas: warframe.market no responde",
+                    "{failed} price-history lookups failed: warframe.market is not responding"
+                ),
             ),
             (ok, 0) => row(
-                "Mercado",
+                tr!("Mercado", "Market"),
                 State::Ready,
-                format!("{ok} historiales de precio cargados"),
+                trf!(
+                    "{ok} historiales de precio cargados",
+                    "{ok} price histories loaded"
+                ),
             ),
             (ok, failed) => row(
-                "Mercado",
+                tr!("Mercado", "Market"),
                 State::Degraded,
-                format!("{ok} historiales cargados · {failed} fallidos"),
+                trf!(
+                    "{ok} historiales cargados · {failed} fallidos",
+                    "{ok} histories loaded · {failed} failed"
+                ),
             ),
         });
 
         rows.push(if access != Some(Access::Full) {
             row(
-                "Sincronización",
+                tr!("Sincronización", "Sync"),
                 State::Off,
-                "Necesita el acceso Completo".into(),
+                tr!("Necesita el acceso Completo", "Requires Full access").into(),
             )
         } else if s.syncing {
-            row("Sincronización", State::Idle, "Sincronizando…".into())
-        } else if s.sync_line.contains("fallida") {
-            row("Sincronización", State::Failed, s.sync_line.clone())
-        } else if s.sync_line.starts_with("Inventario sincronizado") {
-            row("Sincronización", State::Ready, s.sync_line.clone())
+            row(
+                tr!("Sincronización", "Sync"),
+                State::Idle,
+                tr!("Sincronizando…", "Syncing…").into(),
+            )
+        } else if matches!(&s.sync_line, SyncState::Failed(_)) {
+            row(
+                tr!("Sincronización", "Sync"),
+                State::Failed,
+                s.sync_line.text(),
+            )
+        } else if matches!(&s.sync_line, SyncState::Synced { .. }) {
+            row(
+                tr!("Sincronización", "Sync"),
+                State::Ready,
+                s.sync_line.text(),
+            )
         } else {
             let waiting = if self.probe.as_ref().is_some_and(|p| p.game_process) {
-                "Warframe abierto · sincroniza en cuanto la sesión esté lista"
+                tr!(
+                    "Warframe abierto · sincroniza en cuanto la sesión esté lista",
+                    "Warframe running · syncs as soon as the session is ready"
+                )
             } else {
-                "Esperando a que se abra Warframe"
+                tr!(
+                    "Esperando a que se abra Warframe",
+                    "Waiting for Warframe to open"
+                )
             };
-            row("Sincronización", State::Idle, waiting.into())
+            row(tr!("Sincronización", "Sync"), State::Idle, waiting.into())
         });
 
         let health = self.health();
@@ -298,14 +454,9 @@ impl DiagnosticsView {
             _ => State::Idle,
         };
         rows.push(row(
-            "Inventario",
+            tr!("Inventario", "Inventory"),
             state,
-            format!(
-                "{} piezas Prime registradas · {} copias · última sincronización: {}",
-                s.parts,
-                s.copies,
-                last.unwrap_or_else(|| "nunca".into())
-            ),
+            inventory_line(s.parts, s.copies, last.as_deref()),
         ));
         rows
     }
@@ -324,12 +475,29 @@ impl DiagnosticsView {
         let meta = report::Meta {
             version: crate::updater::CURRENT.into(),
             timestamp: report::utc_civil(report::now()),
-            access: settings.access.map_or("sin confirmar", Access::name).into(),
+            access: access_name(settings.access).into(),
             settings: vec![
-                format!("EE.log: {} ({})", path.display(), source.label()),
-                format!("Ocultar ducados: {}", yes(settings.hide_ducats)),
-                format!("Suelo de precio: {} pl", settings.floor()),
-                format!("Comprobar actualizaciones: {}", yes(settings.check_updates)),
+                trf!(
+                    "EE.log: {} ({})",
+                    "EE.log: {} ({})",
+                    path.display(),
+                    source.label()
+                ),
+                trf!(
+                    "Ocultar ducados: {}",
+                    "Hide ducats: {}",
+                    yes(settings.hide_ducats)
+                ),
+                trf!(
+                    "Suelo de precio: {} pl",
+                    "Price floor: {} pl",
+                    settings.floor()
+                ),
+                trf!(
+                    "Comprobar actualizaciones: {}",
+                    "Check for updates: {}",
+                    yes(settings.check_updates)
+                ),
             ],
             log_tail: crate::logging::error_tail(&self.dir),
         };
@@ -338,36 +506,36 @@ impl DiagnosticsView {
 
     fn copy(&mut self, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(self.report_text()));
-        self.outcome = Some((
-            "Informe copiado al portapapeles. Sin rutas personales, direcciones ni secretos."
-                .into(),
-            palette().platinum,
-        ));
+        self.outcome = Some(Outcome::Copied);
         cx.notify();
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
         match report::save(&self.dir, &self.report_text()) {
             Ok(path) => {
-                self.outcome = Some((
-                    format!("Informe guardado en {}", path.display()),
-                    palette().platinum,
-                ));
+                self.outcome = Some(Outcome::Saved(path.clone()));
                 self.saved = Some(path);
             }
-            Err(error) => {
-                self.outcome = Some((
-                    format!("No se pudo guardar el informe · {error}"),
-                    palette().oxblood,
-                ))
-            }
+            Err(error) => self.outcome = Some(Outcome::SaveFailed(error.to_string())),
         }
         cx.notify();
     }
 }
 
+fn inventory_line(parts: usize, copies: u64, last: Option<&str>) -> String {
+    let last = last.unwrap_or_else(|| tr!("nunca", "never"));
+    trf!(
+        "{parts} piezas Prime registradas · {copies} copias · última sincronización: {last}",
+        "{parts} Prime parts recorded · {copies} copies · last sync: {last}"
+    )
+}
+
 fn yes(on: bool) -> &'static str {
-    if on { "sí" } else { "no" }
+    if on {
+        tr!("sí", "yes")
+    } else {
+        tr!("no", "no")
+    }
 }
 
 fn on_path(program: &str) -> bool {
@@ -451,10 +619,14 @@ impl Render for DiagnosticsView {
                     .py(px(12.))
                     .bg(rgb(palette().plate))
                     .child(prose(match self.access() {
-                        Some(Access::Full) => {
-                            "Aún no se ha intentado ninguna adquisición en esta sesión."
-                        }
-                        _ => "La adquisición del inventario solo existe con el acceso Completo.",
+                        Some(Access::Full) => tr!(
+                            "Aún no se ha intentado ninguna adquisición en esta sesión.",
+                            "No acquisition has been attempted yet this session."
+                        ),
+                        _ => tr!(
+                            "La adquisición del inventario solo existe con el acceso Completo.",
+                            "Inventory acquisition only exists with Full access."
+                        ),
                     })),
             );
         }
@@ -468,18 +640,22 @@ impl Render for DiagnosticsView {
             .gap(px(22.))
             .child(pages::head(
                 vw,
-                "DIAGNÓSTICO",
+                tr!("DIAGNÓSTICO", "DIAGNOSTICS"),
                 if faults == 0 {
-                    "Lo que cada parte de Void Lens dice ahora mismo. Ningún subsistema informa de fallos."
-                        .to_owned()
+                    tr!(
+                        "Lo que cada parte de Void Lens dice ahora mismo. Ningún subsistema informa de fallos.",
+                        "What each part of Void Lens says right now. No subsystem reports failures."
+                    )
+                    .to_owned()
                 } else {
-                    format!(
-                        "Lo que cada parte de Void Lens dice ahora mismo. {faults} con incidencias: el informe de abajo las recoge."
+                    trf!(
+                        "Lo que cada parte de Void Lens dice ahora mismo. {faults} con incidencias: el informe de abajo las recoge.",
+                        "What each part of Void Lens says right now. {faults} with issues: the report below collects them."
                     )
                 },
             ))
             .child(
-                section("I", "SUBSISTEMAS")
+                section("I", tr!("SUBSISTEMAS", "SUBSYSTEMS"))
                     .child(table)
                     .child(
                         div()
@@ -490,54 +666,64 @@ impl Render for DiagnosticsView {
                                 stamp(
                                     "probe",
                                     if self.probing {
-                                        "COMPROBANDO…"
+                                        tr!("COMPROBANDO…", "CHECKING…")
                                     } else {
-                                        "↻ COMPROBAR DE NUEVO"
+                                        tr!("↻ COMPROBAR DE NUEVO", "↻ CHECK AGAIN")
                                     },
                                 )
                                 .on_click(cx.listener(|v, _, _, cx| v.reprobe(cx))),
                             )
                             .child(note(
-                                "Busca tesseract, la ventana y el proceso de Warframe. No lee nada del juego.",
+                                tr!(
+                                    "Busca tesseract, la ventana y el proceso de Warframe. No lee nada del juego.",
+                                    "Checks tesseract, the window and the Warframe process. Reads nothing from the game."
+                                ),
                                 palette().platinum_deep,
                             )),
                     ),
             )
-            .child(section("II", "ÚLTIMA ADQUISICIÓN").child(stage_table))
+            .child(section("II", tr!("ÚLTIMA ADQUISICIÓN", "LAST ACQUISITION")).child(stage_table))
             .child(
-                section("III", "INFORME DE FALLOS")
-                    .child(prose(
+                section("III", tr!("INFORME DE FALLOS", "FAULT REPORT"))
+                    .child(prose(tr!(
                         "Un resumen en texto de esta página para adjuntar a una incidencia. Quita tu carpeta personal, tu usuario, direcciones IP y de correo, el ID de cuenta y el nonce. No incluye EE.log.",
-                    ))
+                        "A plain-text summary of this page to attach to an issue. It removes your home folder, user name, IP and email addresses, account ID and nonce. It does not include EE.log."
+                    )))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(10.))
                             .child(
-                                stamp("copy-report", "COPIAR INFORME")
+                                stamp("copy-report", tr!("COPIAR INFORME", "COPY REPORT"))
                                     .on_click(cx.listener(|v, _, _, cx| v.copy(cx))),
                             )
                             .child(
-                                stamp("save-report", "GUARDAR EN ARCHIVO")
-                                    .on_click(cx.listener(|v, _, _, cx| v.save(cx))),
+                                stamp(
+                                    "save-report",
+                                    tr!("GUARDAR EN ARCHIVO", "SAVE TO FILE"),
+                                )
+                                .on_click(cx.listener(|v, _, _, cx| v.save(cx))),
                             )
                             .when_some(self.saved.clone(), |row, path| {
-                                row.child(stamp("reveal-report", "ABRIR CARPETA").on_click(
-                                    move |_, _, cx| cx.reveal_path(&path),
-                                ))
+                                row.child(
+                                    stamp("reveal-report", tr!("ABRIR CARPETA", "OPEN FOLDER"))
+                                        .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                                )
                             })
-                            .child(stamp("issues", "ABRIR INCIDENCIAS").on_click(
-                                |_, _, cx| {
-                                    cx.open_url(&format!(
-                                        "https://github.com/{}/issues",
-                                        crate::updater::REPOSITORY
-                                    ))
-                                },
-                            )),
+                            .child(
+                                stamp("issues", tr!("ABRIR INCIDENCIAS", "OPEN ISSUES")).on_click(
+                                    |_, _, cx| {
+                                        cx.open_url(&format!(
+                                            "https://github.com/{}/issues",
+                                            crate::updater::REPOSITORY
+                                        ))
+                                    },
+                                ),
+                            ),
                     )
-                    .when_some(self.outcome.clone(), |section, (text, color)| {
-                        section.child(note(text, color))
+                    .when_some(self.outcome.as_ref(), |section, outcome| {
+                        section.child(note(outcome.text(), outcome.color()))
                     }),
             )
     }

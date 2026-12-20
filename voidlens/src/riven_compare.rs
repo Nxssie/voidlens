@@ -166,8 +166,8 @@ fn attribute_rows(left: &Row, right: &Row) -> Vec<MatrixRow> {
             let left_cell = trait_cell(left, left_index);
             let right_cell = trait_cell(right, right_index);
             let delta = match (left_index, right_index) {
-                (Some(_), None) => "solo izq.".into(),
-                (None, Some(_)) => "solo der.".into(),
+                (Some(_), None) => tr!("solo izq.", "left only").into(),
+                (None, Some(_)) => tr!("solo der.", "right only").into(),
                 (Some(li), Some(ri)) => {
                     let lhs = left
                         .detail
@@ -191,7 +191,7 @@ fn attribute_rows(left: &Row, right: &Row) -> Vec<MatrixRow> {
                 (None, None) => "—".into(),
             };
             MatrixRow {
-                label: name,
+                label: crate::rivens::stat_label(&name),
                 left: left_cell,
                 right: right_cell,
                 delta,
@@ -220,22 +220,29 @@ fn fusion_row(left: &Row, right: &Row) -> MatrixRow {
     let rhs = fusion_results(right);
     let delta = match (lhs.is_empty(), rhs.is_empty()) {
         (true, true) => "—",
-        (false, true) => "solo izq.",
-        (true, false) => "solo der.",
-        (false, false) if same_results(&lhs, &rhs) => "igual",
-        (false, false) => "difiere",
+        (false, true) => tr!("solo izq.", "left only"),
+        (true, false) => tr!("solo der.", "right only"),
+        (false, false) if same_results(&lhs, &rhs) => tr!("igual", "same"),
+        (false, false) => tr!("difiere", "differs"),
+    };
+    let show = |results: &[&str]| {
+        results
+            .iter()
+            .map(|result| crate::rivens::stat_label(result))
+            .collect::<Vec<_>>()
+            .join(" · ")
     };
     MatrixRow {
-        label: "Fusiones".into(),
+        label: tr!("Fusiones", "Splices").into(),
         left: if lhs.is_empty() {
             Cell::missing(false)
         } else {
-            Cell::text(lhs.join(" · "))
+            Cell::text(show(&lhs))
         },
         right: if rhs.is_empty() {
             Cell::missing(false)
         } else {
-            Cell::text(rhs.join(" · "))
+            Cell::text(show(&rhs))
         },
         delta: delta.into(),
         kind: RowKind::Fusion,
@@ -255,7 +262,7 @@ fn polarity_label(value: &str) -> &str {
         "AP_ATTACK" => "Madurai",
         "AP_DEFENSE" => "Vazarin",
         "AP_TACTIC" => "Naramon",
-        "AP_ANY" => "Sin polaridad",
+        "AP_ANY" => tr!("Sin polaridad", "No polarity"),
         other => other,
     }
 }
@@ -272,9 +279,9 @@ fn metadata_rows(left: &Row, right: &Row) -> Vec<MatrixRow> {
     let polarity_delta = match (left_polarity, right_polarity) {
         (Some(lhs), Some(rhs)) => {
             if polarity_label(lhs) == polarity_label(rhs) {
-                "igual"
+                tr!("igual", "same")
             } else {
-                "difiere"
+                tr!("difiere", "differs")
             }
         }
         _ => "—",
@@ -286,14 +293,14 @@ fn metadata_rows(left: &Row, right: &Row) -> Vec<MatrixRow> {
     };
     vec![
         MatrixRow {
-            label: "Rango".into(),
+            label: tr!("Rango", "Rank").into(),
             left: Cell::text(format!("{}/8", left.rank)),
             right: Cell::text(format!("{}/8", right.rank)),
             delta: rank_delta,
             kind: RowKind::Meta,
         },
         MatrixRow {
-            label: "Ciclos".into(),
+            label: tr!("Ciclos", "Cycles").into(),
             left: rolls
                 .0
                 .map(|rolls| Cell::text(rolls.to_string()))
@@ -306,7 +313,7 @@ fn metadata_rows(left: &Row, right: &Row) -> Vec<MatrixRow> {
             kind: RowKind::Meta,
         },
         MatrixRow {
-            label: "Polaridad".into(),
+            label: tr!("Polaridad", "Polarity").into(),
             left: left_polarity
                 .map(|polarity| Cell::text(polarity_label(polarity)))
                 .unwrap_or_else(|| Cell::missing(false)),
@@ -340,13 +347,7 @@ fn matrix_rows(left: &Row, right: &Row) -> Vec<MatrixRow> {
 }
 
 fn kind_label(class: &str) -> &str {
-    match class.trim_end_matches(" Riven Mod") {
-        "Pistol" => "Pistola",
-        "Melee" => "Cuerpo a cuerpo",
-        "Shotgun" => "Escopeta",
-        "Archgun" => "Archcañón",
-        other => other,
-    }
+    crate::rivens::kind_label(class)
 }
 
 fn heading(left: &Row, right: &Row) -> String {
@@ -356,10 +357,10 @@ fn heading(left: &Row, right: &Row) -> String {
         right.detail.weapon.as_deref(),
     ) {
         (Some(lhs), Some(rhs)) if lhs.eq_ignore_ascii_case(rhs) && !lhs.is_empty() => {
-            format!("{lhs} · {kind}")
+            format!("{} · {kind}", crate::names::item(lhs))
         }
-        (Some(lhs), None) if !lhs.is_empty() => format!("{lhs} · {kind}"),
-        (None, Some(rhs)) if !rhs.is_empty() => format!("{rhs} · {kind}"),
+        (Some(lhs), None) if !lhs.is_empty() => format!("{} · {kind}", crate::names::item(lhs)),
+        (None, Some(rhs)) if !rhs.is_empty() => format!("{} · {kind}", crate::names::item(rhs)),
         _ => kind.to_owned(),
     }
 }
@@ -452,8 +453,8 @@ fn stacked_row(row: MatrixRow) -> Div {
                 .child(text(row.label, 12., p.platinum_dim).flex_1().min_w_0())
                 .child(text(row.delta.clone(), 11., delta_color).flex_none()),
         )
-        .child(side("Izq.", &row.left, left_color))
-        .child(side("Der.", &row.right, right_color))
+        .child(side(tr!("Izq.", "Left"), &row.left, left_color))
+        .child(side(tr!("Der.", "Right"), &row.right, right_color))
 }
 
 /// Inspector panel comparing two Rivens of the same weapon. A narrow inspector stacks each
@@ -474,18 +475,26 @@ pub(super) fn panel(left: &super::Row, right: &super::Row, width: f32) -> gpui::
                 .border_b_1()
                 .border_color(rgb(p.rule))
                 .child(
-                    column_header("Atributo", p.platinum_deep)
+                    column_header(tr!("Atributo", "Attribute"), p.platinum_deep)
                         .w(px(ATTRIBUTE_WIDTH))
                         .flex_none(),
                 )
-                .child(column_header("Izq.", p.platinum_deep).flex_1().min_w_0())
+                .child(
+                    column_header(tr!("Izq.", "Left"), p.platinum_deep)
+                        .flex_1()
+                        .min_w_0(),
+                )
                 .child(
                     column_header("Δ", p.platinum_deep)
                         .w(px(DELTA_WIDTH))
                         .flex_none()
                         .text_center(),
                 )
-                .child(column_header("Der.", p.platinum_deep).flex_1().min_w_0()),
+                .child(
+                    column_header(tr!("Der.", "Right"), p.platinum_deep)
+                        .flex_1()
+                        .min_w_0(),
+                ),
         );
         for row in rows {
             table = table.child(matrix_row(row));
@@ -512,11 +521,17 @@ pub(super) fn panel(left: &super::Row, right: &super::Row, width: f32) -> gpui::
                 .flex_col()
                 .gap(px(2.))
                 .min_w_0()
-                .child(text("Comparación directa", 11., p.gold).font_weight(FontWeight::BOLD))
+                .child(
+                    text(tr!("Comparación directa", "Direct comparison"), 11., p.gold)
+                        .font_weight(FontWeight::BOLD),
+                )
                 .child(text(heading, 14., p.platinum).font_weight(FontWeight::BOLD)),
         )
         .child(text(
-            "Δ = izquierda − derecha · pp = puntos porcentuales",
+            tr!(
+                "Δ = izquierda − derecha · pp = puntos porcentuales",
+                "Δ = left − right · pp = percentage points"
+            ),
             11.,
             p.platinum_deep,
         ))

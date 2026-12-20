@@ -44,6 +44,16 @@ impl Era {
             Self::Requiem => "Requiem",
         }
     }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lith => tr!("LITH", "LITH"),
+            Self::Meso => tr!("MESO", "MESO"),
+            Self::Neo => tr!("NEO", "NEO"),
+            Self::Axi => tr!("AXI", "AXI"),
+            Self::Requiem => tr!("RÉQUIEM", "REQUIEM"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -67,10 +77,10 @@ impl Refinement {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Intact => "INTACTA",
-            Self::Exceptional => "EXCEPCIONAL",
-            Self::Flawless => "IMPECABLE",
-            Self::Radiant => "RADIANTE",
+            Self::Intact => tr!("INTACTA", "INTACT"),
+            Self::Exceptional => tr!("EXCEPCIONAL", "EXCEPTIONAL"),
+            Self::Flawless => tr!("IMPECABLE", "FLAWLESS"),
+            Self::Radiant => tr!("RADIANTE", "RADIANT"),
         }
     }
 
@@ -104,9 +114,9 @@ impl Rarity {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Common => "COMÚN",
-            Self::Uncommon => "INFRECUENTE",
-            Self::Rare => "RARA",
+            Self::Common => tr!("COMÚN", "COMMON"),
+            Self::Uncommon => tr!("INFRECUENTE", "UNCOMMON"),
+            Self::Rare => tr!("RARA", "RARE"),
         }
     }
 }
@@ -407,9 +417,7 @@ pub fn plan(table: &Table, holdings: &[(String, u32)], valuer: &impl Valuer) -> 
                 .then(|| table.refined(path, Refinement::Radiant))
                 .flatten()
                 .map(|radiant| expected(radiant, valuer).0);
-            let at = |to: Refinement| {
-                Payout::of(table.refined(path, to).unwrap_or(relic), valuer)
-            };
+            let at = |to: Refinement| Payout::of(table.refined(path, to).unwrap_or(relic), valuer);
             Some(PlanRow {
                 intact: at(Refinement::Intact),
                 maxed: at(Refinement::Radiant),
@@ -443,10 +451,19 @@ impl PlanSort {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Platinum => "PLATINO",
-            Self::Ducats => "DUCADOS",
-            Self::Count => "CANTIDAD",
-            Self::Name => "NOMBRE",
+            Self::Platinum => tr!("PLATINO", "PLATINUM"),
+            Self::Ducats => tr!("DUCADOS", "DUCATS"),
+            Self::Count => tr!("CANTIDAD", "COUNT"),
+            Self::Name => tr!("NOMBRE", "NAME"),
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Platinum => "platinum",
+            Self::Ducats => "ducats",
+            Self::Count => "count",
+            Self::Name => "name",
         }
     }
 }
@@ -633,7 +650,7 @@ pub fn loaded_projection(line: &str) -> Option<&str> {
 /// Platinum for a figure under ten keeps a decimal, so a 4.5p relic does not read as 5p.
 pub fn plat(value: f32) -> String {
     if value < 10. {
-        format!("{value:.1}")
+        crate::i18n::decimal(format!("{value:.1}"))
     } else {
         format!("{value:.0}")
     }
@@ -832,7 +849,10 @@ mod tests {
         let (intact, radiant) = (&rows[0], &rows[1]);
         assert!(radiant.platinum > intact.platinum, "own refinement differs");
         assert_eq!(intact.payout(Basis::Intact), radiant.payout(Basis::Intact));
-        assert_eq!(intact.payout(Basis::Radiant), radiant.payout(Basis::Radiant));
+        assert_eq!(
+            intact.payout(Basis::Radiant),
+            radiant.payout(Basis::Radiant)
+        );
         assert!(intact.maxed.platinum > intact.intact.platinum);
     }
 
@@ -840,9 +860,19 @@ mod tests {
     fn a_second_order_settles_the_first_one_s_ties() {
         let table = table();
         let mut rows = plan(&table, &[(S14.into(), 2), (B6.into(), 2)], &Prices);
-        sort_then(&mut rows, PlanSort::Count, Some(PlanSort::Platinum), Basis::Intact);
+        sort_then(
+            &mut rows,
+            PlanSort::Count,
+            Some(PlanSort::Platinum),
+            Basis::Intact,
+        );
         assert!(rows[0].platinum >= rows[1].platinum);
-        sort_then(&mut rows, PlanSort::Count, Some(PlanSort::Name), Basis::Intact);
+        sort_then(
+            &mut rows,
+            PlanSort::Count,
+            Some(PlanSort::Name),
+            Basis::Intact,
+        );
         assert_eq!(rows[0].name, "Lith S14");
     }
 }

@@ -1,3 +1,6 @@
+// First, so every module sees `tr!` and `trf!`.
+#[macro_use]
+mod i18n;
 mod about_view;
 mod arsenal_view;
 mod backend;
@@ -25,6 +28,7 @@ mod logging;
 mod market;
 mod market_view;
 mod mission;
+mod names;
 mod nodes;
 mod overlay_window;
 mod pages;
@@ -118,6 +122,7 @@ fn main() -> anyhow::Result<()> {
     let backend = backend::Shared::open(&dir)?;
     Application::new().run(move |cx: &mut App| {
         desktop::apply(backend.lock().settings.theme);
+        names::activate(dir.clone(), backend.lock().settings.language, cx);
         let bounds = Bounds::centered(None, size(px(1110.), px(744.)), cx);
         let window = cx
             .open_window(

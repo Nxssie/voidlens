@@ -69,12 +69,12 @@ impl Row {
     }
     fn metadata(&self) -> String {
         let d = &self.detail;
-        let mut parts = vec![format!("Rango {}/8", self.rank)];
+        let mut parts = vec![trf!("Rango {}/8", "Rank {}/8", self.rank)];
         if let Some(n) = d.rolls {
             parts.push(match n {
-                0 => "Sin ciclos".into(),
-                1 => "1 ciclo".into(),
-                _ => format!("{n} ciclos"),
+                0 => tr!("Sin ciclos", "No cycles").into(),
+                1 => tr!("1 ciclo", "1 cycle").into(),
+                _ => trf!("{n} ciclos", "{n} cycles"),
             });
         }
         if let Some(mr) = d.mastery {
@@ -86,7 +86,7 @@ impl Row {
                     "AP_ATTACK" => "Madurai",
                     "AP_DEFENSE" => "Vazarin",
                     "AP_TACTIC" => "Naramon",
-                    "AP_ANY" => "Sin polaridad",
+                    "AP_ANY" => tr!("Sin polaridad", "No polarity"),
                     other => other,
                 }
                 .to_owned(),
@@ -97,19 +97,12 @@ impl Row {
     fn display_name(&self) -> String {
         let kind = self.kind_spanish();
         match &self.detail.weapon {
-            Some(w) => format!("{w} · {kind}"),
+            Some(w) => format!("{} · {kind}", crate::names::item(w)),
             None => format!("{} × {kind}", self.qty),
         }
     }
     fn kind_spanish(&self) -> String {
-        match class(&self.class) {
-            "Pistol" => "Pistola",
-            "Melee" => "Cuerpo a cuerpo",
-            "Shotgun" => "Escopeta",
-            "Archgun" => "Archcañón",
-            s => s,
-        }
-        .to_owned()
+        kind_label(&self.class).to_owned()
     }
     fn title_name(&self) -> String {
         if let Some(w) = self
@@ -122,7 +115,7 @@ impl Row {
             return w.to_owned();
         }
         if self.raw {
-            "Riven velado".into()
+            tr!("Riven velado", "Veiled Riven").into()
         } else if self.detail.group.is_empty() && self.qty > 1 {
             format!("{} × {}", self.qty, self.kind_spanish())
         } else if self.detail.group.is_empty() {
@@ -131,12 +124,33 @@ impl Row {
             format!("Riven · {}", self.kind_spanish())
         }
     }
+    fn title_key(&self) -> String {
+        if let Some(w) = self
+            .detail
+            .weapon
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return w.to_owned();
+        }
+        let kind = kind_label_en(&self.class);
+        if self.raw {
+            "Veiled Riven".into()
+        } else if self.detail.group.is_empty() && self.qty > 1 {
+            format!("{} × {kind}", self.qty)
+        } else if self.detail.group.is_empty() {
+            kind.to_owned()
+        } else {
+            format!("Riven · {kind}")
+        }
+    }
     fn cycles_phrase(&self) -> String {
         match self.detail.rolls {
-            Some(0) => "Sin ciclos".into(),
-            Some(1) => "1 ciclo".into(),
-            Some(n) => format!("{n} ciclos"),
-            None => "Ciclos —".into(),
+            Some(0) => tr!("Sin ciclos", "No cycles").into(),
+            Some(1) => tr!("1 ciclo", "1 cycle").into(),
+            Some(n) => trf!("{n} ciclos", "{n} cycles"),
+            None => tr!("Ciclos —", "Cycles —").into(),
         }
     }
     fn polarity_label(&self) -> Option<&str> {
@@ -148,7 +162,7 @@ impl Row {
             "AP_ATTACK" => "Madurai",
             "AP_DEFENSE" => "Vazarin",
             "AP_TACTIC" => "Naramon",
-            "AP_ANY" => "Sin polaridad",
+            "AP_ANY" => tr!("Sin polaridad", "No polarity"),
             other => other,
         })
     }
@@ -172,43 +186,71 @@ impl Row {
         }
         let recipes = self.suggestions();
         let mut hay = format!(
-            "{} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {}",
             self.title_name(),
+            crate::names::searchable(&self.title_name()),
             self.display_name(),
             self.class,
-            self.kind_spanish(),
+            kind_search(&self.class),
             self.metadata(),
             self.detail.traits.join(" "),
+            self.detail
+                .traits
+                .iter()
+                .map(|t| stat_search(t.trim_start_matches(['+', '−', '-']).trim()))
+                .collect::<Vec<_>>()
+                .join(" "),
         );
         if let Some(frame) = self.prime_candidate(watch) {
-            hay.push_str(&format!(" posible prime {frame}"));
+            hay.push_str(&format!(
+                " posible prime possible prime {frame} {}",
+                crate::names::item(frame)
+            ));
         }
         hay.push(' ');
         hay.push_str(
             &recipes
                 .iter()
-                .map(|r| format!("{} {} {} {}", r.0, r.1, r.2, r.3))
+                .map(|r| {
+                    format!(
+                        "{} {} {} {} {} {} {} {}",
+                        r.0,
+                        r.1,
+                        r.2,
+                        r.3,
+                        recipe_kind_search(r.0),
+                        stat_search(r.1),
+                        stat_search(r.2),
+                        stat_search(r.3)
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(" "),
         );
         if self.raw {
-            hay.push_str(" velado");
+            hay.push_str(" velado veiled");
         }
         if self.used > 0 {
-            hay.push_str(" equipado");
+            hay.push_str(" equipado equipped");
         }
         if !recipes.is_empty() {
-            hay.push_str(" fusionable fusionables fusion");
+            hay.push_str(" fusionable fusionables fusion splice spliceable splices");
         }
         if self.class.starts_with("Melee") || self.class.starts_with("Zaw") {
             hay.push_str(" melee cuerpo a cuerpo");
         }
         if let Some(rolls) = self.detail.rolls {
-            hay.push_str(&format!(" {rolls} {}", self.cycles_phrase()));
+            hay.push_str(&format!(
+                " {rolls} ciclo ciclos cycle cycles {}",
+                self.cycles_phrase()
+            ));
         }
         if let Some(mr) = self.detail.mastery {
-            hay.push_str(&format!(" mr {mr} maestria"));
+            hay.push_str(&format!(" mr {mr} maestria mastery"));
         }
+        hay.push_str(
+            " rango rank polaridad polarity sin-polaridad no-polarity madurai vazarin naramon",
+        );
         normalize(&hay).contains(&q)
     }
 }
@@ -303,6 +345,7 @@ pub struct RivensView {
     guide: Option<advice::Guide>,
     loading_guide: bool,
     tips: Vec<Option<advice::Advice>>,
+    tips_lang: crate::i18n::Lang,
     /// warframe.market auction demand per weapon (lower case), asked when its advice is opened:
     /// `None` once the market had nothing to say.
     demand: HashMap<String, Option<auctions::Demand>>,
@@ -329,7 +372,13 @@ impl Focusable for RivensView {
 }
 impl RivensView {
     pub fn new(dir: PathBuf, backend: Shared, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextField::new("Buscar arma, clase o atributo", cx));
+        let search = cx.new(|cx| {
+            TextField::translated(
+                "Buscar arma, clase o atributo",
+                "Search weapon, class or attribute",
+                cx,
+            )
+        });
         cx.subscribe(&search, |v: &mut Self, _, _: &FieldEvent, cx| {
             v.page = 0;
             v.ensure_selection(cx);
@@ -383,6 +432,7 @@ impl RivensView {
             guide: None,
             loading_guide: false,
             tips: vec![],
+            tips_lang: crate::i18n::current(),
             demand: HashMap::new(),
             asking: HashSet::new(),
             tiers: None,
@@ -467,7 +517,7 @@ impl RivensView {
         let inventory = cx.background_spawn(async move { load(dir, backend) });
         let dir = self.dir.clone();
         if self.market.is_none() {
-            self.status = "Consultando mercado semanal…".into()
+            self.status = tr!("Consultando mercado semanal…", "Checking weekly market…").into()
         }
         let prices = cx.background_spawn(async move { market(&dir) });
         cx.spawn(async move |this, cx| {
@@ -494,18 +544,23 @@ impl RivensView {
                 if v.generation == generation {
                     match result {
                         Ok((m, cached)) => {
-                            v.status = format!(
-                                "DE · PC · {}{}",
-                                m.date,
-                                if cached {
-                                    " · sin conexión, datos guardados"
-                                } else {
-                                    ""
-                                }
-                            );
+                            let date = market_date(&m.date);
+                            v.status = if cached {
+                                trf!(
+                                    "DE · PC · {} · sin conexión, datos guardados",
+                                    "DE · PC · {} · offline, saved data",
+                                    date
+                                )
+                            } else {
+                                format!("DE · PC · {date}")
+                            };
                             v.market = Some(m)
                         }
-                        Err(_) => v.status = "Mercado semanal no disponible".into(),
+                        Err(_) => {
+                            v.status =
+                                tr!("Mercado semanal no disponible", "Weekly market unavailable")
+                                    .into()
+                        }
                     }
                     cx.notify()
                 }
@@ -584,9 +639,9 @@ impl RivensView {
             };
             order
                 .then_with(|| {
-                    ra.title_name()
+                    ra.title_key()
                         .to_lowercase()
-                        .cmp(&rb.title_name().to_lowercase())
+                        .cmp(&rb.title_key().to_lowercase())
                 })
                 .then_with(|| a.cmp(&b))
         });
@@ -844,7 +899,7 @@ fn format_number(value: f64) -> String {
         return "—".into();
     }
     if value.fract().abs() < 0.005 {
-        format!("{value:.0}")
+        crate::i18n::decimal(format!("{value:.0}"))
     } else {
         let mut out = format!("{value:.2}");
         while out.ends_with('0') {
@@ -853,7 +908,15 @@ fn format_number(value: f64) -> String {
         if out.ends_with('.') {
             out.pop();
         }
-        out.replace('.', ",")
+        crate::i18n::decimal(out)
+    }
+}
+
+fn market_date(date: &str) -> String {
+    if date == "sin fecha" {
+        tr!("sin fecha", "no date").to_owned()
+    } else {
+        date.to_owned()
     }
 }
 
@@ -1030,19 +1093,27 @@ fn reading_chips(r: &glossary::Reading, traits: &[String]) -> Div {
         if r.positives.is_empty() {
             "RIVEN".to_owned()
         } else {
-            format!("RIVEN · TIENES {matched} DE {}", r.positives.len())
+            trf!(
+                "RIVEN · TIENES {matched} DE {}",
+                "RIVEN · YOU HAVE {matched} OF {}",
+                r.positives.len()
+            )
         },
         10.,
         Hsla::from(rgb(p.platinum_deep)),
     ));
     for &n in &r.splice {
-        chips = chips.child(chip(format!("Fusionar {n}"), false, p.gold));
+        chips = chips.child(chip(
+            trf!("Fusionar {}", "Splice {}", stat_label(n)),
+            false,
+            p.gold,
+        ));
     }
     for &n in &r.positives {
-        chips = chips.child(chip(format!("+{n}"), has('+', n), p.platinum));
+        chips = chips.child(chip(format!("+{}", stat_label(n)), has('+', n), p.platinum));
     }
     for &n in &r.negatives {
-        chips = chips.child(chip(format!("−{n}"), has('−', n), p.oxblood));
+        chips = chips.child(chip(format!("−{}", stat_label(n)), has('−', n), p.oxblood));
     }
     chips
 }
@@ -1087,17 +1158,30 @@ fn class(s: &str) -> &str {
 type Recipe = (&'static str, &'static str, &'static str, &'static str);
 
 fn trade_name(t: &Trade) -> String {
-    let kind = match class(&t.class) {
-        "Pistol" => "Pistola",
-        "Melee" => "Cuerpo a cuerpo",
-        "Shotgun" => "Escopeta",
-        "Archgun" => "Archcañón",
-        s => s,
-    };
+    let kind = kind_label(&t.class);
+    t.compatibility
+        .as_ref()
+        .map(|s| format!("{} · {kind}", crate::names::item(s)))
+        .unwrap_or_else(|| format!("{kind} · {}", tr!("velado", "veiled")))
+}
+
+fn trade_search(t: &Trade) -> String {
+    let weapon = t.compatibility.as_deref().unwrap_or("");
+    format!(
+        "{} {} {} {} velado veiled",
+        weapon,
+        crate::names::searchable(weapon),
+        kind_search(&t.class),
+        trade_name(t),
+    )
+}
+
+fn trade_sort_key(t: &Trade) -> String {
+    let kind = kind_label_en(&t.class);
     t.compatibility
         .as_ref()
         .map(|s| format!("{s} · {kind}"))
-        .unwrap_or_else(|| format!("{kind} · velado"))
+        .unwrap_or_else(|| format!("{kind} · veiled"))
 }
 
 fn art_colors() -> (u32, u32) {
@@ -1295,7 +1379,7 @@ fn art_panel(
                     8.
                 }))
                 .child(alpha_text(
-                    format!("Nº {:02}", idx + 1),
+                    trf!("Nº {:02}", "No. {:02}", idx + 1),
                     number_size,
                     alpha(art_ink, 0.62),
                 )),
@@ -1324,7 +1408,7 @@ fn art_panel(
                 ),
         );
     } else {
-        let name = row.title_name();
+        let name = crate::names::item(&row.title_name());
         let initial_size = if hero {
             if compact { 38. } else { 92. }
         } else if compact {
@@ -1351,7 +1435,11 @@ fn art_panel(
             );
         if hero && !compact {
             sig = sig.child(alpha_text(
-                format!("{} · sin lámina", row.kind_spanish().to_uppercase()),
+                trf!(
+                    "{} · sin lámina",
+                    "{} · no image",
+                    row.kind_spanish().to_uppercase()
+                ),
                 9.,
                 alpha(art_ink, 0.42),
             ));
@@ -1373,7 +1461,11 @@ fn art_panel(
                 .px(px(4.))
                 .py(px(2.))
                 .bg(rgb(p.gold))
-                .child(alpha_text("EQUIPADO", 10., Hsla::from(rgb(p.touchstone)))),
+                .child(alpha_text(
+                    tr!("EQUIPADO", "EQUIPPED"),
+                    10.,
+                    Hsla::from(rgb(p.touchstone)),
+                )),
         );
     }
     if hero {
@@ -1620,7 +1712,7 @@ impl RivensView {
             .trades
             .iter()
             .enumerate()
-            .filter(|(_, trade)| nq.is_empty() || normalize(&trade_name(trade)).contains(&nq))
+            .filter(|(_, trade)| nq.is_empty() || normalize(&trade_search(trade)).contains(&nq))
             .map(|(i, _)| i)
             .collect();
         let (key, desc) = self.market_sort;
@@ -1630,14 +1722,14 @@ impl RivensView {
                 0 => compare_f64(ta.pop, tb.pop, desc),
                 1 => compare_f64(ta.median, tb.median, desc),
                 _ => {
-                    let order = trade_name(ta)
+                    let order = trade_sort_key(ta)
                         .to_lowercase()
-                        .cmp(&trade_name(tb).to_lowercase());
+                        .cmp(&trade_sort_key(tb).to_lowercase());
                     if desc { order.reverse() } else { order }
                 }
             };
             order
-                .then_with(|| trade_name(ta).cmp(&trade_name(tb)))
+                .then_with(|| trade_sort_key(ta).cmp(&trade_sort_key(tb)))
                 .then_with(|| a.cmp(&b))
         });
         rows
@@ -1651,10 +1743,10 @@ impl RivensView {
             .items_center()
             .gap(px(if compact { 5. } else { 7. }));
         for (i, (m, s)) in [
-            (Mode::Owned, "Mis Rivens"),
-            (Mode::Market, "Ventas PC"),
-            (Mode::Splice, "Guía de fusiones"),
-            (Mode::Transmute, "Transmutación"),
+            (Mode::Owned, tr!("Mis Rivens", "My Rivens")),
+            (Mode::Market, tr!("Ventas PC", "PC Sales")),
+            (Mode::Splice, tr!("Guía de fusiones", "Splice guide")),
+            (Mode::Transmute, tr!("Transmutación", "Transmutation")),
         ]
         .into_iter()
         .enumerate()
@@ -1686,12 +1778,18 @@ impl RivensView {
         }
         let hints = if self.mode == Mode::Owned {
             if compact {
-                "/ buscar · F fusionables · C comparar · ↑↓ fichas · Esc"
+                tr!(
+                    "/ buscar · F fusionables · C comparar · ↑↓ fichas · Esc",
+                    "/ search · F spliceable · C compare · ↑↓ cards · Esc"
+                )
             } else {
-                "↑↓←→ fichas · / buscar · F fusionables · C comparar · Esc cerrar"
+                tr!(
+                    "↑↓←→ fichas · / buscar · F fusionables · C comparar · Esc cerrar",
+                    "↑↓←→ cards · / search · F spliceable · C compare · Esc close"
+                )
             }
         } else {
-            "/ buscar · Esc limpiar"
+            tr!("/ buscar · Esc limpiar", "/ search · Esc clear")
         };
         div()
             .flex_none()
@@ -1738,7 +1836,7 @@ impl RivensView {
             .gap(px(8.))
             .w(px(width))
             .flex_none()
-            .child(plain("Buscar /", 11., p.platinum_deep))
+            .child(plain(tr!("Buscar /", "Search /"), 11., p.platinum_deep))
             .child(div().flex_1().min_w_0().child(self.search.clone()))
             .when(has_query, |row| row.child(clear))
             .when(!has_query && compact, |row| row.child(div().w(px(0.))))
@@ -1810,19 +1908,13 @@ impl RivensView {
                     }),
             )
             .when(!recipes.is_empty(), |r| {
-                r.child(upper(
-                    format!(
-                        "{} {}",
-                        recipes.len(),
-                        if recipes.len() == 1 {
-                            "fusión"
-                        } else {
-                            "fusiones"
-                        }
-                    ),
-                    9.5,
-                    p.gold,
-                ))
+                let count = recipes.len();
+                let label = if count == 1 {
+                    trf!("{} fusión", "{} splice", count)
+                } else {
+                    trf!("{} fusiones", "{} splices", count)
+                };
+                r.child(upper(label, 9.5, p.gold))
             });
         if compact {
             bottom = bottom.mt(px(0.)).pt(px(1.));
@@ -1846,8 +1938,14 @@ impl RivensView {
             .child(
                 strong(
                     self.tip(idx).map_or_else(
-                        || row.title_name(),
-                        |t| format!("{} · {}", advice::TIERS[t.tier as usize], row.title_name()),
+                        || crate::names::item(&row.title_name()),
+                        |t| {
+                            format!(
+                                "{} · {}",
+                                advice::TIERS[t.tier as usize],
+                                crate::names::item(&row.title_name())
+                            )
+                        },
                     ),
                     if compact { 14. } else { 16. },
                     p.platinum,
@@ -1856,7 +1954,11 @@ impl RivensView {
             )
             .child(if row.prime_candidate(&self.watch).is_some() {
                 upper(
-                    format!("Posible Prime · {}", row.kind_spanish()),
+                    trf!(
+                        "Posible Prime · {}",
+                        "Possible Prime · {}",
+                        row.kind_spanish()
+                    ),
                     9.5,
                     p.gold,
                 )
@@ -1903,18 +2005,24 @@ impl RivensView {
         let p = palette();
         let total: u32 = self.stock.rows.iter().map(|r| r.qty).sum();
         let overline = if self.stock_loaded {
-            format!(
+            trf!(
                 "Colección · {} Rivens · {} equipados",
-                total, self.stock.used
+                "Collection · {} Rivens · {} equipped",
+                total,
+                self.stock.used
             )
         } else {
-            "Colección · cargando inventario".to_owned()
+            tr!(
+                "Colección · cargando inventario",
+                "Collection · loading inventory"
+            )
+            .to_owned()
         };
         let date = self
             .market
             .as_ref()
-            .map(|m| m.date.as_str())
-            .unwrap_or("sin datos");
+            .map(|m| market_date(&m.date))
+            .unwrap_or_else(|| tr!("sin datos", "no data").to_owned());
         let lead = div()
             .flex_1()
             .min_w_0()
@@ -1959,9 +2067,13 @@ impl RivensView {
             .border_l_1()
             .border_color(rgb(p.rule))
             .pl(px(if compact { 12. } else { 20. }))
-            .child(upper(format!("Ventas · PC · {date}"), 10., p.platinum_deep))
+            .child(upper(
+                trf!("Ventas · PC · {}", "Sales · PC · {}", date),
+                10.,
+                p.platinum_deep,
+            ))
             .child(strong(
-                "Mediana y popularidad",
+                tr!("Mediana y popularidad", "Median and popularity"),
                 if compact { 11. } else { 12. },
                 p.platinum,
             ));
@@ -1999,7 +2111,10 @@ impl RivensView {
                     .max_w(px(440.))
                     .pb(px(2.))
                     .child(note(
-                        "La fusión de atributos combina dos atributos del mismo Riven y añade otro aleatorio. Las cifras corresponden al arma base y al rango del mod.",
+                        tr!(
+                            "La fusión de atributos combina dos atributos del mismo Riven y añade otro aleatorio. Las cifras corresponden al arma base y al rango del mod.",
+                            "Stat splicing combines two attributes of the same Riven and adds another random one. Figures correspond to the base weapon and the mod's rank."
+                        ),
                         12.5,
                         p.platinum_dim,
                     )),
@@ -2029,12 +2144,13 @@ impl RivensView {
             .count();
         let mut sort_group = div().flex().items_center().gap(px(4.));
         if !compact {
-            sort_group = sort_group.child(plain("Ordenar por", 10.5, p.platinum_deep).mr(px(3.)));
+            sort_group = sort_group
+                .child(plain(tr!("Ordenar por", "Sort by"), 10.5, p.platinum_deep).mr(px(3.)));
         }
         for (key, label) in [
-            (0, "Popularidad"),
-            (1, "Mediana"),
-            (2, "Rango"),
+            (0, tr!("Popularidad", "Popularity")),
+            (1, tr!("Mediana", "Median")),
+            (2, tr!("Rango", "Rank")),
             (3, "Tier"),
         ] {
             let active = self.owned_sort.0 == key;
@@ -2077,9 +2193,9 @@ impl RivensView {
                 chip_button(
                     "only-splices",
                     if self.only_splices {
-                        "✓ Fusionables"
+                        tr!("✓ Fusionables", "✓ Spliceable")
                     } else {
-                        "Fusionables"
+                        tr!("Fusionables", "Spliceable")
                     },
                     Some(fusionables.to_string()),
                     self.only_splices,
@@ -2093,9 +2209,9 @@ impl RivensView {
                 chip_button(
                     "prime-watch",
                     if self.only_prime_candidates {
-                        "✓ Posible Prime"
+                        tr!("✓ Posible Prime", "✓ Possible Prime")
                     } else {
-                        "Posible Prime"
+                        tr!("Posible Prime", "Possible Prime")
                     },
                     Some(
                         self.stock
@@ -2124,8 +2240,9 @@ impl RivensView {
                     .gap(px(4.))
                     .child(strong(shown.to_string(), 13., p.platinum))
                     .child(plain(
-                        format!(
+                        trf!(
                             "de {} {}",
+                            "of {} {}",
                             total,
                             if total == 1 { "Riven" } else { "Rivens" }
                         ),
@@ -2136,7 +2253,11 @@ impl RivensView {
             } else {
                 div()
                     .flex_none()
-                    .child(plain("Leyendo inventario…", 10.5, p.platinum_deep))
+                    .child(plain(
+                        tr!("Leyendo inventario…", "Reading inventory…"),
+                        10.5,
+                        p.platinum_deep,
+                    ))
                     .into_any_element()
             })
     }
@@ -2155,8 +2276,9 @@ impl RivensView {
         for &idx in alts {
             let candidate = &self.stock.rows[idx];
             let active = idx == right;
-            let label = format!(
+            let label = trf!(
                 "Copia Nº {:02} · {} · R{}",
+                "Copy No. {:02} · {} · R{}",
                 idx + 1,
                 candidate.cycles_phrase(),
                 candidate.rank
@@ -2200,12 +2322,20 @@ impl RivensView {
                     .items_center()
                     .gap(px(7.))
                     .child(upper(
-                        format!("Otra copia de {}", row.title_name()),
+                        trf!(
+                            "Otra copia de {}",
+                            "Another copy of {}",
+                            crate::names::item(&row.title_name())
+                        ),
                         10.,
                         p.platinum_deep,
                     ))
                     .when(alts.len() <= 1, |r| {
-                        r.child(plain("· única copia", 10., p.platinum_deep))
+                        r.child(plain(
+                            tr!("· única copia", "· only copy"),
+                            10.,
+                            p.platinum_deep,
+                        ))
                     }),
             )
             .child(chips)
@@ -2278,21 +2408,32 @@ impl RivensView {
         let p = palette();
         let block = div().flex().flex_col().gap(px(4.));
         match self.demand.get(&weapon.to_lowercase()) {
-            None => block.child(note("Consultando subastas…", 12., p.platinum_dim)),
+            None => block.child(note(
+                tr!("Consultando subastas…", "Checking auctions…"),
+                12.,
+                p.platinum_dim,
+            )),
             Some(None) => block.child(note(
-                "Sin subastas legibles para esta arma ahora mismo.",
+                tr!(
+                    "Sin subastas legibles para esta arma ahora mismo.",
+                    "No readable auctions for this weapon right now."
+                ),
                 12.,
                 p.platinum_dim,
             )),
             Some(Some(d)) if d.listings == 0 => block.child(note(
-                "Nadie subasta Rivens de esta arma.",
+                tr!(
+                    "Nadie subasta Rivens de esta arma.",
+                    "Nobody is auctioning Rivens for this weapon."
+                ),
                 12.,
                 p.platinum_dim,
             )),
             Some(Some(d)) => {
                 let mut b = block.child(note(
-                    format!(
+                    trf!(
                         "{} subastas · mediana {} pl",
+                        "{} auctions · median {} pl",
                         d.listings,
                         d.median.map_or("—".into(), |m| m.to_string())
                     ),
@@ -2301,11 +2442,12 @@ impl RivensView {
                 ));
                 if !d.wanted.is_empty() {
                     b = b.child(note(
-                        format!(
+                        trf!(
                             "En el 25 % más caro: {}",
+                            "In the dearest 25%: {}",
                             d.wanted
                                 .iter()
-                                .map(|(n, s)| format!("{n} {s} %"))
+                                .map(|(n, s)| format!("{} {s} %", stat_label(n)))
                                 .collect::<Vec<_>>()
                                 .join(" · ")
                         ),
@@ -2315,17 +2457,28 @@ impl RivensView {
                 }
                 if let Some(curse) = &d.curse {
                     b = b.child(note(
-                        format!("Negativo más repetido: −{curse}"),
+                        trf!(
+                            "Negativo más repetido: −{}",
+                            "Most common negative: −{}",
+                            stat_label(curse)
+                        ),
                         12.,
                         p.platinum_dim,
                     ));
                 }
                 b.child(note(
                     match d.similar {
-                        Some((n, m)) => format!(
-                            "Con dos o más positivos como los tuyos: {n} subastas · mediana {m} pl"
+                        Some((n, m)) => trf!(
+                            "Con dos o más positivos como los tuyos: {} subastas · mediana {} pl",
+                            "With two or more positives like yours: {} auctions · median {} pl",
+                            n,
+                            m
                         ),
-                        None => "Ninguna subasta comparte dos positivos con tu tirada.".into(),
+                        None => tr!(
+                            "Ninguna subasta comparte dos positivos con tu tirada.",
+                            "No auction shares two positives with your roll."
+                        )
+                        .to_owned(),
                     },
                     12.,
                     p.gold,
@@ -2354,7 +2507,7 @@ impl RivensView {
             .border_color(rgb(p.rule))
             .hover(|x| x.bg(rgb(p.raised)).border_color(rgb(p.gold)))
             .child(alpha_text(
-                "Abrir en Overframe ↗",
+                tr!("Abrir en Overframe ↗", "Open in Overframe ↗"),
                 10.5,
                 Hsla::from(rgb(p.platinum)),
             ))
@@ -2375,22 +2528,39 @@ impl RivensView {
         if let Some(s) = standing {
             let [sh, a, ..] = s.shares;
             block = block.child(note(
-                format!(
-                    "Tier list: puesto {} de {} en {} · S {sh} % · A {a} % · {} votos",
-                    s.place, s.of, s.list, s.votes
+                trf!(
+                    "Tier list: puesto {} de {} en {} · S {} % · A {} % · {} votos",
+                    "Tier list: place {} of {} in {} · S {} % · A {} % · {} votes",
+                    s.place,
+                    s.of,
+                    overframe::list_label(&s.list),
+                    sh,
+                    a,
+                    s.votes
                 ),
                 12.,
                 p.platinum,
             ));
         } else if self.tiers.is_none() && self.loading_tiers {
-            block = block.child(note("Consultando la tier list…", 12., p.platinum_dim));
+            block = block.child(note(
+                tr!("Consultando la tier list…", "Checking the tier list…"),
+                12.,
+                p.platinum_dim,
+            ));
         }
         let Some(found) = meta else {
-            return block.child(note("Consultando builds…", 12., p.platinum_dim));
+            return block.child(note(
+                tr!("Consultando builds…", "Checking builds…"),
+                12.,
+                p.platinum_dim,
+            ));
         };
         let Some(m) = found else {
             return block.child(note(
-                "Overframe no tiene builds legibles de esta arma.",
+                tr!(
+                    "Overframe no tiene builds legibles de esta arma.",
+                    "Overframe has no readable builds for this weapon."
+                ),
                 12.,
                 p.platinum_dim,
             ));
@@ -2426,9 +2596,9 @@ impl RivensView {
                 )
                 .child(note(
                     if old {
-                        format!("Actualizada {} · antigua", b.updated)
+                        trf!("Actualizada {} · antigua", "Updated {} · old", b.updated)
                     } else {
-                        format!("Actualizada {}", b.updated)
+                        trf!("Actualizada {}", "Updated {}", b.updated)
                     },
                     11.,
                     if old { p.platinum_dim } else { p.platinum_deep },
@@ -2454,17 +2624,23 @@ impl RivensView {
         let tip = self.tip(idx);
         let mut panel = div().flex().flex_col().w_full().gap(px(5.));
         let label = tip.map_or_else(
-            || "Potencial y recomendaciones".to_string(),
+            || {
+                tr!(
+                    "Potencial y recomendaciones",
+                    "Potential and recommendations"
+                )
+                .to_string()
+            },
             |t| {
                 format!(
                     "Tier {} · {}",
                     advice::TIERS[t.tier as usize],
                     if t.tier >= 4 {
-                        "Conservar"
+                        tr!("Conservar", "Keep")
                     } else if t.tier == 3 {
-                        "Revisar"
+                        tr!("Revisar", "Review")
                     } else {
-                        "Volver a tirar"
+                        tr!("Volver a tirar", "Reroll")
                     }
                 )
             },
@@ -2483,33 +2659,66 @@ impl RivensView {
             return panel;
         }
         // What to aim for first, then what the market and the community say about it.
-        panel = panel.child(section("Recomendación", None));
+        panel = panel.child(section(tr!("Recomendación", "Recommendation"), None));
         match tip {
             None => {
-                panel = panel.child(note(if self.guide.is_none() && self.loading_guide {"Consultando recomendaciones…"}else if self.guide.is_none(){"Guía no disponible. Vuelve a abrir Rivens para reintentar."}else{"Sin referencia compatible para esta arma o combinación. Las fusiones requieren una evaluación aparte."},12.,p.platinum_dim));
+                let message = if self.guide.is_none() && self.loading_guide {
+                    tr!("Consultando recomendaciones…", "Checking recommendations…")
+                } else if self.guide.is_none() {
+                    tr!(
+                        "Guía no disponible. Vuelve a abrir Rivens para reintentar.",
+                        "Guide unavailable. Reopen Rivens to try again."
+                    )
+                } else {
+                    tr!(
+                        "Sin referencia compatible para esta arma o combinación. Las fusiones requieren una evaluación aparte.",
+                        "No matching reference for this weapon or combination. Splices need a separate assessment."
+                    )
+                };
+                panel = panel.child(note(message, 12., p.platinum_dim));
             }
             Some(t) => {
                 panel = panel
                     .child(note(t.reason.clone(), 12., p.platinum_dim))
-                    .child(small_label("Ejemplos de objetivos", p.platinum_deep));
+                    .child(small_label(
+                        tr!("Ejemplos de objetivos", "Goal examples"),
+                        p.platinum_deep,
+                    ));
                 for g in &t.goals {
                     panel = panel.child(note(g.clone(), 12.5, p.platinum));
                 }
                 if t.special {
                     panel = panel.child(note(
-                        "Busca −Prob. crítica solo si tu evolución Incarnon premia los golpes no críticos.",
+                        tr!(
+                            "Busca −Prob. crítica solo si tu evolución Incarnon premia los golpes no críticos.",
+                            "Look for −Critical Chance only if your Incarnon evolution rewards non-critical hits."
+                        ),
                         12.,
                         p.gold,
                     ));
                 }
                 if t.tier >= 4 {
-                    panel=panel.child(note("Ya tienes una combinación objetivo. Si no encaja en tu configuración, revisa el mercado antes de vender.",12.,p.platinum));
+                    panel = panel.child(note(
+                        tr!(
+                            "Ya tienes una combinación objetivo. Si no encaja en tu configuración, revisa el mercado antes de vender.",
+                            "You already have a target combination. If it does not fit your build, check the market before selling."
+                        ),
+                        12.,
+                        p.platinum,
+                    ));
                 } else {
                     panel = panel
                         .child(note(t.odds.clone(), 12., p.platinum))
                         .child(note(t.lock.clone(), 12., p.gold));
                     if t.tier == 3 {
-                        panel=panel.child(note("Dos o más atributos encajan. Valora conservar la copia o venderla antes de invertir más Kuva.",12.,p.platinum_dim));
+                        panel = panel.child(note(
+                            tr!(
+                                "Dos o más atributos encajan. Valora conservar la copia o venderla antes de invertir más Kuva.",
+                                "Two or more attributes fit. Consider keeping the copy or selling it before investing more Kuva."
+                            ),
+                            12.,
+                            p.platinum_dim,
+                        ));
                     }
                 }
             }
@@ -2518,10 +2727,16 @@ impl RivensView {
             && let Some(weapon) = row.detail.weapon.clone()
         {
             panel = panel
-                .child(section("Mercado · warframe.market", None))
+                .child(section(
+                    tr!("Mercado · warframe.market", "Market · warframe.market"),
+                    None,
+                ))
                 .child(self.market_block(&weapon))
                 .child(section(
-                    "Comunidad · Overframe (fuente no oficial)",
+                    tr!(
+                        "Comunidad · Overframe (fuente no oficial)",
+                        "Community · Overframe (unofficial source)"
+                    ),
                     Some(self.overframe_link(&weapon, cx)),
                 ))
                 .child(self.overframe_block(&weapon, &row.detail.traits, cx));
@@ -2532,13 +2747,16 @@ impl RivensView {
         let source = self
             .guide
             .as_ref()
-            .map(|g| g.source.clone())
+            .map(|g| advice::source_label(&g.source))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Rolls & Resources".into());
         panel
-            .child(section("Fuentes", None))
+            .child(section(tr!("Fuentes", "Sources"), None))
             .child(note(format!("{source} · Rolls & Resources (Megrim, Valkyrial, Lia)."), 11., p.platinum_dim))
-            .child(note("Void Lens puntúa la combinación del arma base. S exige tres positivos y un negativo preferentes. A admite alternativas. Cálculo para todos los objetivos A y S, sin mínimos numéricos ni fusiones. Se suponen cuatro estructuras equiprobables y atributos uniformes.",11.,p.platinum_deep))
+            .child(note(tr!(
+                "Void Lens puntúa la combinación del arma base. S exige tres positivos y un negativo preferentes. A admite alternativas. Cálculo para todos los objetivos A y S, sin mínimos numéricos ni fusiones. Se suponen cuatro estructuras equiprobables y atributos uniformes.",
+                "Void Lens rates the combination on the base weapon. S requires three preferred positives and one preferred negative. A allows alternatives. Calculated for all A and S goals, with no numeric minimums or splices. Four equally likely shapes and uniform attributes are assumed."
+            ),11.,p.platinum_deep))
     }
 
     fn analysis_panel(&self, row: &Row, cx: &mut Context<Self>) -> Div {
@@ -2553,9 +2771,9 @@ impl RivensView {
                 stamp(
                     "riven-analysis",
                     if self.analysis_open {
-                        "− Tirada y Kuva"
+                        tr!("− Tirada y Kuva", "− Roll and Kuva")
                     } else {
-                        "+ Tirada y Kuva"
+                        tr!("+ Tirada y Kuva", "+ Roll and Kuva")
                     },
                 )
                 .on_click(cx.listener(|v, _, _, cx| {
@@ -2569,7 +2787,10 @@ impl RivensView {
         let d = &row.detail;
         if d.analysis.iter().any(Option::is_some) {
             panel = panel.child(small_label(
-                "Nota · intervalo al rango actual",
+                tr!(
+                    "Nota · intervalo al rango actual",
+                    "Grade · range at current rank"
+                ),
                 p.platinum_deep,
             ));
             for (i, tag) in d.traits.iter().enumerate() {
@@ -2582,7 +2803,11 @@ impl RivensView {
                         .justify_between()
                         .gap(px(4.))
                         .child(strong(
-                            format!("{}  {}", stat.map_or("—", |a| a.grade.as_str()), tag),
+                            format!(
+                                "{}  {}",
+                                stat.map_or("—", |a| a.grade.as_str()),
+                                trait_label(tag)
+                            ),
                             12.,
                             p.platinum,
                         ))
@@ -2593,20 +2818,38 @@ impl RivensView {
                         )),
                 );
             }
-            panel = panel.child(note("De F a S para el arma base. Una penalización menor recibe mejor nota. La nota mide la tirada, no la utilidad del atributo.",11.,p.platinum_deep));
+            panel = panel.child(note(
+                tr!(
+                    "De F a S para el arma base. Una penalización menor recibe mejor nota. La nota mide la tirada, no la utilidad del atributo.",
+                    "From F to S for the base weapon. A smaller penalty gets a better grade. The grade measures the roll, not how useful the attribute is."
+                ),
+                11.,
+                p.platinum_deep,
+            ));
         } else {
-            panel = panel.child(note("Sin notas disponibles. Sincroniza el inventario para actualizar los atributos compatibles.",12.,p.platinum_dim));
+            panel = panel.child(note(
+                tr!(
+                    "Sin notas disponibles. Sincroniza el inventario para actualizar los atributos compatibles.",
+                    "No grades available. Sync the inventory to update the matching attributes."
+                ),
+                12.,
+                p.platinum_dim,
+            ));
         }
         if let Some(done) = d.rolls {
             panel = panel.child(small_label(
-                "Kuva para los próximos ciclos",
+                tr!("Kuva para los próximos ciclos", "Kuva for the next cycles"),
                 p.platinum_deep,
             ));
             for n in [0, 1, 5, 10, 50] {
                 let cost = kuva_cost(done, n);
                 let mut line = div().flex().w_full();
                 for label in if n == 0 {
-                    ["Ciclos".into(), "Normal".into(), "Con bloqueo".into()]
+                    [
+                        tr!("Ciclos", "Cycles").into(),
+                        tr!("Normal", "Normal").into(),
+                        tr!("Con bloqueo", "With lock").into(),
+                    ]
                 } else {
                     [n.to_string(), cost.to_string(), (cost * 2).to_string()]
                 } {
@@ -2619,13 +2862,19 @@ impl RivensView {
                 panel = panel.child(line);
             }
             panel = panel.child(note(
-                "Bloquear un atributo duplica el coste de cada ciclo.",
+                tr!(
+                    "Bloquear un atributo duplica el coste de cada ciclo.",
+                    "Locking an attribute doubles the cost of each cycle."
+                ),
                 11.,
                 p.platinum_dim,
             ));
         } else {
             panel = panel.child(note(
-                "Falta el número de ciclos para calcular el coste en Kuva.",
+                tr!(
+                    "Falta el número de ciclos para calcular el coste en Kuva.",
+                    "Missing the cycle count to calculate the Kuva cost."
+                ),
                 12.,
                 p.platinum_dim,
             ));
@@ -2665,25 +2914,28 @@ impl RivensView {
         let inner_w = (inspector_w - 2. - body_pad_x * 2.).max(180.);
         let ficha = if comparing {
             match (active, right) {
-                (Some(left), Some(right)) => {
-                    format!("Compara Nº {:02} ↔ Nº {:02}", left + 1, right + 1)
-                }
-                _ => "Comparar".into(),
+                (Some(left), Some(right)) => trf!(
+                    "Compara Nº {:02} ↔ Nº {:02}",
+                    "Compare No. {:02} ↔ No. {:02}",
+                    left + 1,
+                    right + 1
+                ),
+                _ => tr!("Comparar", "Compare").into(),
             }
         } else if let Some(idx) = active {
-            format!("Nº {:02}", idx + 1)
+            trf!("Nº {:02}", "No. {:02}", idx + 1)
         } else {
-            "Sin ficha".into()
+            tr!("Sin ficha", "No card").into()
         };
         let can_compare = comparing || !alts.is_empty();
         let compare_label = if comparing {
-            "Cerrar comparación · C".to_owned()
+            tr!("Cerrar comparación · C", "Close comparison · C").to_owned()
         } else if alts.is_empty() {
-            "Sin otra copia".to_owned()
+            tr!("Sin otra copia", "No other copy").to_owned()
         } else if alts.len() == 1 {
-            "Comparar · C".to_owned()
+            tr!("Comparar · C", "Compare · C").to_owned()
         } else {
-            format!("Comparar · C ({})", alts.len())
+            trf!("Comparar · C ({})", "Compare · C ({})", alts.len())
         };
         let mut compare_button = div()
             .id("riven-compare")
@@ -2734,13 +2986,13 @@ impl RivensView {
             .border_color(rgb(p.rule))
             .when(narrow, |head| {
                 head.child(
-                    stamp("riven-back-gallery", "‹ Galería").on_click(cx.listener(
-                        |v, _, window, cx| {
+                    stamp("riven-back-gallery", tr!("‹ Galería", "‹ Gallery")).on_click(
+                        cx.listener(|v, _, window, cx| {
                             window.focus(&v.focus);
                             v.narrow_inspector = false;
                             cx.notify();
-                        },
-                    )),
+                        }),
+                    ),
                 )
             })
             .when(!narrow, |head| {
@@ -2833,27 +3085,30 @@ impl RivensView {
             if row.used > 0 {
                 badges = badges.child(badge(
                     if row.single && row.qty == 1 && row.used == 1 {
-                        "Equipado"
+                        tr!("Equipado", "Equipped")
                     } else {
-                        "Hay copias equipadas"
+                        tr!("Hay copias equipadas", "Some copies equipped")
                     },
                     0,
                 ));
             } else {
-                badges = badges.child(badge("En la colección", 2));
+                badges = badges.child(badge(tr!("En la colección", "In collection"), 2));
             }
             if !recipes.is_empty() {
-                badges = badges.child(badge(format!("Fusionable · {}", recipes.len()), 1));
+                badges = badges.child(badge(
+                    trf!("Fusionable · {}", "Spliceable · {}", recipes.len()),
+                    1,
+                ));
             } else {
-                badges = badges.child(badge("Sin fusión", 2));
+                badges = badges.child(badge(tr!("Sin fusión", "No splice"), 2));
             }
             if row.detail.rolls == Some(0) {
-                badges = badges.child(badge("Sin ciclos", 3));
+                badges = badges.child(badge(tr!("Sin ciclos", "No cycles"), 3));
             }
             if row.raw {
-                badges = badges.child(badge("Velado", 3));
+                badges = badges.child(badge(tr!("Velado", "Veiled"), 3));
             } else if row.detail.group.is_empty() {
-                badges = badges.child(badge("Sin sincronizar", 3));
+                badges = badges.child(badge(tr!("Sin sincronizar", "Not synced"), 3));
             }
             if row.qty > 1 {
                 badges = badges.child(badge(format!("×{}", row.qty), 3));
@@ -2866,9 +3121,9 @@ impl RivensView {
                 .border_t_1()
                 .border_b_1()
                 .border_color(rgb(p.rule))
-                .child(fact("Rango", format!("R{}/8", row.rank), true))
+                .child(fact(tr!("Rango", "Rank"), format!("R{}/8", row.rank), true))
                 .child(fact(
-                    "Ciclos",
+                    tr!("Ciclos", "Cycles"),
                     row.detail
                         .rolls
                         .map(|n| if n == 0 { "—".into() } else { n.to_string() })
@@ -2876,7 +3131,7 @@ impl RivensView {
                     false,
                 ))
                 .child(fact(
-                    "Maestría",
+                    tr!("Maestría", "Mastery"),
                     row.detail
                         .mastery
                         .map(|mr| format!("MR {mr}"))
@@ -2884,7 +3139,7 @@ impl RivensView {
                     false,
                 ))
                 .child(fact(
-                    "Polaridad",
+                    tr!("Polaridad", "Polarity"),
                     row.polarity_label().unwrap_or("—").to_owned(),
                     false,
                 ));
@@ -2892,11 +3147,17 @@ impl RivensView {
             let mut attrs = div().mt(px(if compact { 5. } else { 10. })).w_full();
             if row.detail.traits.is_empty() {
                 let message = if row.raw {
-                    "Velado · revela el mod en el juego para ver sus atributos."
+                    tr!(
+                        "Velado · revela el mod en el juego para ver sus atributos.",
+                        "Veiled · reveal the mod in game to see its attributes."
+                    )
                 } else if row.detail.group.is_empty() {
-                    "Pendiente de sincronización con el inventario."
+                    tr!(
+                        "Pendiente de sincronización con el inventario.",
+                        "Pending sync with the inventory."
+                    )
                 } else {
-                    "Sin atributos revelados."
+                    tr!("Sin atributos revelados.", "No revealed attributes.")
                 };
                 attrs = attrs.child(note(message, 11., p.platinum_dim));
             } else {
@@ -2939,7 +3200,7 @@ impl RivensView {
                             .text_right(),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(plain(
-                            name.to_owned(),
+                            stat_label(name),
                             if compact { 11. } else { 12.5 },
                             p.platinum_dim,
                         )));
@@ -2954,11 +3215,20 @@ impl RivensView {
                     .any(|value| value.as_deref().is_some_and(|v| !v.trim().is_empty()));
                 attrs = attrs.child(div().mt(px(6.)).child(note(
                     if has_values {
-                        "Cifras estimadas al rango del mod."
+                        tr!(
+                            "Cifras estimadas al rango del mod.",
+                            "Estimated figures at mod rank."
+                        )
                     } else if row.raw {
-                        "Revela el mod en el juego para estimar sus cifras."
+                        tr!(
+                            "Revela el mod en el juego para estimar sus cifras.",
+                            "Reveal the mod in game to estimate its figures."
+                        )
                     } else {
-                        "Sin cifras estimables con los datos actuales."
+                        tr!(
+                            "Sin cifras estimables con los datos actuales.",
+                            "No estimable figures with the current data."
+                        )
                     },
                     10.5,
                     p.platinum_deep,
@@ -2972,13 +3242,13 @@ impl RivensView {
                 .border_t_1()
                 .border_color(rgb(p.rule_control));
             let meta = if recipes.is_empty() {
-                "Ninguna receta".to_owned()
+                tr!("Ninguna receta", "No recipe").to_owned()
             } else {
-                let recetas = format!(
-                    "{} receta{}",
-                    recipes.len(),
-                    if recipes.len() == 1 { "" } else { "s" }
-                );
+                let recetas = if recipes.len() == 1 {
+                    trf!("{} receta", "{} recipe", recipes.len())
+                } else {
+                    trf!("{} recetas", "{} recipes", recipes.len())
+                };
                 if !compact && self.stock.splicers > 0 {
                     format!("{} · {} × Riven Splicer", recetas, self.stock.splicers)
                 } else {
@@ -2991,7 +3261,10 @@ impl RivensView {
                     .items_baseline()
                     .gap(px(10.))
                     .mb(px(if compact { 5. } else { 8. }))
-                    .child(small_label("Fusiones disponibles", p.platinum))
+                    .child(small_label(
+                        tr!("Fusiones disponibles", "Available splices"),
+                        p.platinum,
+                    ))
                     .child(div().flex_1())
                     .child(upper(meta, 10., p.platinum_deep)),
             );
@@ -3007,12 +3280,15 @@ impl RivensView {
                         .border_1()
                         .border_color(rgb(p.rule))
                         .child(strong(
-                            "Sin combinación conocida",
+                            tr!("Sin combinación conocida", "No known combination"),
                             if compact { 12. } else { 15. },
                             p.platinum_dim,
                         ))
                         .child(note(
-                            "Este Riven no coincide con ninguna receta de fusión de la colección.",
+                            tr!(
+                                "Este Riven no coincide con ninguna receta de fusión de la colección.",
+                                "This Riven does not match any splice recipe in the collection."
+                            ),
                             if compact { 10. } else { 11. },
                             p.platinum_deep,
                         )),
@@ -3032,8 +3308,15 @@ impl RivensView {
                             .bg(rgb(p.touchstone))
                             .border_l_2()
                             .border_color(rgb(p.gold))
-                            .child(mark(result, 14., p.gold).font_weight(FontWeight::MEDIUM))
-                            .child(mark(format!("{a} + {b}"), 13., p.platinum)),
+                            .child(
+                                mark(stat_label(result), 14., p.gold)
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                            .child(mark(
+                                format!("{} + {}", stat_label(a), stat_label(b)),
+                                13.,
+                                p.platinum,
+                            )),
                     );
                 }
                 fusions = fusions.child(grid);
@@ -3042,9 +3325,15 @@ impl RivensView {
                 fusions = fusions.child(
                     div().mt(px(6.)).child(note(
                         if recipes.is_empty() {
-                            "Revisa la guía de fusiones para ver todos los pares de atributos y sus resultados."
+                            tr!(
+                                "Revisa la guía de fusiones para ver todos los pares de atributos y sus resultados.",
+                                "Check the splice guide to see every attribute pair and its results."
+                            )
                         } else {
-                            "La fusión combina dos atributos de este Riven y añade otro aleatorio. Consume un Riven Splicer y conserva el arma."
+                            tr!(
+                                "La fusión combina dos atributos de este Riven y añade otro aleatorio. Consume un Riven Splicer y conserva el arma.",
+                                "Splicing combines two attributes of this Riven and adds another random one. It consumes a Riven Splicer and keeps the weapon."
+                            )
                         },
                         10.5,
                         p.platinum_deep,
@@ -3076,7 +3365,10 @@ impl RivensView {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child(small_label("Mediana semanal", p.platinum_deep))
+                        .child(small_label(
+                            tr!("Mediana semanal", "Weekly median"),
+                            p.platinum_deep,
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -3093,12 +3385,15 @@ impl RivensView {
                         .flex()
                         .flex_col()
                         .gap(px(if compact { 2. } else { 4. }))
-                        .child(small_label("Popularidad", p.platinum_deep))
+                        .child(small_label(
+                            tr!("Popularidad", "Popularity"),
+                            p.platinum_deep,
+                        ))
                         .child(ticks(pop, compact))
                         .child(plain(
                             match pop {
                                 Some(value) => format!("{} / 100", format_number(value)),
-                                None => "Sin referencia".into(),
+                                None => tr!("Sin referencia", "No reference").into(),
                             },
                             if compact { 10. } else { 10.5 },
                             p.platinum_deep,
@@ -3108,8 +3403,8 @@ impl RivensView {
                 let date = self
                     .market
                     .as_ref()
-                    .map(|m| m.date.as_str())
-                    .unwrap_or("sin fecha");
+                    .map(|m| market_date(&m.date))
+                    .unwrap_or_else(|| tr!("sin fecha", "no date").to_owned());
                 trade_row = trade_row.child(div().flex_1()).child(
                     div()
                         .flex()
@@ -3142,7 +3437,7 @@ impl RivensView {
                         )
                         .child(
                             strong(
-                                row.title_name(),
+                                crate::names::item(&row.title_name()),
                                 if compact { 24. } else { 32. },
                                 p.platinum,
                             )
@@ -3150,7 +3445,17 @@ impl RivensView {
                             .w_full(),
                         )
                         .child(badges)
-                        .when_some(row.prime_candidate(&self.watch), |col,frame| col.child(note(format!("Posible Prime · Arma asociada a {frame}. Revisa los anuncios de DE antes de vender. Sin confirmar."),12.,p.gold))),
+                        .when_some(row.prime_candidate(&self.watch), |col, frame| {
+                            col.child(note(
+                                trf!(
+                                    "Posible Prime · Arma asociada a {}. Revisa los anuncios de DE antes de vender. Sin confirmar.",
+                                    "Possible Prime · Weapon linked to {}. Check DE announcements before selling. Unconfirmed.",
+                                    frame
+                                ),
+                                12.,
+                                p.gold,
+                            ))
+                        }),
                 )
                 .child(div().flex().flex_col().w_full().child(facts).child(attrs))
                 .when(!row.raw && row.detail.weapon.is_some(), |c| {
@@ -3179,12 +3484,12 @@ impl RivensView {
         };
 
         let footer_left = if self.status.is_empty() {
-            "Sincronizado · datos locales".to_owned()
+            tr!("Sincronizado · datos locales", "Synced · local data").to_owned()
         } else {
             self.status.clone()
         };
         let footer_right = if comparing {
-            "C · cerrar comparación · Esc".to_owned()
+            tr!("C · cerrar comparación · Esc", "C · close comparison · Esc").to_owned()
         } else if let Some(idx) = active {
             let row = &self.stock.rows[idx];
             format!(
@@ -3192,13 +3497,17 @@ impl RivensView {
                 row.rank,
                 row.cycles_phrase(),
                 match (row.used, row.single) {
-                    (0, _) => "sin equipar",
-                    (_, true) => "equipado",
-                    _ => "grupo en uso",
+                    (0, _) => tr!("sin equipar", "unequipped"),
+                    (_, true) => tr!("equipado", "equipped"),
+                    _ => tr!("grupo en uso", "group in use"),
                 }
             )
         } else {
-            "Disposición y cifras al rango del mod".to_owned()
+            tr!(
+                "Disposición y cifras al rango del mod",
+                "Disposition and figures at mod rank"
+            )
+            .to_owned()
         };
         let foot = div()
             .flex_none()
@@ -3239,16 +3548,28 @@ impl RivensView {
     fn inspector_empty(&self, compact: bool) -> Div {
         let p = palette();
         let (title, message) = if !self.stock_loaded {
-            ("Cargando Rivens…", "Leyendo el inventario sincronizado.")
+            (
+                tr!("Cargando Rivens…", "Loading Rivens…"),
+                tr!(
+                    "Leyendo el inventario sincronizado.",
+                    "Reading the synced inventory."
+                ),
+            )
         } else if self.stock.rows.is_empty() {
             (
-                "Sin Rivens en la colección",
-                "Sincroniza con Warframe abierto para ver tus Rivens.",
+                tr!("Sin Rivens en la colección", "No Rivens in collection"),
+                tr!(
+                    "Sincroniza con Warframe abierto para ver tus Rivens.",
+                    "Sync with Warframe open to see your Rivens."
+                ),
             )
         } else {
             (
-                "Ninguna pieza seleccionada",
-                "Ajusta la búsqueda o el filtro para volver a la colección.",
+                tr!("Ninguna pieza seleccionada", "No item selected"),
+                tr!(
+                    "Ajusta la búsqueda o el filtro para volver a la colección.",
+                    "Adjust the search or filter to return to the collection."
+                ),
             )
         };
         div()
@@ -3360,37 +3681,43 @@ impl RivensView {
                     .border_color(rgb(p.rule))
                     .child(if self.stock_loaded {
                         small_label(
-                            format!(
+                            trf!(
                                 "Galería · {} {}",
+                                "Gallery · {} {}",
                                 visible.len(),
                                 if visible.len() == 1 {
-                                    "ficha"
+                                    tr!("ficha", "card")
                                 } else {
-                                    "fichas"
+                                    tr!("fichas", "cards")
                                 }
                             ),
                             p.platinum_dim,
                         )
                     } else {
-                        small_label("Galería · cargando…", p.platinum_dim)
+                        small_label(
+                            tr!("Galería · cargando…", "Gallery · loading…"),
+                            p.platinum_dim,
+                        )
                     })
                     .child(div().min_w_0().truncate().child(upper(
-                        format!(
-                            "{} fusionable{}",
-                            fusionables,
-                            if fusionables == 1 { "" } else { "s" }
-                        ),
+                        if fusionables == 1 {
+                            trf!("{} fusionable", "{} spliceable", fusionables)
+                        } else {
+                            trf!("{} fusionables", "{} spliceable", fusionables)
+                        },
                         9.5,
                         p.platinum_deep,
                     )))
                     .when(narrow, |header| {
-                        header.child(stamp("riven-open-ficha", "Ficha ›").on_click(cx.listener(
-                            |v, _, window, cx| {
-                                window.focus(&v.focus);
-                                v.narrow_inspector = true;
-                                cx.notify();
-                            },
-                        )))
+                        header.child(
+                            stamp("riven-open-ficha", tr!("Ficha ›", "Card ›")).on_click(
+                                cx.listener(|v, _, window, cx| {
+                                    window.focus(&v.focus);
+                                    v.narrow_inspector = true;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
                     }),
             )
             .when(
@@ -3406,7 +3733,7 @@ impl RivensView {
                         .py(px(4.))
                         .child(small_label("Tier", p.platinum_deep));
                     for (id, label, t) in [
-                        ("tier-all", "Todos", None),
+                        ("tier-all", tr!("Todos", "All"), None),
                         ("tier-s", "S", Some(5)),
                         ("tier-a", "A", Some(4)),
                         ("tier-b", "B", Some(3)),
@@ -3433,11 +3760,26 @@ impl RivensView {
                     .watch
                     .list
                     .iter()
-                    .map(|(frame, weapons)| format!("{frame}: {}", weapons.join(", ")))
+                    .map(|(frame, weapons)| {
+                        format!(
+                            "{}: {}",
+                            crate::names::item(frame),
+                            weapons
+                                .iter()
+                                .map(|w| crate::names::item(w))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(" · ");
                 g.child(div().flex_none().px(px(10.)).py(px(6.)).child(note(
-                    format!("Candidatas sin confirmar · {}\n{list}", self.watch.status),
+                    trf!(
+                        "Candidatas sin confirmar · {}\n{}",
+                        "Unconfirmed candidates · {}\n{}",
+                        self.watch.status_label(),
+                        list
+                    ),
                     12.,
                     p.platinum_dim,
                 )))
@@ -3474,9 +3816,16 @@ impl RivensView {
                 .flex_col()
                 .items_center()
                 .gap(px(8.))
-                .child(strong("Cargando Rivens…", 15., p.platinum))
+                .child(strong(
+                    tr!("Cargando Rivens…", "Loading Rivens…"),
+                    15.,
+                    p.platinum,
+                ))
                 .child(note(
-                    "Leyendo el inventario sincronizado.",
+                    tr!(
+                        "Leyendo el inventario sincronizado.",
+                        "Reading the synced inventory."
+                    ),
                     11.5,
                     p.platinum_deep,
                 ));
@@ -3487,9 +3836,16 @@ impl RivensView {
                 .flex_col()
                 .items_center()
                 .gap(px(8.))
-                .child(strong("Sin Rivens en la colección", 15., p.platinum))
+                .child(strong(
+                    tr!("Sin Rivens en la colección", "No Rivens in collection"),
+                    15.,
+                    p.platinum,
+                ))
                 .child(note(
-                    "Abre Warframe y pulsa SINCRONIZAR para leer tus Rivens.",
+                    tr!(
+                        "Abre Warframe y pulsa SINCRONIZAR para leer tus Rivens.",
+                        "Open Warframe and press SYNC to read your Rivens."
+                    ),
                     11.5,
                     p.platinum_deep,
                 ));
@@ -3499,9 +3855,16 @@ impl RivensView {
             .flex_col()
             .items_center()
             .gap(px(9.))
-            .child(strong("Sin coincidencias", 15., p.platinum))
+            .child(strong(
+                tr!("Sin coincidencias", "No matches"),
+                15.,
+                p.platinum,
+            ))
             .child(note(
-                "Ningún Riven de la colección responde a esa búsqueda y filtro.",
+                tr!(
+                    "Ningún Riven de la colección responde a esa búsqueda y filtro.",
+                    "No Riven in the collection matches that search and filter."
+                ),
                 11.5,
                 p.platinum_deep,
             ))
@@ -3514,7 +3877,11 @@ impl RivensView {
                     .border_1()
                     .border_color(rgb(p.rule_control))
                     .hover(|style| style.border_color(rgb(p.gold)))
-                    .child(upper("Quitar filtros", 10., p.platinum))
+                    .child(upper(
+                        tr!("Quitar filtros", "Clear filters"),
+                        10.,
+                        p.platinum,
+                    ))
                     .on_click(cx.listener(|v, _, window, cx| {
                         window.focus(&v.focus);
                         v.clear_filters(cx);
@@ -3535,19 +3902,32 @@ impl RivensView {
         let search_w = if compact { 236. } else { 306. };
         let (heading, info) = match mode {
             Mode::Market => (
-                "Ventas semanales".to_owned(),
-                "Popularidad relativa al arma más negociada. La mediana agrupa atributos distintos y no predice cuánto tardarás en vender.".to_owned(),
+                tr!("Ventas semanales", "Weekly sales").to_owned(),
+                tr!(
+                    "Popularidad relativa al arma más negociada. La mediana agrupa atributos distintos y no predice cuánto tardarás en vender.",
+                    "Popularity relative to the most traded weapon. The median groups different attributes and does not predict how long selling will take."
+                )
+                .to_owned(),
             ),
             Mode::Splice => (
-                format!(
+                trf!(
                     "Fusión de atributos · Riven Splicer disponibles ({})",
+                    "Attribute splice · Riven Splicers available ({})",
                     self.stock.splicers
                 ),
-                "Combina dos atributos del mismo Riven. Obtienes el resultado indicado y un atributo aleatorio, negativo si usaste uno negativo.".to_owned(),
+                tr!(
+                    "Combina dos atributos del mismo Riven. Obtienes el resultado indicado y un atributo aleatorio, negativo si usaste uno negativo.",
+                    "Combines two attributes of the same Riven. You get the listed result and a random attribute, negative if you used a negative one."
+                )
+                .to_owned(),
             ),
             Mode::Transmute => (
                 format!("{} × Riven Transmuter", self.stock.transmuters),
-                "Cuatro Rivens revelados y un transmutador dan un Riven velado. Cuatro de la misma clase garantizan esa clase. Revisa los equipados en el juego.".to_owned(),
+                tr!(
+                    "Cuatro Rivens revelados y un transmutador dan un Riven velado. Cuatro de la misma clase garantizan esa clase. Revisa los equipados en el juego.",
+                    "Four revealed Rivens and a transmuter give a veiled Riven. Four of the same class guarantee that class. Check equipped mods in game."
+                )
+                .to_owned(),
             ),
             Mode::Owned => (String::new(), String::new()),
         };
@@ -3566,9 +3946,14 @@ impl RivensView {
         if mode == Mode::Market {
             let mut sorts = div().flex().items_center().gap(px(4.));
             if !compact {
-                sorts = sorts.child(plain("Ordenar por", 10.5, p.platinum_deep).mr(px(3.)));
+                sorts = sorts
+                    .child(plain(tr!("Ordenar por", "Sort by"), 10.5, p.platinum_deep).mr(px(3.)));
             }
-            for (key, label) in [(0, "Popularidad"), (1, "Mediana"), (2, "Arma")] {
+            for (key, label) in [
+                (0, tr!("Popularidad", "Popularity")),
+                (1, tr!("Mediana", "Median")),
+                (2, tr!("Arma", "Weapon")),
+            ] {
                 let active = self.market_sort.0 == key;
                 let id = match key {
                     0 => "market-order-0",
@@ -3630,7 +4015,12 @@ impl RivensView {
         match mode {
             Mode::Market => {
                 market_mode = true;
-                labels = etc_labels(["Arma / clase", "Ciclos", "Mediana", "Popularidad"]);
+                labels = etc_labels([
+                    tr!("Arma / clase", "Weapon / class"),
+                    tr!("Ciclos", "Cycles"),
+                    tr!("Mediana", "Median"),
+                    tr!("Popularidad", "Popularity"),
+                ]);
                 let visible = self.visible_market(q);
                 if let Some(market) = &self.market {
                     for &i in &visible {
@@ -3640,9 +4030,9 @@ impl RivensView {
                             [
                                 trade_name(t),
                                 if t.rerolled {
-                                    "Con ciclos".into()
+                                    tr!("Con ciclos", "With cycles").into()
                                 } else {
-                                    "Sin ciclos".into()
+                                    tr!("Sin ciclos", "No cycles").into()
                                 },
                                 price,
                                 pop,
@@ -3654,55 +4044,90 @@ impl RivensView {
             }
             Mode::Splice => {
                 labels = etc_labels([
-                    "Resultado fijo",
-                    "Combina estos atributos",
-                    "Tipo de arma",
-                    "En tu colección",
+                    tr!("Resultado fijo", "Fixed result"),
+                    tr!("Combina estos atributos", "Combine these attributes"),
+                    tr!("Tipo de arma", "Weapon type"),
+                    tr!("En tu colección", "In your collection"),
                 ]);
+                let mut splices: Vec<(String, [String; 4], f64)> = Vec::new();
                 for recipe @ &(kind, a, b, result) in RECIPES {
-                    let names = self
+                    let mut shown = Vec::new();
+                    let mut hay_names = Vec::new();
+                    let mut count = 0usize;
+                    for r in self
                         .stock
                         .rows
                         .iter()
                         .filter(|r| r.suggestions().contains(&recipe))
-                        .map(|r| {
-                            r.detail
-                                .weapon
-                                .as_deref()
-                                .unwrap_or_else(|| class(&r.class))
-                                .to_owned()
-                        })
-                        .collect::<Vec<_>>();
-                    let owned = names.join(", ");
-                    if normalize(&format!("{kind} {a} {b} {result} {owned}")).contains(&nq) {
-                        rows.push((
+                    {
+                        count += 1;
+                        match r
+                            .detail
+                            .weapon
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            Some(w) => {
+                                shown.push(crate::names::item(w));
+                                hay_names.push(format!("{w} {}", crate::names::searchable(w)));
+                            }
+                            None => {
+                                shown.push(kind_label(&r.class).to_owned());
+                                hay_names.push(format!(
+                                    "{} {}",
+                                    class(&r.class),
+                                    kind_search(&r.class)
+                                ));
+                            }
+                        }
+                    }
+                    let owned = shown.join(", ");
+                    let mut hay = format!("{kind} {a} {b} {result} {owned}");
+                    hay.push_str(&format!(
+                        " {} {} {} {} {} {} {} {}",
+                        recipe_kind_search(kind),
+                        stat_search(a),
+                        stat_search(b),
+                        stat_search(result),
+                        recipe_kind_label(kind),
+                        stat_label(a),
+                        stat_label(b),
+                        stat_label(result)
+                    ));
+                    hay.push_str(&format!(" {}", hay_names.join(" ")));
+                    if normalize(&hay).contains(&nq) {
+                        splices.push((
+                            result.to_owned(),
                             [
-                                result.to_owned(),
-                                format!("{a} + {b}"),
-                                kind.to_owned(),
+                                stat_label(result),
+                                format!("{} + {}", stat_label(a), stat_label(b)),
+                                recipe_kind_label(kind).to_owned(),
                                 if owned.is_empty() {
                                     "—".into()
                                 } else {
                                     owned
                                 },
                             ],
-                            names.len() as f64,
+                            count as f64,
                         ));
                     }
                 }
-                rows.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0[0].cmp(&b.0[0])));
+                splices.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+                rows.extend(splices.into_iter().map(|(_, cols, score)| (cols, score)));
             }
             Mode::Transmute => {
                 labels = etc_labels([
-                    "Clase",
-                    "Con arma identificada",
-                    "Lotes teóricos",
-                    "Sin identificar",
+                    tr!("Clase", "Class"),
+                    tr!("Con arma identificada", "With identified weapon"),
+                    tr!("Lotes teóricos", "Theoretical batches"),
+                    tr!("Sin identificar", "Unidentified"),
                 ]);
                 let mut classes: BTreeMap<String, (u32, u32)> = BTreeMap::new();
                 for r in &self.stock.rows {
                     let kind = class(&r.class);
-                    if r.raw || !normalize(kind).contains(&nq) {
+                    let hay = format!("{kind} {}", kind_search(&r.class));
+                    if r.raw || !normalize(&hay).contains(&nq) {
                         continue;
                     }
                     let (known, unknown) = classes.entry(kind.to_owned()).or_insert((0, 0));
@@ -3712,13 +4137,23 @@ impl RivensView {
                         *unknown += r.qty
                     }
                 }
-                for (kind, (n, u)) in classes {
-                    rows.push((
-                        [kind, n.to_string(), (n / 4).to_string(), u.to_string()],
-                        n as f64,
-                    ));
-                }
-                rows.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0[0].cmp(&b.0[0])));
+                let mut transmutes: Vec<(String, [String; 4], f64)> = classes
+                    .into_iter()
+                    .map(|(kind, (n, u))| {
+                        (
+                            kind.clone(),
+                            [
+                                kind_label(&kind).to_owned(),
+                                n.to_string(),
+                                (n / 4).to_string(),
+                                u.to_string(),
+                            ],
+                            n as f64,
+                        )
+                    })
+                    .collect();
+                transmutes.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+                rows.extend(transmutes.into_iter().map(|(_, cols, score)| (cols, score)));
             }
             Mode::Owned => labels = etc_labels(["", "", "", ""]),
         }
@@ -3744,18 +4179,25 @@ impl RivensView {
             let message = if market_mode && self.market.is_none() && !self.status.is_empty() {
                 self.status.clone()
             } else if !self.stock_loaded && !market_mode {
-                "Cargando inventario…".to_owned()
+                tr!("Cargando inventario…", "Loading inventory…").to_owned()
             } else if !nq.is_empty() {
-                "Sin coincidencias. Pulsa Esc o pulsa × en la búsqueda para limpiar el filtro."
-                    .to_owned()
+                tr!(
+                    "Sin coincidencias. Pulsa Esc o pulsa × en la búsqueda para limpiar el filtro.",
+                    "No matches. Press Esc or × in the search to clear the filter."
+                )
+                .to_owned()
             } else if mode == Mode::Market {
                 if self.market.is_some() {
-                    "Sin datos de mercado para esta semana.".to_owned()
+                    tr!(
+                        "Sin datos de mercado para esta semana.",
+                        "No market data for this week."
+                    )
+                    .to_owned()
                 } else {
-                    "Mercado semanal no disponible".to_owned()
+                    tr!("Mercado semanal no disponible", "Weekly market unavailable").to_owned()
                 }
             } else {
-                "Sin datos para mostrar.".to_owned()
+                tr!("Sin datos para mostrar.", "No data to show.").to_owned()
             };
             table = table.child(div().p(px(18.)).child(note(message, 11.5, p.platinum_dim)));
         } else {
@@ -3783,7 +4225,7 @@ impl RivensView {
             .gap(px(10.))
             .pt(px(2.))
             .child(
-                stamp("rv-prev", "‹ Anterior")
+                stamp("rv-prev", tr!("‹ Anterior", "‹ Previous"))
                     .when(!can_prev, |b| b.opacity(0.4))
                     .when(can_prev, |b| {
                         b.on_click(cx.listener(|v, _, window, cx| {
@@ -3794,12 +4236,12 @@ impl RivensView {
                     }),
             )
             .child(plain(
-                format!("Página {} / {}", page + 1, pages),
+                trf!("Página {} / {}", "Page {} / {}", page + 1, pages),
                 10.5,
                 p.platinum_deep,
             ))
             .child(
-                stamp("rv-next", "Siguiente ›")
+                stamp("rv-next", tr!("Siguiente ›", "Next ›"))
                     .when(!can_next, |b| b.opacity(0.4))
                     .when(can_next, |b| {
                         b.on_click(cx.listener(move |v, _, window, cx| {
@@ -3825,6 +4267,11 @@ fn right_index(view: &RivensView, active: Option<usize>, alts: &[usize]) -> Opti
 
 impl Render for RivensView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = crate::i18n::current();
+        if self.tips_lang != lang {
+            self.tips_lang = lang;
+            self.update_tips();
+        }
         self.ensure_demand(cx);
         let p = palette();
         let viewport = window.viewport_size();
@@ -3882,7 +4329,10 @@ impl Render for RivensView {
                         .border_b_1()
                         .border_color(rgb(p.rule))
                         .child(note(
-                            "Inventario antiguo · Pulsa SINCRONIZAR con Warframe abierto para ver armas y atributos individuales.",
+                            tr!(
+                                "Inventario antiguo · Pulsa SINCRONIZAR con Warframe abierto para ver armas y atributos individuales.",
+                                "Old inventory · Press SYNC with Warframe open to see individual weapons and attributes."
+                            ),
                             11.,
                             p.platinum_dim,
                         )),
