@@ -436,13 +436,8 @@ fn attack_row(attack: &Attack, melee: bool) -> Div {
         rate_label,
         trimmed(attack.fire_rate, 2)
     ));
-    if attack.multishot > 0.0005 && (attack.multishot - 1.0).abs() > 0.0005 {
-        parts.push(trf!(
-            "multidisparo {}",
-            "multishot {}",
-            trimmed(attack.multishot, 2)
-        ));
-    }
+    // Alternate attacks always carry multishot 1.0 (WFCD has no field for them), so it is not
+    // shown here.
     if let Some(charge) = attack.charge_time.filter(|charge| *charge > 0.) {
         parts.push(trf!("carga {} s", "charge {} s", trimmed(charge, 2)));
     }
@@ -457,6 +452,73 @@ fn attack_row(attack: &Attack, melee: bool) -> Div {
         .bg(rgb(palette().plate))
         .child(wrapped(name, 9., palette().platinum))
         .child(wrapped(parts.join(" · "), 9., palette().platinum_dim))
+}
+
+/// Strips the game's colour tags from a stat line, as the weapon calculator reads it.
+fn strip_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_tag = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+/// A rank's stat lines split the way the weapon calculator splits them.
+fn split_lines(texts: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for raw in texts {
+        let normalized = raw.replace("\\n", "\n");
+        for part in normalized.split('\n') {
+            let line = strip_tags(part);
+            if !line.is_empty() {
+                lines.push(line);
+            }
+        }
+    }
+    lines
+}
+
+/// Conditional lines in the app's language when the mod's rank text is translated, else the
+/// English game text.
+fn shown_conditional(lines: &[String], build: &Build, data: &BuildData) -> Vec<String> {
+    lines
+        .iter()
+        .map(|line| translate_line(line, build, data).unwrap_or_else(|| line.clone()))
+        .collect()
+}
+
+/// The translated rank line matching an English conditional line, when the mod's own rank has a
+/// translation with the same line layout.
+fn translate_line(line: &str, build: &Build, data: &BuildData) -> Option<String> {
+    for slotted in build.exilus.iter().chain(build.general.iter().flatten()) {
+        let Some(module) = data.module(&slotted.unique) else {
+            continue;
+        };
+        let rank = usize::from(slotted.rank.min(module.max_rank));
+        let Some(rank_def) = module.ranks.get(rank) else {
+            continue;
+        };
+        let english = split_lines(&rank_def.text);
+        let Some(index) = english.iter().position(|candidate| candidate == line) else {
+            continue;
+        };
+        let Some(translated) = crate::names::with_text(&module.unique, |text| {
+            text.ranks.get(rank).map(|lines| split_lines(lines))
+        })
+        .flatten() else {
+            continue;
+        };
+        if let Some(found) = translated.get(index) {
+            return Some(found.clone());
+        }
+    }
+    None
 }
 
 /// Whether an equipped arcane only works under a condition, at the rank it is slotted at.
@@ -762,41 +824,56 @@ impl BuildsView {
         if !stats.conditional.is_empty() {
             let count = stats.conditional.len();
             let open = self.stats_ui.conditional_open;
-            let mut block = div().flex().flex_col().gap(px(4.)).child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(register(
-                        tr!("CONDICIONALES", "CONDITIONAL"),
-                        9.,
-                        palette().gold_dim,
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        chip(
-                            "stats-weapon-conditional",
-                            trf!("MOSTRAR · {}", "SHOW · {}", count),
-                            open,
-                        )
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            v.stats_ui.conditional_open = !open;
-                            cx.notify()
-                        })),
-                    ),
-            );
-            if open {
-                block = block.child(div().flex().flex_col().gap(px(4.)).children(
-                    stats.conditional.iter().map(|line| {
-                        div()
-                            .min_w_0()
-                            .py(px(4.))
-                            .px(px(10.))
-                            .bg(rgb(palette().plate))
-                            .child(wrapped(line.clone(), 9., palette().platinum_dim))
-                    }),
+            let mut block = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(register(
+                            tr!("CONDICIONALES", "CONDITIONAL"),
+                            9.,
+                            palette().gold_dim,
+                        ))
+                        .child(div().flex_1())
+                        .child(
+                            chip(
+                                "stats-weapon-conditional",
+                                trf!("MOSTRAR · {}", "SHOW · {}", count),
+                                open,
+                            )
+                            .on_click(cx.listener(
+                                move |v, _, _, cx| {
+                                    v.stats_ui.conditional_open = !open;
+                                    cx.notify()
+                                },
+                            )),
+                        ),
+                )
+                .child(register(
+                    tr!("TEXTO DEL JUEGO SIN TRADUCIR", "UNTRANSLATED GAME TEXT"),
+                    7.,
+                    palette().platinum_deep,
                 ));
+            if open {
+                block = block.child(
+                    div().flex().flex_col().gap(px(4.)).children(
+                        shown_conditional(&stats.conditional, build, data)
+                            .into_iter()
+                            .map(|line| {
+                                div()
+                                    .min_w_0()
+                                    .py(px(4.))
+                                    .px(px(10.))
+                                    .bg(rgb(palette().plate))
+                                    .child(wrapped(line, 9., palette().platinum_dim))
+                            }),
+                    ),
+                );
             }
             panel = panel.child(block);
         }
@@ -804,30 +881,41 @@ impl BuildsView {
         if !weapon.attacks.is_empty() {
             let count = weapon.attacks.len();
             let open = self.stats_ui.attacks_open;
-            let mut block = div().flex().flex_col().gap(px(4.)).child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(register(
-                        tr!("OTROS ATAQUES · SIN MODS", "OTHER ATTACKS · UNMODDED"),
-                        9.,
-                        palette().gold_dim,
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        chip(
-                            "stats-weapon-attacks",
-                            trf!("MOSTRAR · {}", "SHOW · {}", count),
-                            open,
-                        )
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            v.stats_ui.attacks_open = !open;
-                            cx.notify()
-                        })),
-                    ),
-            );
+            let mut block = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(register(
+                            tr!("OTROS ATAQUES · SIN MODS", "OTHER ATTACKS · UNMODDED"),
+                            9.,
+                            palette().gold_dim,
+                        ))
+                        .child(div().flex_1())
+                        .child(
+                            chip(
+                                "stats-weapon-attacks",
+                                trf!("MOSTRAR · {}", "SHOW · {}", count),
+                                open,
+                            )
+                            .on_click(cx.listener(
+                                move |v, _, _, cx| {
+                                    v.stats_ui.attacks_open = !open;
+                                    cx.notify()
+                                },
+                            )),
+                        ),
+                )
+                .child(register(
+                    tr!("TEXTO DEL JUEGO SIN TRADUCIR", "UNTRANSLATED GAME TEXT"),
+                    7.,
+                    palette().platinum_deep,
+                ));
             if open {
                 block = block.child(
                     div().flex().flex_col().gap(px(4.)).children(

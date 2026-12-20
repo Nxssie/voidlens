@@ -859,7 +859,7 @@ impl BuildsView {
         columns: usize,
         cx: &mut Context<Self>,
     ) -> (Stateful<Div>, f32) {
-        let grid_width = card * columns as f32 + 6. * columns as f32 + 10. * (columns as f32 - 1.);
+        let grid_width = grid_width_for(card, columns);
         let capacity_figure = capacity.as_ref().map(|capacity| {
             let remaining = capacity.remaining();
             div()

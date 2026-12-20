@@ -86,6 +86,13 @@ pub fn text(unique: &str) -> Option<Text> {
     active()?.unique.get(unique).cloned()
 }
 
+/// Runs `visit` with a mod's, arcane's or warframe's text in the app's language, when the data has
+/// it, without cloning the whole text.
+pub fn with_text<R>(unique: &str, visit: impl FnOnce(&Text) -> R) -> Option<R> {
+    let names = active()?;
+    names.unique.get(unique).map(visit)
+}
+
 /// A star chart node in the app's language.
 pub fn node(english: &str) -> String {
     active()

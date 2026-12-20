@@ -4,7 +4,7 @@ use super::*;
 const UNDO_LIMIT: usize = 5;
 
 /// Whether a build has no mod, forma or reactor in it: what opening an item alone leaves.
-fn is_blank(build: &Build) -> bool {
+pub(super) fn is_blank(build: &Build) -> bool {
     *build == Build::new(build.category, build.item.clone())
 }
 
@@ -13,6 +13,7 @@ pub(super) struct Undo {
     item: String,
     id: u64,
     build: Build,
+    filled_from_game: bool,
 }
 
 /// The last deleted builds, newest last, at most `UNDO_LIMIT` kept.
@@ -48,7 +49,11 @@ struct Deleted {
 /// Add a new build under a fresh stable id and make it active.
 fn insert_entry(saved: &mut Saved, item: String, build: Build) -> SavedEntry {
     let id = saved.fresh_id();
-    let entry = SavedEntry { id, build };
+    let entry = SavedEntry {
+        id,
+        build,
+        filled_from_game: true,
+    };
     let entries = saved.builds.entry(item.clone()).or_default();
     entries.push(entry.clone());
     entries.sort_by_key(|entry| entry.id);
@@ -93,6 +98,7 @@ fn delete_entry(saved: &mut Saved, item: &str, id: u64) -> Option<Deleted> {
             item: item.to_owned(),
             id,
             build: removed.build,
+            filled_from_game: removed.filled_from_game,
         },
         next,
     })
@@ -100,7 +106,19 @@ fn delete_entry(saved: &mut Saved, item: &str, id: u64) -> Option<Deleted> {
 
 /// Put a deleted build back under its original stable id, re-applying name uniqueness among the
 /// item's builds of that category, and make it active again.
-fn restore_deleted(saved: &mut Saved, undo: Undo) -> Option<SavedEntry> {
+///
+/// A deleted build's id is free by construction; if it is taken now (the file was reloaded after a
+/// broken read, with ids of its own), the restored build takes a fresh id instead of replacing the
+/// build that holds it.
+fn restore_deleted(saved: &mut Saved, mut undo: Undo) -> SavedEntry {
+    if saved
+        .builds
+        .values()
+        .flatten()
+        .any(|entry| entry.id == undo.id)
+    {
+        undo.id = saved.fresh_id();
+    }
     let entry = {
         let entries = saved.builds.entry(undo.item.clone()).or_default();
         let mut build = undo.build;
@@ -112,18 +130,18 @@ fn restore_deleted(saved: &mut Saved, undo: Undo) -> Option<SavedEntry> {
                 .collect();
             build.name = unique_name(&existing, &build.name);
         }
-        let entry = SavedEntry { id: undo.id, build };
-        if let Some(existing) = entries.iter_mut().find(|entry| entry.id == undo.id) {
-            *existing = entry.clone();
-        } else {
-            entries.push(entry.clone());
-            entries.sort_by_key(|entry| entry.id);
-        }
+        let entry = SavedEntry {
+            id: undo.id,
+            build,
+            filled_from_game: undo.filled_from_game,
+        };
+        entries.push(entry.clone());
+        entries.sort_by_key(|entry| entry.id);
         entry
     };
     saved.next_id = saved.next_id.max(undo.id.saturating_add(1)).max(1);
     saved.active.insert(undo.item, undo.id);
-    Some(entry)
+    entry
 }
 
 /// Rename the build `id` of `item` in place, keeping the new name unique among the item's other
@@ -159,7 +177,7 @@ fn rename_entry(
 }
 
 /// Two builds with the same contents, whatever they are called.
-fn same_build_contents(a: &Build, b: &Build) -> bool {
+pub(super) fn same_build_contents(a: &Build, b: &Build) -> bool {
     let mut a = a.clone();
     let mut b = b.clone();
     a.name.clear();
@@ -319,7 +337,11 @@ impl BuildsView {
         let mut build = imported;
         build.name = unique_name(&existing, &config_name);
         let entry = match fill_blank {
-            Some(id) => SavedEntry { id, build },
+            Some(id) => SavedEntry {
+                id,
+                build,
+                filled_from_game: true,
+            },
             None => insert_entry(&mut self.saved, item, build),
         };
         self.item_search
@@ -748,12 +770,13 @@ impl BuildsView {
         self.proposal_id = None;
         self.aim = None;
         self.rename = None;
+        self.picker.feedback = None;
         self.commit(cx);
         cx.notify();
     }
 
     /// Open an item in the chosen category: its active saved build of that category, or a new
-    /// blank one.
+    /// blank one, which stays in memory until it has content or a name.
     pub(super) fn open_item(&mut self, unique: String, cx: &mut Context<Self>) {
         if self.rename.is_some() {
             self.commit_rename(cx);
@@ -889,9 +912,7 @@ impl BuildsView {
         let Some(undo) = self.undo.pop() else {
             return;
         };
-        let Some(entry) = restore_deleted(&mut self.saved, undo) else {
-            return;
-        };
+        let entry = restore_deleted(&mut self.saved, undo);
         self.item_search
             .update(cx, |field, cx| field.set_text("", cx));
         self.show_build(entry.build, entry.id, cx);
@@ -964,6 +985,31 @@ mod tests {
         build
     }
 
+    /// An undo kept from before a reload must not replace the reloaded build that now holds its
+    /// id: it comes back under a fresh id and both builds survive.
+    #[::core::prelude::v1::test]
+    fn undo_after_a_reload_never_replaces_another_build() {
+        let mut saved = Saved::default();
+        let kept = insert_entry(
+            &mut saved,
+            ITEM.to_string(),
+            named(Category::Warframe, "Disk"),
+        );
+        let undo = Undo {
+            item: ITEM.to_string(),
+            id: kept.id,
+            build: named(Category::Warframe, "Deleted"),
+            filled_from_game: false,
+        };
+        let restored = restore_deleted(&mut saved, undo);
+        assert_ne!(restored.id, kept.id);
+        let names: Vec<&str> = saved.builds[ITEM]
+            .iter()
+            .map(|entry| entry.build.name.as_str())
+            .collect();
+        assert_eq!(names, ["Disk", "Deleted"]);
+    }
+
     #[::core::prelude::v1::test]
     fn ids_survive_delete_undo_and_rename() {
         let mut saved = Saved::default();
@@ -983,7 +1029,7 @@ mod tests {
         let renaming = c.id;
         // Undo reinserts A before B and C; C's stable id still points at C, not at a shifted
         // position, so the pending rename lands on C and B is untouched.
-        let restored = restore_deleted(&mut saved, stack.pop().unwrap()).unwrap();
+        let restored = restore_deleted(&mut saved, stack.pop().unwrap());
         assert_eq!(restored.id, a.id);
         assert_eq!(
             rename_entry(&mut saved, ITEM, renaming, Category::Warframe, "C nueva"),
@@ -1011,6 +1057,7 @@ mod tests {
                 item: ITEM.to_string(),
                 id: u64::from(index) + 1,
                 build: named(Category::Warframe, &format!("Build {index}")),
+                filled_from_game: true,
             });
         }
         assert_eq!(stack.last().unwrap().build.name, "Build 6");
@@ -1053,7 +1100,7 @@ mod tests {
             rename_entry(&mut saved, ITEM, b.id, Category::Warframe, "Núcleo"),
             Some(true)
         );
-        let restored = restore_deleted(&mut saved, deleted.undo).unwrap();
+        let restored = restore_deleted(&mut saved, deleted.undo);
         assert_eq!(restored.id, a.id);
         assert_eq!(restored.build.name, "Núcleo 2");
     }

@@ -114,13 +114,14 @@ fn text_matches(english: &str, unique: &str, lines: &[String], query: &str) -> b
     {
         return true;
     }
-    crate::names::text(unique)
-        .and_then(|text| text.ranks.last().cloned())
-        .is_some_and(|lines| {
+    crate::names::with_text(unique, |text| {
+        text.ranks.last().is_some_and(|lines| {
             lines
                 .iter()
                 .any(|line| words_match(&crate::names::normalize(line), query))
         })
+    })
+    .unwrap_or(false)
 }
 
 /// A weapon mod kind's chip label in the app's language.
@@ -417,11 +418,15 @@ impl BuildsView {
         ranked.into_iter().map(|ranked| ranked.arcane).collect()
     }
 
-    /// Mods that fit the selected slot on this build and item, before filters.
+    /// Mods that fit the selected slot on this build and item, before filters. The item is
+    /// resolved once instead of looking it up for every mod.
     fn fitting_mods<'a>(&self, data: &'a BuildData, build: &Build) -> Vec<&'a ModDef> {
+        let Some(target) = compat::Target::of(build, data) else {
+            return Vec::new();
+        };
         data.mods
             .iter()
-            .filter(|module| compat::fits(module, self.selected, build, data))
+            .filter(|module| target.fits(module, self.selected))
             .collect()
     }
 

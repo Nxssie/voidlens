@@ -139,33 +139,55 @@ pub fn fits_weapon(module: &ModDef, weapon: &WeaponDef) -> bool {
     }
 }
 
-/// Whether a mod may go in this slot of this build.
-pub fn fits(module: &ModDef, slot: SlotId, build: &Build, data: &BuildData) -> bool {
-    match build.category {
-        Category::Warframe => {
-            let Some(frame) = data.frame(&build.item) else {
-                return false;
-            };
-            fits_frame(module, frame)
-                && match slot {
-                    SlotId::Aura => module.aura,
-                    SlotId::Exilus => !module.aura && module.exilus,
-                    SlotId::General(_) => !module.aura,
-                    SlotId::Stance => false,
-                }
-        }
-        _ => {
-            let Some(weapon) = data.weapon(&build.item) else {
-                return false;
-            };
-            match slot {
-                SlotId::Stance => weapon.category == Category::Melee && stance_fits(module, weapon),
-                SlotId::Aura => false,
-                SlotId::Exilus => module.exilus && fits_weapon(module, weapon),
-                SlotId::General(_) => fits_weapon(module, weapon),
-            }
+/// A build's item resolved in the data once, so a library of mods can be filtered without looking
+/// the item up for every mod.
+pub enum Target<'a> {
+    Frame(&'a FrameDef),
+    Weapon(&'a WeaponDef),
+}
+
+impl<'a> Target<'a> {
+    /// Resolves the build's warframe or weapon in the data.
+    pub fn of(build: &Build, data: &'a BuildData) -> Option<Self> {
+        match build.category {
+            Category::Warframe => data.frame(&build.item).map(Self::Frame),
+            _ => data.weapon(&build.item).map(Self::Weapon),
         }
     }
+
+    /// Whether `module` may go in `slot` on this item.
+    pub fn fits(&self, module: &ModDef, slot: SlotId) -> bool {
+        match self {
+            Self::Frame(frame) => fits_frame_slot(module, slot, frame),
+            Self::Weapon(weapon) => fits_weapon_slot(module, slot, weapon),
+        }
+    }
+}
+
+/// Whether a warframe mod may go in this slot on `frame`.
+fn fits_frame_slot(module: &ModDef, slot: SlotId, frame: &FrameDef) -> bool {
+    fits_frame(module, frame)
+        && match slot {
+            SlotId::Aura => module.aura,
+            SlotId::Exilus => !module.aura && module.exilus,
+            SlotId::General(_) => !module.aura,
+            SlotId::Stance => false,
+        }
+}
+
+/// Whether a weapon mod may go in this slot on `weapon`.
+fn fits_weapon_slot(module: &ModDef, slot: SlotId, weapon: &WeaponDef) -> bool {
+    match slot {
+        SlotId::Stance => weapon.category == Category::Melee && stance_fits(module, weapon),
+        SlotId::Aura => false,
+        SlotId::Exilus => module.exilus && fits_weapon(module, weapon),
+        SlotId::General(_) => fits_weapon(module, weapon),
+    }
+}
+
+/// Whether a mod may go in this slot of this build.
+pub fn fits(module: &ModDef, slot: SlotId, build: &Build, data: &BuildData) -> bool {
+    Target::of(build, data).is_some_and(|target| target.fits(module, slot))
 }
 
 /// Whether an arcane may go on this build's item. Arcanes cached before weapons have no `kind`

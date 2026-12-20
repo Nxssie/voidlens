@@ -37,7 +37,7 @@ impl BuildsView {
             .cloned()
             .collect();
         let read = cx.background_spawn(async move {
-            let community = overframe::community(&dir, &name).map_err(|error| error.to_string());
+            let community = overframe::community(&dir, &name);
             (community, overframe::weapon_kinds(&dir, &weapons))
         });
         cx.spawn(async move |this, cx| {
@@ -123,7 +123,7 @@ impl BuildsView {
         }
         let Some(proposal) = &self.proposal else {
             let failed = match self.community.get(&build.item) {
-                Some(Err(error)) => Some(error.clone()),
+                Some(Err(error)) => Some(community_error_text(error)),
                 _ => None,
             };
             return panel
@@ -146,12 +146,7 @@ impl BuildsView {
                             "Fills the empty slots toward how the community plays this warframe, using your mods. What you have already placed stays."
                         )))),
                 )
-                .when_some(failed, |panel, error| {
-                    panel.child(prose(trf!(
-                        "Sin datos de Overframe: {error}",
-                        "No Overframe data: {error}"
-                    )))
-                });
+                .when_some(failed, |panel, error| panel.child(prose(error)));
         };
         let community = match self.community.get(&build.item) {
             Some(Ok(community)) => Some(community),
@@ -241,19 +236,7 @@ impl BuildsView {
             .count();
         let spent =
             calc::capacity(&proposal.build, data).is_some_and(|capacity| capacity.remaining() < 4);
-        let short = (free > 0 && spent).then(|| {
-            if free == 1 {
-                trf!(
-                    "Quedan {free} ranuras libres sin capacidad para más: con forma que coincida con estos mods cabrían más.",
-                    "{free} free slot remains with no capacity for more: Forma matching these mods would fit more."
-                )
-            } else {
-                trf!(
-                    "Quedan {free} ranuras libres sin capacidad para más: con forma que coincida con estos mods cabrían más.",
-                    "{free} free slots remain with no capacity for more: Forma matching these mods would fit more."
-                )
-            }
-        });
+        let short = (free > 0 && spent).then(|| free_slots_note(free));
         panel
             .child(register(
                 tr!(
@@ -277,8 +260,16 @@ impl BuildsView {
             } else {
                 trf!("Añade {}.", "Adds {}.", added.join(", "))
             }))
-            .when_some(proposal.aura_reason.clone(), |panel, why| {
-                panel.child(prose(format!("Aura · {why}")))
+            .when_some(proposal.aura_reason.as_ref(), |panel, reason| {
+                let module = shown_name(&reason.module, &reason.name);
+                let why = match reason.why {
+                    AuraWhy::Weapon(kind) => kind.reason(),
+                    AuraWhy::CorrosiveProjection => tr!(
+                        "reduce la armadura enemiga para todo tu arsenal",
+                        "reduces enemy armor for your whole arsenal"
+                    ),
+                };
+                panel.child(prose(trf!("Aura · {module}: {why}", "Aura · {module}: {why}")))
             })
             .when_some(short, |panel, note| {
                 panel.child(prose(note))
@@ -337,5 +328,51 @@ impl BuildsView {
                 "Los objetivos incluyen fragmentos de Archon y arcanos que el editor no calcula: quedarse algo corto es normal.",
                 "Targets include Archon shards and arcanes the editor does not compute: falling a little short is normal."
             )))
+    }
+}
+
+/// The note about free slots with no capacity, worded for one or many in both languages.
+fn free_slots_note(free: usize) -> String {
+    if free == 1 {
+        trf!(
+            "Queda {free} ranura libre sin capacidad para más: con forma que coincida con estos mods cabrían más.",
+            "{free} free slot remains with no capacity for more: Forma matching these mods would fit more."
+        )
+    } else {
+        trf!(
+            "Quedan {free} ranuras libres sin capacidad para más: con forma que coincida con estos mods cabrían más.",
+            "{free} free slots remain with no capacity for more: Forma matching these mods would fit more."
+        )
+    }
+}
+
+/// A community read failure worded in the app's language.
+fn community_error_text(error: &CommunityError) -> String {
+    match error {
+        CommunityError::NoBuilds(frame) => trf!(
+            "Overframe no tiene builds de {}",
+            "Overframe has no builds for {}",
+            crate::names::item(frame)
+        ),
+        CommunityError::Other(detail) => trf!(
+            "Sin datos de Overframe: {detail}",
+            "No Overframe data: {detail}"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::free_slots_note;
+    use crate::i18n::{self, Lang};
+
+    #[test]
+    fn free_slots_note_agrees_with_the_count_in_both_languages() {
+        i18n::apply(Lang::Es);
+        assert!(free_slots_note(1).starts_with("Queda 1 ranura libre"));
+        assert!(free_slots_note(2).starts_with("Quedan 2 ranuras libres"));
+        i18n::apply(Lang::En);
+        assert!(free_slots_note(1).starts_with("1 free slot remains"));
+        assert!(free_slots_note(2).starts_with("2 free slots remain"));
     }
 }
