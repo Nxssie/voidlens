@@ -9,6 +9,11 @@ impl BuildsView {
         let (Some(build), Some(data)) = (self.build.as_ref(), self.data.as_ref()) else {
             return;
         };
+        if build.category.is_weapon() {
+            self.proposal = None;
+            self.proposal_id = None;
+            return;
+        }
         let Some(frame) = data.frame(&build.item) else {
             return;
         };
@@ -56,8 +61,14 @@ impl BuildsView {
         let (Some(build), Some(data)) = (self.build.as_ref(), self.data.as_ref()) else {
             return;
         };
+        if build.category.is_weapon() {
+            self.proposal = None;
+            self.proposal_id = None;
+            return;
+        }
         let Some(Ok(community)) = self.community.get(&build.item) else {
             self.proposal = None;
+            self.proposal_id = None;
             return;
         };
         let target = match self.aim.and_then(|index| community.builds.get(index)) {
@@ -78,6 +89,7 @@ impl BuildsView {
         let only_owned = !self.aim_any && !owned.is_empty();
         let usable = |module: &ModDef| !only_owned || owned.contains(&module.name);
         self.proposal = Some(overframe::complete(data, build, &target, &usable, &weapons));
+        self.proposal_id = self.build_id;
     }
 
     /// The recommendation: a button until asked, then the target, what it would add and the
@@ -88,6 +100,9 @@ impl BuildsView {
         build: &Build,
         cx: &mut Context<Self>,
     ) -> Div {
+        if build.category.is_weapon() {
+            return div();
+        }
         let panel = div()
             .flex()
             .flex_col()
@@ -278,9 +293,16 @@ impl BuildsView {
                         row.child(
                             chip("apply-proposal", tr!("APLICAR", "APPLY"), true).on_click(
                                 cx.listener(|v, _, _, cx| {
-                                    if let Some(proposal) = v.proposal.take() {
-                                        v.build = Some(proposal.build);
-                                        v.store();
+                                    if v.proposal_id == v.build_id
+                                        && let Some(proposal) = v.proposal.take()
+                                    {
+                                        let mut next = proposal.build;
+                                        if let Some(current) = v.build.as_ref() {
+                                            next.name = current.name.clone();
+                                        }
+                                        v.build = Some(next);
+                                        v.proposal_id = None;
+                                        v.commit(cx);
                                         cx.notify();
                                     }
                                 }),
@@ -291,6 +313,7 @@ impl BuildsView {
                         chip("dismiss-proposal", tr!("DESCARTAR", "DISCARD"), false).on_click(
                             cx.listener(|v, _, _, cx| {
                                 v.proposal = None;
+                                v.proposal_id = None;
                                 cx.notify()
                             }),
                         ),

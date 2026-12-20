@@ -4,7 +4,7 @@
 //! comes from the last inventory sync, when there is one, only to filter the list.
 
 use super::{
-    ArcaneDef, Build, BuildData, FrameDef, ModDef, Polarity, SlotId, Slotted, calc, data,
+    ArcaneDef, Build, BuildData, Category, FrameDef, ModDef, Polarity, SlotId, Slotted, calc, data,
     import::{self, GameBuilds, GameConfig},
     recommend::{Community, Proposal, WeaponKind},
     shards::{self as shard_table, Color as ShardColor},
@@ -23,8 +23,9 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use warframe_domain::Category;
+use warframe_domain::Category as InventoryCategory;
 
 mod builds_list;
 mod card;
@@ -36,12 +37,16 @@ mod stats;
 use card::{Dragged, arcane_face, face};
 use stats::issue_text;
 const FILE: &str = "builds.json";
+/// Where the old single-build file is copied once, before the first new-format save.
+const V1_FILE: &str = "builds.v1.json";
 /// WFCD's image folder, the one host `thumbs` fetches item art from.
 const ART: &str = "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/img/";
 /// The wiki's polarity icons, the one other host `thumbs` fetches from.
 const WIKI_ICONS: &str = "https://wiki.warframe.com/images/";
 /// Mod cards shown at once in the library; the search narrows the rest.
 const LIST: usize = 90;
+/// How long the subtle "Saved" mark stays after a write.
+const SAVE_MARK: Duration = Duration::from_millis(1600);
 const POLARITIES: [Polarity; 8] = [
     Polarity::Madurai,
     Polarity::Vazarin,
@@ -53,30 +58,487 @@ const POLARITIES: [Polarity; 8] = [
     Polarity::Universal,
 ];
 
-/// One build per warframe, and which warframe was open last.
-#[derive(Default, Serialize, Deserialize)]
+/// Why the saved builds file cannot be trusted or could not be written. Kept typed and worded at
+/// render in the app's language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StoreError {
+    /// The file could not be read or parsed; it is kept untouched and copied aside at `backup`
+    /// when a copy could be made.
+    Broken {
+        backup: Option<String>,
+        detail: String,
+    },
+    /// Copying the old file aside to `builds.v1.json` failed before the first new-format save.
+    Backup(String),
+    /// Writing the temporary file failed; the previous file is kept.
+    Write(String),
+    /// Replacing the old file with the new one failed; the previous file is kept.
+    Rename(String),
+}
+
+impl StoreError {
+    /// A broken file must never be overwritten, so writes stay off.
+    fn blocks_writes(&self) -> bool {
+        matches!(self, Self::Broken { .. })
+    }
+}
+
+/// One past `id`, without wrapping; ids are never reused, so overflow parks at `u64::MAX`.
+#[allow(clippy::manual_saturating_arithmetic)]
+fn next_id_after(id: u64) -> u64 {
+    id.checked_add(1).unwrap_or(u64::MAX)
+}
+
+/// One saved build with a stable id that survives deletes, undos and duplicates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct SavedEntry {
+    /// Stable within the file; old files without one get a fresh id on load.
+    #[serde(default)]
+    id: u64,
+    #[serde(flatten)]
+    build: Build,
+}
+
+/// Every item's saved builds (several per item), which build is open for each, and the category
+/// and item open last. Reads the older file where each item held a single build.
+#[derive(Default, Serialize)]
 struct Saved {
+    /// The category the item picker was on last.
+    category: Category,
+    /// The item open last, by `unique`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open: Option<String>,
+    /// The open build's stable id for each item, by `unique`.
+    #[serde(
+        default,
+        rename = "active_ids",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    active: BTreeMap<String, u64>,
+    /// The open build's stable id per category, so switching back reopens it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    remembered: BTreeMap<Category, u64>,
+    /// Next id to hand out; persisted as one past the highest id in the file.
+    #[serde(default)]
+    next_id: u64,
+    /// Each item's builds, in id order.
+    builds: BTreeMap<String, Vec<SavedEntry>>,
+}
+
+/// A remembered entry in older files stored the item's `unique`; new ones store the build id.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RememberedValue {
+    Id(u64),
+    Item(String),
+}
+
+/// The file's shape as read: old files kept one build per item under `builds` and the open item
+/// under `current`; older multi-build files kept `active` as an index and no ids.
+#[derive(Deserialize)]
+struct SavedFile {
+    #[serde(default)]
+    category: Category,
+    #[serde(default)]
+    open: Option<String>,
+    #[serde(default)]
     current: Option<String>,
-    builds: BTreeMap<String, Build>,
+    /// Legacy index into an item's builds, from before builds had stable ids.
+    #[serde(default)]
+    active: BTreeMap<String, usize>,
+    #[serde(default)]
+    active_ids: BTreeMap<String, u64>,
+    #[serde(default)]
+    remembered: BTreeMap<Category, RememberedValue>,
+    #[serde(default)]
+    builds: BTreeMap<String, SavedBuilds>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedBuilds {
+    One(Box<SavedEntry>),
+    Many(Vec<SavedEntry>),
+}
+
+impl<'de> Deserialize<'de> for Saved {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let file = SavedFile::deserialize(deserializer)?;
+        let mut builds: BTreeMap<String, Vec<SavedEntry>> = BTreeMap::new();
+        for (item, entry) in file.builds {
+            let list = match entry {
+                SavedBuilds::One(entry) => vec![*entry],
+                SavedBuilds::Many(list) => list,
+            };
+            if !list.is_empty() {
+                builds.insert(item, list);
+            }
+        }
+        // Give every build a stable id, unique in the file; keep ids already present.
+        let max_existing = builds
+            .values()
+            .flatten()
+            .map(|entry| entry.id)
+            .max()
+            .unwrap_or(0);
+        let mut next_free = if max_existing == 0 {
+            Some(1)
+        } else {
+            max_existing.checked_add(1)
+        };
+        let mut used = HashSet::new();
+        for entry in builds.values_mut().flatten() {
+            if entry.id != 0 && used.insert(entry.id) {
+                continue;
+            }
+            let Some(id) = next_free else {
+                continue;
+            };
+            entry.id = id;
+            used.insert(id);
+            next_free = id.checked_add(1);
+        }
+        let mut active = BTreeMap::new();
+        for (item, entries) in &builds {
+            let chosen = file
+                .active_ids
+                .get(item)
+                .copied()
+                .filter(|id| entries.iter().any(|entry| entry.id == *id))
+                .or_else(|| {
+                    file.active
+                        .get(item)
+                        .and_then(|index| entries.get(*index).map(|entry| entry.id))
+                })
+                .or_else(|| entries.first().map(|entry| entry.id));
+            if let Some(id) = chosen {
+                active.insert(item.clone(), id);
+            }
+        }
+        let mut open = file.open.or(file.current);
+        if open.as_ref().is_some_and(|item| !builds.contains_key(item)) {
+            open = None;
+        }
+        let mut remembered: BTreeMap<Category, u64> = BTreeMap::new();
+        for (category, value) in file.remembered {
+            let chosen = match value {
+                RememberedValue::Id(id) => builds
+                    .values()
+                    .flatten()
+                    .any(|entry| entry.id == id && entry.build.category == category)
+                    .then_some(id),
+                RememberedValue::Item(item) => active
+                    .get(&item)
+                    .copied()
+                    .filter(|id| {
+                        builds.get(&item).is_some_and(|entries| {
+                            entries
+                                .iter()
+                                .any(|entry| entry.id == *id && entry.build.category == category)
+                        })
+                    })
+                    .or_else(|| {
+                        builds.get(&item).and_then(|entries| {
+                            entries
+                                .iter()
+                                .find(|entry| entry.build.category == category)
+                                .map(|entry| entry.id)
+                        })
+                    }),
+            };
+            if let Some(id) = chosen {
+                remembered.insert(category, id);
+            }
+        }
+        // Migrate: the old current/open build is remembered for its category, so switching
+        // category and back keeps it.
+        if let Some(item) = &open
+            && let Some(id) = active.get(item).copied()
+            && let Some(entry) = builds
+                .get(item)
+                .and_then(|entries| entries.iter().find(|entry| entry.id == id))
+        {
+            remembered.entry(entry.build.category).or_insert(id);
+        }
+        // The next id is always one past the highest id on disk, so reloading never grows it.
+        let highest = builds
+            .values()
+            .flatten()
+            .map(|entry| entry.id)
+            .max()
+            .unwrap_or(0);
+        let next_id = if highest == 0 {
+            1
+        } else {
+            next_id_after(highest)
+        };
+        Ok(Self {
+            category: file.category,
+            open,
+            active,
+            remembered,
+            next_id,
+            builds,
+        })
+    }
+}
+
+/// Copy a broken file aside, reusing an identical copy when one is already there.
+fn backup_broken(dir: &Path, path: &Path) -> Option<PathBuf> {
+    let bytes = fs::read(path).ok()?;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(&format!("{FILE}.broken-"))
+                && !name.ends_with(".tmp")
+                && fs::read(entry.path()).ok().as_deref() == Some(bytes.as_slice())
+            {
+                return Some(entry.path());
+            }
+        }
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let mut backup = dir.join(format!("{FILE}.broken-{stamp}"));
+    let mut suffix = 1u32;
+    while backup.exists() {
+        backup = dir.join(format!("{FILE}.broken-{stamp}-{suffix}"));
+        suffix += 1;
+    }
+    let temp = dir.join(format!("{FILE}.broken-{stamp}.tmp"));
+    fs::write(&temp, &bytes).ok()?;
+    fs::rename(&temp, &backup).ok()?;
+    Some(backup)
+}
+
+/// Whether `bytes` is a file in the old single-build shape: `current` at the top, or `builds`
+/// holding one build object per item.
+fn is_v1_format(bytes: &[u8]) -> bool {
+    let Ok(serde_json::Value::Object(root)) = serde_json::from_slice::<serde_json::Value>(bytes)
+    else {
+        return false;
+    };
+    if root.contains_key("current") {
+        return true;
+    }
+    matches!(
+        root.get("builds"),
+        Some(serde_json::Value::Object(builds))
+            if builds.values().any(|value| value.is_object())
+    )
+}
+
+/// Keep the old single-build file once as `builds.v1.json`; new-format files are left alone.
+/// Written to a temporary file and renamed, so a failed copy never blocks a retry.
+fn backup_old_format(dir: &Path, path: &Path) -> Result<(), StoreError> {
+    let backup = dir.join(V1_FILE);
+    if backup.exists()
+        && let Ok(bytes) = fs::read(&backup)
+        && is_v1_format(&bytes)
+    {
+        return Ok(());
+    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(StoreError::Backup(error.to_string())),
+    };
+    if !is_v1_format(&bytes) {
+        return Ok(());
+    }
+    let temp = dir.join(format!("{V1_FILE}.tmp"));
+    fs::write(&temp, bytes).map_err(|error| StoreError::Backup(error.to_string()))?;
+    fs::rename(&temp, &backup).map_err(|error| StoreError::Backup(error.to_string()))?;
+    Ok(())
+}
+
+/// Write `saved` unless the loaded file was broken, which must stay untouched. `Ok(false)` means
+/// the write was skipped on purpose.
+fn persist(dir: &Path, saved: &Saved, blocked: bool) -> Result<bool, StoreError> {
+    if blocked {
+        return Ok(false);
+    }
+    saved.save(dir)?;
+    Ok(true)
 }
 
 impl Saved {
-    fn load(dir: &Path) -> Self {
-        fs::read(dir.join(FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
-    }
-
-    fn save(&self, dir: &Path) {
-        let Ok(bytes) = serde_json::to_vec_pretty(self) else {
-            return;
+    fn load(dir: &Path) -> (Self, Option<StoreError>) {
+        let path = dir.join(FILE);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return (Self::default(), None);
+            }
+            Err(error) => {
+                let backup = backup_broken(dir, &path);
+                return (
+                    Self::default(),
+                    Some(StoreError::Broken {
+                        backup: backup.map(|path| path.display().to_string()),
+                        detail: error.to_string(),
+                    }),
+                );
+            }
         };
-        let temp = dir.join(format!("{FILE}.tmp"));
-        if fs::write(&temp, bytes).is_ok() {
-            let _ = fs::rename(temp, dir.join(FILE));
+        match serde_json::from_slice(&bytes) {
+            Ok(saved) => (saved, None),
+            Err(error) => {
+                let backup = backup_broken(dir, &path);
+                (
+                    Self::default(),
+                    Some(StoreError::Broken {
+                        backup: backup.map(|path| path.display().to_string()),
+                        detail: error.to_string(),
+                    }),
+                )
+            }
         }
     }
+
+    /// Write atomically, keeping the old single-build file once as `builds.v1.json`.
+    fn save(&self, dir: &Path) -> Result<(), StoreError> {
+        let path = dir.join(FILE);
+        backup_old_format(dir, &path)?;
+        let bytes = serde_json::to_vec_pretty(self)
+            .map_err(|error| StoreError::Write(error.to_string()))?;
+        let temp = dir.join(format!("{FILE}.tmp"));
+        fs::write(&temp, bytes).map_err(|error| StoreError::Write(error.to_string()))?;
+        fs::rename(&temp, &path).map_err(|error| StoreError::Rename(error.to_string()))?;
+        Ok(())
+    }
+
+    fn entries_of(&self, item: &str) -> &[SavedEntry] {
+        self.builds.get(item).map_or(&[], Vec::as_slice)
+    }
+
+    fn entry(&self, item: &str, id: u64) -> Option<&SavedEntry> {
+        self.builds.get(item)?.iter().find(|entry| entry.id == id)
+    }
+
+    fn entry_mut(&mut self, item: &str, id: u64) -> Option<&mut SavedEntry> {
+        self.builds
+            .get_mut(item)?
+            .iter_mut()
+            .find(|entry| entry.id == id)
+    }
+
+    fn entry_by_id(&self, id: u64) -> Option<(&str, &SavedEntry)> {
+        self.builds.iter().find_map(|(item, entries)| {
+            entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| (item.as_str(), entry))
+        })
+    }
+
+    fn active_id(&self, item: &str) -> Option<u64> {
+        let entries = self.builds.get(item)?;
+        if entries.is_empty() {
+            return None;
+        }
+        self.active
+            .get(item)
+            .copied()
+            .filter(|id| entries.iter().any(|entry| entry.id == *id))
+            .or_else(|| entries.first().map(|entry| entry.id))
+    }
+
+    /// Next stable id, never reusing one already in the file.
+    fn fresh_id(&mut self) -> u64 {
+        let max = self
+            .builds
+            .values()
+            .flatten()
+            .map(|entry| entry.id)
+            .max()
+            .unwrap_or(0);
+        let floor = if max == 0 { 1 } else { next_id_after(max) };
+        let mut id = self.next_id.max(floor).max(1);
+        while self.builds.values().flatten().any(|entry| entry.id == id) {
+            match id.checked_add(1) {
+                Some(next) => id = next,
+                None => break,
+            }
+        }
+        self.next_id = next_id_after(id);
+        id
+    }
+}
+
+/// Merge builds edited in memory while the saved file was blocked into a freshly loaded file.
+/// Clashing ids get fresh ones; the session's open, active and remembered ids follow the merge.
+fn merge_pending(reloaded: &mut Saved, memory: &Saved) {
+    let mut mapped: BTreeMap<(String, u64), u64> = BTreeMap::new();
+    let mut brought = false;
+    for (item, entries) in &memory.builds {
+        for entry in entries {
+            brought = true;
+            let same = reloaded
+                .entry(item, entry.id)
+                .is_some_and(|existing| existing.build == entry.build);
+            if same {
+                mapped.insert((item.clone(), entry.id), entry.id);
+                continue;
+            }
+            let clash = reloaded
+                .builds
+                .values()
+                .flatten()
+                .any(|existing| existing.id == entry.id);
+            let id = if clash {
+                reloaded.fresh_id()
+            } else {
+                reloaded.next_id = reloaded.next_id.max(next_id_after(entry.id));
+                entry.id
+            };
+            let entries = reloaded.builds.entry(item.clone()).or_default();
+            entries.push(SavedEntry {
+                id,
+                build: entry.build.clone(),
+            });
+            entries.sort_by_key(|entry| entry.id);
+            mapped.insert((item.clone(), entry.id), id);
+        }
+    }
+    if !brought {
+        return;
+    }
+    for (item, old_id) in &memory.active {
+        if let Some(new_id) = mapped.get(&(item.clone(), *old_id)) {
+            reloaded.active.insert(item.clone(), *new_id);
+        }
+    }
+    for (category, old_id) in &memory.remembered {
+        if let Some((item, _)) = memory.entry_by_id(*old_id)
+            && let Some(new_id) = mapped.get(&(item.to_owned(), *old_id))
+        {
+            reloaded.remembered.insert(*category, *new_id);
+        }
+    }
+    if let Some(item) = &memory.open
+        && let Some(old_id) = memory.active.get(item)
+        && let Some(new_id) = mapped.get(&(item.clone(), *old_id))
+    {
+        reloaded.active.insert(item.clone(), *new_id);
+        reloaded.open = Some(item.clone());
+        reloaded.category = memory.category;
+    }
+    let highest = reloaded
+        .builds
+        .values()
+        .flatten()
+        .map(|entry| entry.id)
+        .max()
+        .unwrap_or(0);
+    let floor = if highest == 0 {
+        1
+    } else {
+        next_id_after(highest)
+    };
+    reloaded.next_id = reloaded.next_id.max(floor).max(1);
 }
 
 pub struct BuildsView {
@@ -86,8 +548,22 @@ pub struct BuildsView {
     loading: bool,
     failed: Option<String>,
     saved: Saved,
-    /// The open warframe's build, also kept in `saved`.
+    /// The category whose items the picker lists.
+    category: Category,
+    /// The open build's stable id in its item's saved builds.
+    build_id: Option<u64>,
+    /// The open warframe's or weapon's build, also kept in `saved`.
     build: Option<Build>,
+    /// The open build's inline rename field, while renaming.
+    rename: Option<Entity<TextField>>,
+    /// The last deleted builds (up to five), newest last, for undo during the session.
+    undo: builds_list::UndoStack,
+    /// Why the saved file is unusable or the last write failed; cleared on a good write.
+    store_error: Option<StoreError>,
+    /// When the file was last written, for the subtle saved mark.
+    saved_at: Option<Instant>,
+    /// Counts successful writes so an old timer cannot clear a newer save's mark.
+    saved_writes: u64,
     selected: SlotId,
     /// The arcane slot being edited, when one is: the library then offers arcanes.
     arcane_slot: Option<u8>,
@@ -103,7 +579,7 @@ pub struct BuildsView {
     narrow: bool,
     /// The board column's scroller, so Page Up/Down can move it.
     board_scroll: ScrollHandle,
-    frame_search: Entity<TextField>,
+    item_search: Entity<TextField>,
     mod_search: Entity<TextField>,
     owned_only: bool,
     /// Mod names held in the synced inventory.
@@ -124,6 +600,8 @@ pub struct BuildsView {
     /// Whether the recommendation may suggest mods the synced inventory does not hold.
     aim_any: bool,
     proposal: Option<Proposal>,
+    /// The stable id of the build the proposal was computed for.
+    proposal_id: Option<u64>,
     /// Classes of the arsenal's weapons, read from the catalogue once.
     kinds: HashMap<String, WeaponKind>,
     /// Card art and portraits by URL, fetched once through `thumbs` and cached on disk.
@@ -132,6 +610,11 @@ pub struct BuildsView {
     thumbs: std::sync::mpsc::Sender<String>,
     /// A narrow window: cards drop the art strip and keep only a slim top bar.
     pub compact: bool,
+    /// The board's and library's own UI state (filters, sorting, feedback); owned by
+    /// `slots.rs`/`picker.rs`.
+    picker: picker::PickerState,
+    /// The stats panel's own UI state (expanded sections, attack shown); owned by `stats.rs`.
+    stats_ui: stats::StatsState,
 }
 
 /// The sections a narrow window shows one at a time.
@@ -176,9 +659,24 @@ fn shown_name(unique: &str, english: &str) -> String {
 
 /// A warframe's name in the app's language, else the English one.
 fn shown_frame_name(frame: &FrameDef) -> String {
-    crate::names::text(&frame.unique)
+    shown_item_name(&frame.unique, &frame.name)
+}
+
+/// A warframe's or weapon's name in the app's language, else the English one.
+fn shown_item_name(unique: &str, english: &str) -> String {
+    crate::names::text(unique)
         .map(|text| text.name)
-        .unwrap_or_else(|| crate::names::item(&frame.name))
+        .unwrap_or_else(|| crate::names::item(english))
+}
+
+/// The WFCD image file of a warframe or weapon, when it has one.
+fn item_image<'a>(data: &'a BuildData, unique: &str) -> Option<&'a str> {
+    data.frame(unique)
+        .and_then(|frame| frame.image.as_deref())
+        .or_else(|| {
+            data.weapon(unique)
+                .and_then(|weapon| weapon.image.as_deref())
+        })
 }
 
 /// A mod's stat lines at `rank` in the app's language, else the English ones.
@@ -237,12 +735,12 @@ fn slot_label(slot: SlotId) -> String {
     match slot {
         SlotId::Aura => tr!("AURA", "AURA").into(),
         SlotId::Exilus => tr!("EXILUS", "EXILUS").into(),
-        SlotId::Stance => tr!("STANCE", "STANCE").into(),
+        SlotId::Stance => tr!("POSTURA", "STANCE").into(),
         SlotId::General(index) => trf!("RANURA {}", "SLOT {}", index + 1),
     }
 }
 
-fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+fn chip_base(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -261,15 +759,79 @@ fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> S
             palette().rule_control
         }))
         .hover(|style| style.border_color(rgb(palette().gold)))
-        .child(register(
-            label,
-            9.,
-            if on {
-                palette().touchstone
-            } else {
-                palette().platinum_dim
-            },
-        ))
+}
+
+fn chip_color(on: bool) -> u32 {
+    if on {
+        palette().touchstone
+    } else {
+        palette().platinum_dim
+    }
+}
+
+fn store_error_text(error: &StoreError) -> String {
+    match error {
+        StoreError::Broken {
+            backup: Some(backup),
+            detail,
+        } => trf!(
+            "No se pudo leer builds.json y no se guardará encima; copia apartada en {backup}. ({detail})",
+            "Could not read builds.json and it will not be overwritten; copy kept at {backup}. ({detail})"
+        ),
+        StoreError::Broken {
+            backup: None,
+            detail,
+        } => trf!(
+            "No se pudo leer builds.json y no se guardará encima. ({detail})",
+            "Could not read builds.json and it will not be overwritten. ({detail})"
+        ),
+        StoreError::Backup(error) => trf!(
+            "No se pudo copiar builds.json a builds.v1.json; no se guardó: {error}",
+            "Could not copy builds.json to builds.v1.json; nothing was saved: {error}"
+        ),
+        StoreError::Write(error) => trf!(
+            "No se pudo guardar la build: {error}",
+            "Could not save the build: {error}"
+        ),
+        StoreError::Rename(error) => trf!(
+            "No se pudo reemplazar builds.json: {error}",
+            "Could not replace builds.json: {error}"
+        ),
+    }
+}
+
+/// A chip label with a maximum width, ellipsized when it does not fit.
+fn capped_label(label: impl Into<SharedString>, color: u32, max_width: f32) -> Div {
+    div()
+        .max_w(px(max_width))
+        .truncate()
+        .child(register(label, 9., color))
+}
+
+fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    chip_base(id, on).child(capped_label(label, chip_color(on), 260.))
+}
+
+/// A chip with the item's thumbnail before its label, when the image is ready.
+fn item_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<Arc<Image>>,
+    on: bool,
+) -> Stateful<Div> {
+    chip_base(id, on)
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .when_some(icon, |chip, icon| {
+            chip.child(
+                img(icon)
+                    .size(px(16.))
+                    .flex_none()
+                    .object_fit(ObjectFit::Contain),
+            )
+        })
+        .child(capped_label(label, chip_color(on), 220.))
 }
 
 /// Whether the theme draws on a light ground, where the black polarity icons read.
@@ -284,11 +846,12 @@ fn percent(value: f32) -> String {
 }
 impl BuildsView {
     pub fn new(dir: PathBuf, backend: Shared, cx: &mut Context<Self>) -> Self {
-        let frame_search =
-            cx.new(|cx| TextField::translated("Buscar warframe", "Search warframe", cx));
+        let item_search = cx.new(|cx| {
+            TextField::translated("Buscar warframe o arma", "Search warframe or weapon", cx)
+        });
         let mod_search =
             cx.new(|cx| TextField::translated("Buscar mod o atributo", "Search mod or stat", cx));
-        cx.subscribe(&frame_search, |_, _, _: &FieldEvent, cx| cx.notify())
+        cx.subscribe(&item_search, |_, _, _: &FieldEvent, cx| cx.notify())
             .detach();
         cx.subscribe(&mod_search, |_, _, _: &FieldEvent, cx| cx.notify())
             .detach();
@@ -310,12 +873,20 @@ impl BuildsView {
             }
         })
         .detach();
-        let saved = Saved::load(&dir);
-        let build = saved
-            .current
+        let (saved, store_error) = Saved::load(&dir);
+        let (build, build_id) = saved
+            .open
+            .as_deref()
+            .and_then(|item| {
+                let id = saved.active_id(item)?;
+                let entry = saved.entry(item, id)?;
+                Some((Some(entry.build.clone()), Some(id)))
+            })
+            .unwrap_or((None, None));
+        // The restored category is the open build's; with no build, the last category picked.
+        let category = build
             .as_ref()
-            .and_then(|current| saved.builds.get(current))
-            .cloned();
+            .map_or(saved.category, |build| build.category);
         let mut view = Self {
             dir,
             backend,
@@ -323,7 +894,14 @@ impl BuildsView {
             loading: false,
             failed: None,
             saved,
+            category,
+            build_id,
             build,
+            rename: None,
+            undo: Default::default(),
+            store_error,
+            saved_at: None,
+            saved_writes: 0,
             selected: SlotId::General(0),
             arcane_slot: None,
             shard_slot: None,
@@ -332,7 +910,7 @@ impl BuildsView {
             pane: Pane::Board,
             narrow: false,
             board_scroll: ScrollHandle::new(),
-            frame_search,
+            item_search,
             mod_search,
             owned_only: false,
             owned: HashSet::new(),
@@ -344,11 +922,14 @@ impl BuildsView {
             aim: None,
             aim_any: false,
             proposal: None,
+            proposal_id: None,
             kinds: HashMap::new(),
             art: HashMap::new(),
             asked: RefCell::new(HashSet::new()),
             thumbs,
             compact: false,
+            picker: Default::default(),
+            stats_ui: Default::default(),
         };
         view.refresh(cx);
         view
@@ -365,6 +946,14 @@ impl BuildsView {
 
     /// Load the mod data (from cache, downloading when stale) and the owned mods.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        // Opening the tab again retries a broken saved file.
+        if self
+            .store_error
+            .as_ref()
+            .is_some_and(StoreError::blocks_writes)
+        {
+            self.retry_load(cx);
+        }
         if self.loading {
             return;
         }
@@ -379,8 +968,10 @@ impl BuildsView {
                         .items()
                         .iter()
                         .filter(|item| {
-                            matches!(item.category(), Category::Mod | Category::Arcane)
-                                && item.quantity() > 0
+                            matches!(
+                                item.category(),
+                                InventoryCategory::Mod | InventoryCategory::Arcane
+                            ) && item.quantity() > 0
                         })
                         .map(|item| item.name().to_owned())
                         .collect::<HashSet<_>>()
@@ -447,11 +1038,15 @@ impl BuildsView {
                 v.arsenal = arsenal;
                 // Builds imported before arcanes and shards were read get them now.
                 let mut filled = false;
-                for build in v.saved.builds.values_mut().chain(v.build.as_mut()) {
+                for entry in v.saved.builds.values_mut().flatten() {
+                    filled |= fill_from_game(&mut entry.build, &v.game);
+                }
+                if let Some(build) = v.build.as_mut() {
                     filled |= fill_from_game(build, &v.game);
                 }
                 if filled {
                     v.store();
+                    v.saved_at = None;
                 }
                 cx.notify();
             });
@@ -459,34 +1054,157 @@ impl BuildsView {
         .detach();
     }
 
-    fn store(&mut self) {
-        if let Some(build) = &self.build {
-            self.saved.current = Some(build.item.clone());
-            self.saved.builds.insert(build.item.clone(), build.clone());
-        }
-        self.saved.save(&self.dir);
-    }
-
-    fn open_frame(&mut self, unique: String, cx: &mut Context<Self>) {
-        let build = self
+    /// Load the open item's active build from `saved` into the view.
+    fn restore_open(&mut self) {
+        let (build, build_id) = self
             .saved
-            .builds
-            .get(&unique)
-            .cloned()
-            .unwrap_or_else(|| Build {
-                item: unique.clone(),
-                ..Build::default()
-            });
-        self.build = Some(build);
+            .open
+            .as_deref()
+            .and_then(|item| {
+                let id = self.saved.active_id(item)?;
+                let entry = self.saved.entry(item, id)?;
+                Some((Some(entry.build.clone()), Some(id)))
+            })
+            .unwrap_or((None, None));
+        self.category = build
+            .as_ref()
+            .map_or(self.saved.category, |build| build.category);
+        self.build = build;
+        self.build_id = build_id;
         self.selected = SlotId::General(0);
-        self.proposal = None;
-        self.aim = None;
         self.arcane_slot = None;
         self.shard_slot = None;
-        self.frame_search
-            .update(cx, |field, cx| field.set_text("", cx));
+        self.tauforged = false;
+        self.proposal = None;
+        self.proposal_id = None;
+        self.aim = None;
+        self.rename = None;
+        self.undo = Default::default();
+    }
+
+    /// Try the saved file again after a broken read or parse.
+    fn retry_load(&mut self, cx: &mut Context<Self>) {
+        if !self
+            .store_error
+            .as_ref()
+            .is_some_and(StoreError::blocks_writes)
+        {
+            return;
+        }
+        let (mut saved, error) = Saved::load(&self.dir);
+        match error {
+            Some(error) => self.store_error = Some(error),
+            None => {
+                merge_pending(&mut saved, &self.saved);
+                self.store_error = None;
+                self.saved = saved;
+                self.restore_open();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Keep the broken copy and start a fresh `builds.json` from the session's in-memory state.
+    fn start_fresh(&mut self, cx: &mut Context<Self>) {
+        if !self
+            .store_error
+            .as_ref()
+            .is_some_and(StoreError::blocks_writes)
+        {
+            return;
+        }
+        let path = self.dir.join(FILE);
+        let Some(backup) = backup_broken(&self.dir, &path) else {
+            // Never discard the broken file without keeping a copy.
+            cx.notify();
+            return;
+        };
+        if let Some(StoreError::Broken { backup: slot, .. }) = self.store_error.as_mut() {
+            *slot = Some(backup.display().to_string());
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                // Keep the broken state so the retry and fresh buttons stay available.
+                cx.notify();
+                return;
+            }
+        }
+        self.store_error = None;
         self.store();
         cx.notify();
+    }
+
+    /// Save the open build and state, and say whether the file was actually written. A file that
+    /// loaded broken is never written over; a write or rename error keeps the old file and is
+    /// kept in `store_error` for the view to word.
+    fn store(&mut self) -> bool {
+        self.saved.category = self.category;
+        if self.build.is_some() && self.build_id.is_none() {
+            self.build_id = Some(self.saved.fresh_id());
+        }
+        if let Some(build) = &self.build {
+            let id = self.build_id.unwrap_or_default();
+            let item = build.item.clone();
+            let category = build.category;
+            if let Some(entry) = self.saved.entry_mut(&item, id) {
+                entry.build = build.clone();
+            } else {
+                let entries = self.saved.builds.entry(item.clone()).or_default();
+                entries.push(SavedEntry {
+                    id,
+                    build: build.clone(),
+                });
+                entries.sort_by_key(|entry| entry.id);
+            }
+            self.saved.active.insert(item.clone(), id);
+            self.saved.remembered.insert(category, id);
+            self.saved.open = Some(item);
+        } else {
+            self.saved.open = None;
+        }
+        let blocked = self
+            .store_error
+            .as_ref()
+            .is_some_and(StoreError::blocks_writes);
+        match persist(&self.dir, &self.saved, blocked) {
+            Ok(true) => {
+                self.store_error = None;
+                self.saved_at = Some(Instant::now());
+                self.saved_writes = self.saved_writes.wrapping_add(1);
+                true
+            }
+            Ok(false) => {
+                self.saved_at = None;
+                false
+            }
+            Err(error) => {
+                self.store_error = Some(error);
+                self.saved_at = None;
+                false
+            }
+        }
+    }
+
+    /// Save and show the subtle saved mark, clearing it a moment later; a failure shows the
+    /// stored error instead.
+    fn commit(&mut self, cx: &mut Context<Self>) {
+        if !self.store() {
+            cx.notify();
+            return;
+        }
+        let writes = self.saved_writes;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_MARK).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.saved_writes == writes {
+                    view.saved_at = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn slot(&self, slot: SlotId) -> Option<&Slotted> {
@@ -504,9 +1222,10 @@ impl BuildsView {
     fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Build)) {
         // A proposal is made against the build as it was.
         self.proposal = None;
+        self.proposal_id = None;
         if let Some(build) = self.build.as_mut() {
             change(build);
-            self.store();
+            self.commit(cx);
             cx.notify();
         }
     }
@@ -532,6 +1251,9 @@ impl BuildsView {
 
 impl Render for BuildsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.saved_at.is_some_and(|at| at.elapsed() >= SAVE_MARK) {
+            self.saved_at = None;
+        }
         let viewport = f32::from(window.viewport_size().width);
         let content = content_width(viewport);
         // Wide enough, the library sits beside the board, each in its own column with its own
@@ -592,73 +1314,89 @@ impl Render for BuildsView {
                         ))))
                     }),
             );
+        if let Some(error) = &self.store_error {
+            let mut banner = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .p(px(8.))
+                .bg(rgb(palette().well))
+                .border_1()
+                .border_color(rgb(palette().oxblood))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(200.))
+                        .child(prose(store_error_text(error))),
+                );
+            if error.blocks_writes() {
+                banner = banner
+                    .child(
+                        stamp("store-retry", tr!("REINTENTAR", "RETRY"))
+                            .on_click(cx.listener(|v, _, _, cx| v.retry_load(cx))),
+                    )
+                    .child(
+                        stamp("store-fresh", tr!("EMPEZAR DE CERO", "START FRESH"))
+                            .on_click(cx.listener(|v, _, _, cx| v.start_fresh(cx))),
+                    );
+            }
+            sheet = sheet.child(banner);
+        }
         let Some(data) = self.data.clone() else {
             let note = match &self.failed {
                 Some(error) => trf!(
-                    "No se pudieron descargar los datos de mods: {error}",
-                    "Could not download the mod data: {error}"
+                    "No se pudieron descargar los datos de warframes, armas y mods: {error}",
+                    "Could not download warframe, weapon and mod data: {error}"
                 ),
                 None => tr!(
-                    "Cargando los datos de warframes y mods…",
-                    "Loading warframe and mod data…"
+                    "Cargando los datos de warframes, armas y mods…",
+                    "Loading warframe, weapon and mod data…"
                 )
                 .into(),
             };
             return column(sheet.child(prose(note))).into_any_element();
         };
-        // Frame picker.
-        let query = self.frame_search.read(cx).text().trim().to_owned();
-        let mut picker = div().flex().flex_col().gap(px(8.)).child(
-            div()
-                .w(px(content.min(360.)))
-                .child(self.frame_search.clone()),
-        );
-        if !query.is_empty() {
-            let mut matches = div().flex().flex_wrap().gap(px(6.));
-            for frame in data
-                .frames
-                .iter()
-                .filter(|frame| words_match(&search_haystack(&frame.name, &frame.unique), &query))
-                .take(16)
-            {
-                let unique = frame.unique.clone();
-                matches = matches.child(
-                    chip(
-                        SharedString::from(format!("frame-{}", frame.unique)),
-                        shown_frame_name(frame).to_uppercase(),
-                        false,
-                    )
-                    .on_click(cx.listener(move |v, _, _, cx| v.open_frame(unique.clone(), cx))),
-                );
-            }
-            picker = picker.child(matches);
-        } else {
-            picker = picker.children(self.shortcuts(&data, cx));
+        sheet = sheet.child(self.categories(cx));
+        sheet = sheet.child(self.item_picker(&data, content, cx));
+        if let Some(undo) = self.undo_row(&data, cx) {
+            sheet = sheet.child(undo);
         }
-        sheet = sheet.child(picker);
         let Some(build) = self.build.clone() else {
             return column(sheet.child(prose(tr!(
-                "Busca un warframe para empezar su build.",
-                "Search for a warframe to start its build."
+                "Busca un warframe o un arma para empezar su build.",
+                "Search for a warframe or weapon to start its build."
             ))))
             .into_any_element();
         };
-        let Some(frame) = data.frame(&build.item).cloned() else {
+        let frame = data.frame(&build.item).cloned();
+        let weapon = data.weapon(&build.item).cloned();
+        if frame.is_none() && weapon.is_none() {
             return column(sheet.child(prose(tr!(
-                "El warframe de esta build ya no está en los datos. Elige otro.",
-                "The warframe of this build is no longer in the data. Choose another."
+                "El objeto de esta build ya no está en los datos. Elige otro.",
+                "The item of this build is no longer in the data. Choose another."
             ))))
             .into_any_element();
-        };
+        }
         let capacity = calc::capacity(&build, &data);
         let issues = calc::issues(&build, &data);
         let reactor = build.reactor;
+        let picture = item_image(&data, &build.item).map(str::to_owned);
+        let item_name = frame
+            .as_ref()
+            .map(shown_frame_name)
+            .or_else(|| {
+                weapon
+                    .as_ref()
+                    .map(|weapon| shown_item_name(&weapon.unique, &weapon.name))
+            })
+            .unwrap_or_else(|| shown_item_name(&build.item, ""));
         let mut head = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(if narrow_page { 10. } else { 18. }))
-            .when_some(self.art(frame.image.as_deref()), |head, portrait| {
+            .when_some(self.art(picture.as_deref()), |head, portrait| {
                 head.child(
                     img(portrait)
                         .size(px(if narrow_page { 40. } else { 64. }))
@@ -666,12 +1404,12 @@ impl Render for BuildsView {
                 )
             })
             .child(mark(
-                shown_frame_name(&frame),
+                item_name,
                 if narrow_page { 18. } else { 26. },
                 palette().platinum,
             ))
             .child(
-                chip("reactor", tr!("REACTOR OROKIN", "OROKIN REACTOR"), reactor).on_click(
+                chip("reactor", build.category.doubler().to_uppercase(), reactor).on_click(
                     cx.listener(move |v, _, _, cx| v.edit(cx, |build| build.reactor = !reactor)),
                 ),
             )
@@ -679,30 +1417,54 @@ impl Render for BuildsView {
                 stamp("clear-build", tr!("Vaciar build", "Clear build")).on_click(cx.listener(
                     |v, _, _, cx| {
                         v.edit(cx, |build| {
-                            *build = Build {
-                                item: build.item.clone(),
-                                reactor: build.reactor,
-                                ..Build::default()
-                            }
+                            let mut fresh = Build::new(build.category, build.item.clone());
+                            fresh.name = build.name.clone();
+                            fresh.reactor = build.reactor;
+                            *build = fresh;
                         })
                     },
                 )),
             );
-        if !frame.abilities.is_empty() && !narrow_page {
+        if let Some(frame) = &frame
+            && !frame.abilities.is_empty()
+            && !narrow_page
+        {
             head = head.child(register(
                 frame.abilities.join(" · ").to_uppercase(),
                 9.,
                 palette().platinum_deep,
             ));
         }
+        if let Some(weapon) = &weapon
+            && !narrow_page
+        {
+            head = head.child(register(
+                format!(
+                    "{} · {}",
+                    weapon.class.to_uppercase(),
+                    trf!("MAESTRÍA {}", "MASTERY {}", weapon.mastery)
+                ),
+                9.,
+                palette().platinum_deep,
+            ));
+        }
         sheet = sheet.child(head);
+        sheet = sheet.child(self.build_bar(&build, cx));
         if let Some(configs) = self.game_configs(&build.item, cx) {
             sheet = sheet.child(configs);
         }
-        sheet = sheet.child(self.recommend_panel(&data, &build, cx));
+        if !build.category.is_weapon() {
+            sheet = sheet.child(self.recommend_panel(&data, &build, cx));
+        }
         let (grid, grid_width) =
-            self.board_grid(&data, &build, &frame, capacity.as_ref(), card, columns, cx);
+            self.board_grid(&data, &build, capacity.as_ref(), card, columns, cx);
         let board_width = grid_width.max(board.min(content));
+        let arcane_slot = self
+            .arcane_slot
+            .filter(|index| usize::from(*index) < build.category.arcane_slots());
+        let shard_slot = self
+            .shard_slot
+            .filter(|_| build.category.shard_sockets() > 0);
         let mut board_column = div()
             .w(px(board_width))
             .max_w_full()
@@ -711,7 +1473,7 @@ impl Render for BuildsView {
             .flex_col()
             .gap(px(12.))
             .child(grid)
-            .child(match (self.arcane_slot, self.shard_slot) {
+            .child(match (arcane_slot, shard_slot) {
                 (Some(index), _) => self.arcane_controls(&data, index, cx),
                 (None, Some(index)) => self.shard_controls(index, cx),
                 (None, None) => self.slot_controls(&data, cx),
@@ -724,7 +1486,7 @@ impl Render for BuildsView {
             board_column = board_column.child(list);
         }
         let stats = self.stats_panel(&data, &build, board_width.min(content), cx);
-        let (library, cards) = self.library_panel(&data, &build, &frame, library_width, cx);
+        let (library, cards) = self.library_panel(&data, &build, library_width, cx);
         if side {
             // The library's cards scroll on their own, beside the board's column: siblings, not
             // nested, and both as tall as the pane.
@@ -800,6 +1562,7 @@ fn fill_from_game(build: &mut Build, game: &GameBuilds) -> bool {
         theirs.general == build.general
             && theirs.aura == build.aura
             && theirs.exilus == build.exilus
+            && theirs.stance == build.stance
     }) else {
         return false;
     };
@@ -810,4 +1573,294 @@ fn fill_from_game(build: &mut Build, game: &GameBuilds) -> bool {
     build.arcanes = arcanes;
     build.shards = shards;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: &str = "/Lotus/Powersuits/Wisp/WispPrime";
+
+    #[::core::prelude::v1::test]
+    fn old_saved_builds_load_as_warframe_builds() {
+        let saved = r#"{
+            "current": "/Lotus/Powersuits/Wisp/WispPrime",
+            "builds": {
+                "/Lotus/Powersuits/Wisp/WispPrime": {
+                    "name": "",
+                    "frame": "/Lotus/Powersuits/Wisp/WispPrime",
+                    "reactor": true,
+                    "aura": null,
+                    "exilus": null,
+                    "general": [null,null,null,null,null,null,null,null],
+                    "forma_aura": null,
+                    "forma_exilus": null,
+                    "forma_general": [null,null,null,null,null,null,null,null]
+                }
+            }
+        }"#;
+        let loaded: Saved = serde_json::from_str(saved).unwrap();
+        assert_eq!(loaded.category, Category::Warframe);
+        assert_eq!(loaded.open.as_deref(), Some(FRAME));
+        let entries = loaded.entries_of(FRAME);
+        assert_eq!(entries.len(), 1);
+        assert_ne!(entries[0].id, 0);
+        assert_eq!(entries[0].build.category, Category::Warframe);
+        assert_eq!(entries[0].build.item, FRAME);
+        assert!(entries[0].build.reactor);
+        assert_eq!(loaded.active_id(FRAME), Some(entries[0].id));
+        // The old current build is remembered for its category by id.
+        assert_eq!(
+            loaded.remembered.get(&Category::Warframe),
+            Some(&entries[0].id)
+        );
+        let again = serde_json::to_string(&loaded).unwrap();
+        let back: Saved = serde_json::from_str(&again).unwrap();
+        assert_eq!(back.open.as_deref(), Some(FRAME));
+        assert_eq!(back.entries_of(FRAME), entries);
+        assert_eq!(back.active_id(FRAME), Some(entries[0].id));
+        assert_eq!(back.category, Category::Warframe);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_broken_file_is_kept_aside_and_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let broken = b"{ not valid json";
+        fs::write(&path, broken).unwrap();
+        let (saved, error) = Saved::load(dir.path());
+        let error = error.expect("the parse error is reported");
+        assert!(error.blocks_writes());
+        let first_backup = error_backup(&error);
+        let backup = first_backup.as_ref().expect("a broken copy is kept");
+        assert!(backup.contains("builds.json.broken-"));
+        assert_eq!(fs::read(backup).unwrap(), broken);
+        // Reading again finds the same broken copy instead of making another one.
+        let (_, second) = Saved::load(dir.path());
+        match second.expect("still broken") {
+            StoreError::Broken { backup, .. } => assert_eq!(&backup, &first_backup),
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let copies = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("builds.json.broken-")
+            })
+            .count();
+        assert_eq!(copies, 1);
+        assert!(saved.builds.is_empty());
+        assert!(matches!(
+            persist(dir.path(), &saved, error.blocks_writes()),
+            Ok(false)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), broken);
+        assert!(!dir.path().join(V1_FILE).exists());
+    }
+
+    fn error_backup(error: &StoreError) -> Option<String> {
+        match error {
+            StoreError::Broken { backup, .. } => backup.clone(),
+            _ => None,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn first_new_format_save_backs_up_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let old = r#"{"current":null,"builds":{}}"#;
+        fs::write(&path, old).unwrap();
+        let (saved, error) = Saved::load(dir.path());
+        assert!(error.is_none());
+        saved.save(dir.path()).unwrap();
+        let backup = dir.path().join(V1_FILE);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), old);
+        let written = fs::read_to_string(&path).unwrap();
+        assert_ne!(written, old);
+        assert!(serde_json::from_str::<Saved>(&written).is_ok());
+        saved.save(dir.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(&backup).unwrap(),
+            old,
+            "the v1 backup is written once"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn v1_backup_only_copies_old_format_and_retries_a_partial_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let previous = r#"{"category":"warframe","active":{},"builds":{}}"#;
+        fs::write(&path, previous).unwrap();
+        let (saved, error) = Saved::load(dir.path());
+        assert!(error.is_none());
+        saved.save(dir.path()).unwrap();
+        assert!(
+            !dir.path().join(V1_FILE).exists(),
+            "a new-format file is not copied to v1"
+        );
+
+        let old = r#"{"current":null,"builds":{}}"#;
+        fs::write(&path, old).unwrap();
+        fs::write(dir.path().join(V1_FILE), "{partial").unwrap();
+        let (saved, error) = Saved::load(dir.path());
+        assert!(error.is_none());
+        saved.save(dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join(V1_FILE)).unwrap(), old);
+        assert!(!dir.path().join(format!("{V1_FILE}.tmp")).exists());
+    }
+
+    #[::core::prelude::v1::test]
+    fn several_named_builds_per_item_round_trip() {
+        let mut saved = Saved::default();
+        let item = "/Lotus/Weapons/Tenno/Melee/PrimeNikana".to_string();
+        let first = Build::new(Category::Melee, item.clone());
+        let mut second = first.clone();
+        second.name = "Crítico".to_string();
+        second.reactor = true;
+        let first_id = saved.fresh_id();
+        let second_id = saved.fresh_id();
+        let entries = vec![
+            SavedEntry {
+                id: first_id,
+                build: first.clone(),
+            },
+            SavedEntry {
+                id: second_id,
+                build: second.clone(),
+            },
+        ];
+        saved.builds.insert(item.clone(), entries.clone());
+        saved.active.insert(item.clone(), second_id);
+        saved.open = Some(item.clone());
+        saved.category = Category::Melee;
+        saved.remembered.insert(Category::Melee, second_id);
+        let json = serde_json::to_string(&saved).unwrap();
+        let mut back: Saved = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.category, Category::Melee);
+        assert_eq!(back.open.as_deref(), Some(item.as_str()));
+        assert_eq!(back.active_id(&item), Some(second_id));
+        assert_eq!(back.entries_of(&item), entries.as_slice());
+        assert_eq!(back.remembered.get(&Category::Melee), Some(&second_id));
+        assert_eq!(back.next_id, second_id + 1);
+        // Reloading again does not grow next_id.
+        let again: Saved = serde_json::from_str(&serde_json::to_string(&back).unwrap()).unwrap();
+        assert_eq!(again.next_id, second_id + 1);
+        assert_ne!(back.fresh_id(), second_id);
+    }
+
+    #[::core::prelude::v1::test]
+    fn retry_merge_keeps_in_memory_edits_with_fresh_ids_on_clash() {
+        let item = "/Lotus/Powersuits/Wisp/WispPrime".to_string();
+        let mut reloaded = Saved::default();
+        let mut disk = Build::new(Category::Warframe, item.clone());
+        disk.name = "Disco".to_string();
+        let disk_id = reloaded.fresh_id();
+        reloaded.builds.insert(
+            item.clone(),
+            vec![SavedEntry {
+                id: disk_id,
+                build: disk,
+            }],
+        );
+        reloaded.active.insert(item.clone(), disk_id);
+        reloaded.open = Some(item.clone());
+        reloaded.category = Category::Warframe;
+        reloaded.remembered.insert(Category::Warframe, disk_id);
+
+        let mut memory = Saved::default();
+        let mut edited = Build::new(Category::Warframe, item.clone());
+        edited.name = "Sesión".to_string();
+        let old_id = memory.fresh_id();
+        assert_eq!(
+            old_id, disk_id,
+            "the session id clashes with the reloaded file"
+        );
+        memory.builds.insert(
+            item.clone(),
+            vec![SavedEntry {
+                id: old_id,
+                build: edited,
+            }],
+        );
+        memory.active.insert(item.clone(), old_id);
+        memory.open = Some(item.clone());
+        memory.category = Category::Warframe;
+        memory.remembered.insert(Category::Warframe, old_id);
+
+        merge_pending(&mut reloaded, &memory);
+        let entries = reloaded.entries_of(&item);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, disk_id);
+        assert_eq!(entries[0].build.name, "Disco");
+        let session = entries
+            .iter()
+            .find(|entry| entry.build.name == "Sesión")
+            .unwrap();
+        assert_ne!(session.id, disk_id);
+        assert_eq!(reloaded.active_id(&item), Some(session.id));
+        assert_eq!(reloaded.open.as_deref(), Some(item.as_str()));
+        assert_eq!(
+            reloaded.remembered.get(&Category::Warframe),
+            Some(&session.id)
+        );
+        assert_eq!(reloaded.next_id, session.id + 1);
+    }
+
+    #[::core::prelude::v1::test]
+    fn unreadable_original_blocks_the_v1_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        fs::create_dir(&path).unwrap();
+        let error = backup_old_format(dir.path(), &path).expect_err("read failure blocks save");
+        assert!(matches!(error, StoreError::Backup(_)));
+        assert!(!dir.path().join(V1_FILE).exists());
+        assert!(matches!(
+            Saved::default().save(dir.path()),
+            Err(StoreError::Backup(_))
+        ));
+        assert!(path.is_dir());
+        assert!(!dir.path().join(format!("{FILE}.tmp")).exists());
+    }
+
+    #[::core::prelude::v1::test]
+    fn legacy_active_index_migrates_to_the_build_id() {
+        let saved = r#"{
+            "category": "melee",
+            "open": "/Lotus/Weapons/Tenno/Melee/PrimeNikana",
+            "active": {"/Lotus/Weapons/Tenno/Melee/PrimeNikana": 1},
+            "remembered": {"melee": "/Lotus/Weapons/Tenno/Melee/PrimeNikana"},
+            "builds": {"/Lotus/Weapons/Tenno/Melee/PrimeNikana": [
+                {"name": "A", "frame": "/Lotus/Weapons/Tenno/Melee/PrimeNikana", "reactor": false,
+                 "aura": null, "exilus": null,
+                 "general": [null,null,null,null,null,null,null,null],
+                 "forma_aura": null, "forma_exilus": null,
+                 "forma_general": [null,null,null,null,null,null,null,null],
+                 "category": "melee"},
+                {"name": "B", "frame": "/Lotus/Weapons/Tenno/Melee/PrimeNikana", "reactor": false,
+                 "aura": null, "exilus": null,
+                 "general": [null,null,null,null,null,null,null,null],
+                 "forma_aura": null, "forma_exilus": null,
+                 "forma_general": [null,null,null,null,null,null,null,null],
+                 "category": "melee"}
+            ]}
+        }"#;
+        let loaded: Saved = serde_json::from_str(saved).unwrap();
+        let item = "/Lotus/Weapons/Tenno/Melee/PrimeNikana";
+        let entries = loaded.entries_of(item);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].build.name, "A");
+        assert_eq!(entries[1].build.name, "B");
+        assert_eq!(loaded.active_id(item), Some(entries[1].id));
+        assert_eq!(
+            loaded.remembered.get(&Category::Melee),
+            Some(&entries[1].id),
+            "an old remembered item becomes its active build id"
+        );
+        assert_eq!(loaded.next_id, entries[1].id + 1);
+    }
 }

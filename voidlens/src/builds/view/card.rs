@@ -64,8 +64,6 @@ pub(super) struct Dragged {
     pub(super) rank: u8,
     pub(super) name: String,
     pub(super) rarity: String,
-    pub(super) aura: bool,
-    pub(super) exilus: bool,
     pub(super) position: Point<Pixels>,
 }
 
@@ -77,10 +75,68 @@ impl Dragged {
             rank,
             name: shown_name(&module.unique, &module.name),
             rarity: module.rarity.clone(),
-            aura: module.aura,
-            exilus: module.exilus,
             position: Point::default(),
         }
+    }
+}
+
+/// The canonical family of a mod's name: a normal mod and its Primed, Archon, Flawed, Umbral,
+/// Galvanized, Amalgam or Sacrificial variant cannot be equipped together. Kept in step with
+/// `calc`'s duplicate rule so the board rejects a duplicate before it reaches the issue list.
+pub(super) fn variant_family(name: &str) -> String {
+    let stripped = [
+        "Primed ",
+        "Flawed ",
+        "Archon ",
+        "Umbral ",
+        "Galvanized ",
+        "Amalgam ",
+        "Sacrificial ",
+    ]
+    .iter()
+    .find_map(|prefix| name.strip_prefix(prefix))
+    .unwrap_or(name);
+    let stripped = if name.starts_with("Umbral ") && stripped == "Fiber" {
+        "Steel Fiber"
+    } else {
+        stripped
+    };
+    stripped.to_ascii_lowercase()
+}
+
+/// How a mod's polarity relates to the slot it is in, following `calc`'s rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PolarityMatch {
+    Match,
+    Mismatch,
+    Neutral,
+}
+
+pub(super) fn polarity_match(module: Option<Polarity>, slot: Option<Polarity>) -> PolarityMatch {
+    let (Some(module), Some(slot)) = (module, slot) else {
+        return PolarityMatch::Neutral;
+    };
+    if module == slot {
+        return PolarityMatch::Match;
+    }
+    match (module, slot) {
+        // An Omni Forma slot halves any polarity except Umbra, which it leaves neutral.
+        (_, Polarity::Universal) => {
+            if module == Polarity::Umbra {
+                PolarityMatch::Neutral
+            } else {
+                PolarityMatch::Match
+            }
+        }
+        // A Universal mod matches any slot except Umbra.
+        (Polarity::Universal, _) => {
+            if slot == Polarity::Umbra {
+                PolarityMatch::Mismatch
+            } else {
+                PolarityMatch::Match
+            }
+        }
+        _ => PolarityMatch::Mismatch,
     }
 }
 
@@ -130,14 +186,71 @@ fn pips(rank: u8, max: u8) -> Div {
     row
 }
 
-/// The face every mod shows, in a slot and in the library: polarity and cost on top, the name,
-/// its first effect, and the rank pips. Narrow windows drop the art strip and the effect line,
-/// keeping a slim bar with the polarity and the cost.
+/// Rank pips with a tighter gap for a narrow card, where ten pips and the rank text share 92px.
+fn tight_pips(rank: u8, max: u8) -> Div {
+    let mut row = div().flex().gap(px(1.)).justify_center();
+    for index in 0..max {
+        row = row.child(div().size(px(5.)).bg(rgb(if index < rank {
+            palette().gold
+        } else {
+            palette().rule_control
+        })));
+    }
+    row
+}
+
+/// The rank pips with the rank spelled out (`R5/10`) so it reads at a glance.
+fn rank_row(rank: u8, max: u8, compact: bool) -> Div {
+    let rank = rank.min(max);
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(if compact { 3. } else { 4. }))
+        .child(if compact {
+            tight_pips(rank, max)
+        } else {
+            pips(rank, max)
+        })
+        .child(register(
+            format!("R{rank}/{max}"),
+            if compact { 6. } else { 7. },
+            palette().platinum_deep,
+        ))
+}
+
+/// The small mark beside the cost saying how the mod's polarity meets the slot's: a match halves
+/// the drain (or doubles an aura or stance's capacity), a mismatch raises it, and neutral changes
+/// nothing.
+fn match_mark(relation: PolarityMatch, bonus: bool, on_art: bool) -> AnyElement {
+    let (label, color) = match (relation, bonus) {
+        (PolarityMatch::Match, true) => ("×2", palette().gold),
+        (PolarityMatch::Match, false) => ("½", palette().gold),
+        (PolarityMatch::Mismatch, true) => ("×0.8", palette().oxblood),
+        (PolarityMatch::Mismatch, false) => ("+25%", palette().oxblood),
+        (PolarityMatch::Neutral, _) => (
+            "—",
+            if on_art {
+                0xf5f2e6
+            } else {
+                palette().platinum_deep
+            },
+        ),
+    };
+    register(label, 7., color).into_any_element()
+}
+
+/// The face every mod shows, in a slot and in the library: polarity, polarity match and cost on
+/// top, the name, its first effect, and the rank pips with its rank. Narrow windows drop the art
+/// strip and the effect line, keeping a slim bar with the polarity, the match and the cost.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn face(
     module: &ModDef,
     rank: u8,
     polarity: AnyElement,
     cost: String,
+    relation: PolarityMatch,
+    bonus: bool,
     width: f32,
     art: Option<Arc<Image>>,
     compact: bool,
@@ -169,6 +282,7 @@ pub(super) fn face(
                     .px(px(5.))
                     .bg(rgb(palette().raised))
                     .child(polarity)
+                    .child(match_mark(relation, bonus, false))
                     .child(register(cost, 10., palette().gold)),
             )
             .child(
@@ -184,10 +298,10 @@ pub(super) fn face(
                             .child(mark(name, 11., palette().platinum)),
                     ),
             )
-            .child(pips(rank, module.max_rank));
+            .child(rank_row(rank, module.max_rank, true));
     }
-    // The art fills the top of the card, as the game's mod cards show it, with the polarity and
-    // the cost over its corners.
+    // The art fills the top of the card, as the game's mod cards show it, with the polarity, the
+    // match and the cost over its top edge.
     let picture = div()
         .relative()
         .w_full()
@@ -218,6 +332,7 @@ pub(super) fn face(
                 .bg(rgba(0x00000099))
                 .items_center()
                 .child(polarity)
+                .child(match_mark(relation, bonus, true))
                 .child(register(cost, 10., palette().gold)),
         );
     div()
@@ -252,7 +367,7 @@ pub(super) fn face(
                         .child(register(line, 7., palette().platinum_deep)),
                 ),
         )
-        .child(pips(rank, module.max_rank))
+        .child(rank_row(rank, module.max_rank, false))
 }
 
 /// Whether the editor computes anything of an arcane at its max rank.
