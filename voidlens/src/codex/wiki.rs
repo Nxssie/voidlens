@@ -120,12 +120,11 @@ fn section_named(text: &str, names: &[&str]) -> Vec<String> {
     }) {
         return Vec::new();
     }
+    let body: Vec<&str> = lines.take_while(|line| heading(line).is_none()).collect();
+    let body = blocks(&body.join("\n"));
     let mut kept = Vec::new();
     let mut in_table = 0usize;
-    for line in lines {
-        if heading(line).is_some() {
-            break;
-        }
+    for line in body.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("{|") {
             in_table += 1;
@@ -151,7 +150,102 @@ fn section_named(text: &str, names: &[&str]) -> Vec<String> {
     kept
 }
 
-/// Wiki markup to plain text: templates to their first argument, links to their label.
+/// Templates written over several lines (`{{BuildRequire\n|build1= ...}}`, infoboxes, drop
+/// tables) are data, not prose: read line by line they would show as raw `|key=value` lines. The
+/// crafting cost becomes one readable line; any other block template is dropped.
+fn blocks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let Some(len) = template_len(&rest[start..]) else {
+            break;
+        };
+        let template = &rest[start..start + len];
+        out.push_str(&rest[..start]);
+        if template.contains('\n') {
+            if let Some(line) = crafting(template) {
+                out.push('\n');
+                out.push_str(&line);
+                out.push('\n');
+            }
+        } else {
+            out.push_str(template);
+        }
+        rest = &rest[start + len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The length of the balanced `{{...}}` at the start of `text`, nested templates included.
+fn template_len(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut at = 0;
+    while at + 1 < bytes.len() {
+        match &bytes[at..at + 2] {
+            b"{{" => {
+                depth += 1;
+                at += 2;
+            }
+            b"}}" => {
+                depth -= 1;
+                at += 2;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+/// A `{{BuildRequire}}` block as one line: `Crafting: 15,000 Credits, 50,000 Alloy Plate, ...`.
+/// Kept in English, as the rest of the wiki text.
+fn crafting(template: &str) -> Option<String> {
+    let inner = template.strip_prefix("{{")?.strip_suffix("}}")?;
+    let mut parts = inner.split('|');
+    if !parts.next()?.trim().eq_ignore_ascii_case("BuildRequire") {
+        return None;
+    }
+    let fields: Vec<(String, String)> = parts
+        .filter_map(|part| {
+            let (key, value) = part.split_once('=')?;
+            Some((key.trim().to_ascii_lowercase(), plain(value)))
+        })
+        .collect();
+    let field = |key: &str| {
+        fields
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+            .filter(|value| !value.is_empty())
+    };
+    let mut costs = Vec::new();
+    if let Some(credits) = field("buildcredits") {
+        costs.push(format!("{credits} Credits"));
+    }
+    for index in 1..=6 {
+        if let Some(item) = field(&format!("build{index}")) {
+            match field(&format!("build{index}amount")) {
+                Some(amount) => costs.push(format!("{amount} {item}")),
+                None => costs.push(item.to_string()),
+            }
+        }
+    }
+    if costs.is_empty() {
+        return None;
+    }
+    let mut line = format!("Crafting: {}", costs.join(", "));
+    if let Some(hours) = field("buildtime") {
+        line.push_str(&format!(" · {hours} h"));
+    }
+    Some(line)
+}
+
+/// Wiki markup to plain text: templates to their first argument, links to their label. Cost
+/// templates keep their unit: `{{pc|10}}` reads `10 Platinum`.
 pub fn plain(text: &str) -> String {
     static REF: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?s)<ref[^>]*/>|<ref[^>]*>.*?</ref>|<!--.*?-->").unwrap());
@@ -171,16 +265,44 @@ pub fn plain(text: &str) -> String {
     while TEMPLATE.is_match(&text) {
         text = TEMPLATE
             .replace_all(&text, |caps: &regex::Captures| {
-                caps[1]
-                    .split('|')
-                    .skip(1)
+                let mut args = caps[1].split('|');
+                let name = args.next().unwrap_or("").trim().to_ascii_lowercase();
+                let value = args
                     .find(|arg| !arg.contains('='))
                     .unwrap_or("")
                     .trim()
-                    .to_string()
+                    .to_string();
+                let unit = match name.as_str() {
+                    "pc" => "Platinum",
+                    "cc" => "Credits",
+                    "dc" => "Ducats",
+                    "ec" => "Endo",
+                    "sc" => "Standing",
+                    _ => return value,
+                };
+                if value.is_empty() {
+                    unit.to_string()
+                } else {
+                    format!("{value} {unit}")
+                }
             })
             .into_owned();
     }
+    // `for {{sc|2,500}} standing` would read `2,500 Standing standing`.
+    static DOUBLED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(Platinum|Credits|Ducats|Endo|Standing) (platinum|credits|ducats|endo|standing)\b")
+            .unwrap()
+    });
+    text = DOUBLED
+        .replace_all(&text, |caps: &regex::Captures| {
+            if caps[1].eq_ignore_ascii_case(&caps[2]) {
+                // Keep the page's own word.
+                caps[2].to_string()
+            } else {
+                caps[0].to_string()
+            }
+        })
+        .into_owned();
     text = LABELLED.replace_all(&text, "$1").into_owned();
     text = LINK.replace_all(&text, "$1").into_owned();
     text = EXTERNAL.replace_all(&text, "$1").into_owned();
@@ -213,6 +335,44 @@ The {{Resource|Voidplume Quill}} is an uncommon resource.
 ==Item Checklist==
 * not this
 "#;
+
+    const CELL: &str = r#"==Acquisition==
+===Market===
+{{Quote|By purchasing this item you can directly exchange {{pc|10}} for 1 Orokin Cell.|In-Game Description}}
+Orokin Cells can be purchased directly from the market for {{pc|10}}, or as a reusable blueprint for {{pc|100}}.
+{{BuildRequire
+|buildcredits= 15,000
+|build1= Alloy Plate
+|build1amount=50,000
+|build2= Nano Spores
+|build2amount=50,000
+|build3= Salvage
+|build3amount=25,000
+|build4= 
+|build4amount=
+|buildtime=1
+|buildrush=2
+|blueprint=100
+|blueprintunit=Platinum
+|market=10
+}}
+{{DropLocations
+|Orokin Cell
+}}
+==Notes==
+"#;
+
+    #[test]
+    fn block_templates_do_not_leak_as_raw_lines() {
+        assert_eq!(
+            section(CELL),
+            [
+                "By purchasing this item you can directly exchange 10 Platinum for 1 Orokin Cell.",
+                "Orokin Cells can be purchased directly from the market for 10 Platinum, or as a reusable blueprint for 100 Platinum.",
+                "Crafting: 15,000 Credits, 50,000 Alloy Plate, 50,000 Nano Spores, 25,000 Salvage · 1 h",
+            ]
+        );
+    }
 
     #[test]
     fn acquisition_reads_as_plain_lines() {
