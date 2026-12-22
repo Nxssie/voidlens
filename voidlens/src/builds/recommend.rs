@@ -11,9 +11,9 @@
 //! mods such as Adaptation have no computed effect, so the recommendation keeps every mod already
 //! in the build and only fills the free slots: put those first, then complete the rest.
 
-use super::{Build, BuildData, ModDef, SlotId, Slotted, calc};
+use super::{Build, BuildData, ModDef, SlotId, Slotted, calc, compat};
 use crate::rivens::overframe;
-use anyhow::{Context, Result};
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -118,10 +118,36 @@ fn target_of(stats: &Value) -> Option<Target> {
     })
 }
 
+/// Why a frame's community builds could not be read; worded in the app's language at render.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommunityError {
+    /// Overframe has no builds for this frame, kept by its English name.
+    NoBuilds(String),
+    /// Any other read or parse failure, as the error library words it.
+    Other(String),
+}
+
+impl std::fmt::Display for CommunityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoBuilds(frame) => write!(f, "Overframe has no builds for {frame}"),
+            Self::Other(error) => f.write_str(error),
+        }
+    }
+}
+
+impl std::error::Error for CommunityError {}
+
+impl From<anyhow::Error> for CommunityError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Other(format!("{error:#}"))
+    }
+}
+
 /// The frame's most voted builds: one list request, then up to `DETAILS` build pages for their
 /// stats. Only builds whose URL names exactly this frame count, so `Wisp` never picks up
 /// `Wisp Prime`. Sends Overframe the frame's name and nothing else.
-pub fn fetch(frame: &str) -> Result<Community> {
+pub fn fetch(frame: &str) -> Result<Community, CommunityError> {
     let client = overframe::client()?;
     let want = overframe::slug(frame);
     let list = overframe::get(
@@ -158,7 +184,9 @@ pub fn fetch(frame: &str) -> Result<Community> {
             });
         }
     }
-    anyhow::ensure!(!builds.is_empty(), "Overframe no tiene builds de {frame}");
+    if builds.is_empty() {
+        return Err(CommunityError::NoBuilds(frame.to_owned()));
+    }
     Ok(Community {
         fetched: now(),
         builds,
@@ -174,7 +202,7 @@ fn read_cache(dir: &Path) -> HashMap<String, Community> {
 
 /// The frame's community builds from the week-old cache, else from Overframe, kept for next time.
 /// A failed read falls back to a stale copy rather than to nothing.
-pub fn community(dir: &Path, frame: &str) -> Result<Community> {
+pub fn community(dir: &Path, frame: &str) -> Result<Community, CommunityError> {
     let mut cache = read_cache(dir);
     if let Some(kept) = cache.get(frame)
         && now().saturating_sub(kept.fetched) < MAX_AGE
@@ -227,6 +255,7 @@ fn place(build: &mut Build, slot: SlotId) -> &mut Option<Slotted> {
     match slot {
         SlotId::Aura => &mut build.aura,
         SlotId::Exilus => &mut build.exilus,
+        SlotId::Stance => &mut build.stance,
         SlotId::General(index) => &mut build.general[index as usize],
     }
 }
@@ -261,14 +290,31 @@ impl WeaponKind {
         })
     }
 
-    /// The aura that adds damage to this class, by its name in the mod data, and how to say so.
-    fn aura(self) -> (&'static str, &'static str) {
+    /// The aura that adds damage to this class, by its name in the mod data.
+    fn aura(self) -> &'static str {
         match self {
-            Self::Rifle => ("Rifle Amp", "más daño para tu primaria"),
-            Self::Sniper => ("Dead Eye", "más daño para tu francotirador"),
-            Self::Shotgun => ("Shotgun Amp", "más daño para tu escopeta"),
-            Self::Pistol => ("Pistol Amp", "más daño para tu secundaria"),
-            Self::Melee => ("Steel Charge", "más daño cuerpo a cuerpo"),
+            Self::Rifle => "Rifle Amp",
+            Self::Sniper => "Dead Eye",
+            Self::Shotgun => "Shotgun Amp",
+            Self::Pistol => "Pistol Amp",
+            Self::Melee => "Steel Charge",
+        }
+    }
+
+    /// Why this class wants its aura, in the app's language.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Rifle => tr!("más daño para tu primaria", "more damage for your primary"),
+            Self::Sniper => tr!(
+                "más daño para tu francotirador",
+                "more damage for your sniper"
+            ),
+            Self::Shotgun => tr!("más daño para tu escopeta", "more damage for your shotgun"),
+            Self::Pistol => tr!(
+                "más daño para tu secundaria",
+                "more damage for your secondary"
+            ),
+            Self::Melee => tr!("más daño cuerpo a cuerpo", "more damage in melee"),
         }
     }
 }
@@ -300,6 +346,25 @@ pub fn weapon_kinds(dir: &Path, paths: &[String]) -> HashMap<String, WeaponKind>
         .collect()
 }
 
+/// Why the recommendation picked an aura, kept typed and worded at render.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuraWhy {
+    /// The aura adds damage to weapons of this class.
+    Weapon(WeaponKind),
+    /// Corrosive Projection reduces enemy armor for the whole arsenal.
+    CorrosiveProjection,
+}
+
+/// The aura chosen and why, kept typed and worded at render.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuraReason {
+    /// The aura mod's `unique`, to draw its name in the app's language.
+    pub module: String,
+    /// The aura's English name, when the translation is missing.
+    pub name: String,
+    pub why: AuraWhy,
+}
+
 /// What the recommendation changed and why, for the panel that offers it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Proposal {
@@ -308,7 +373,7 @@ pub struct Proposal {
     /// The slots it filled, in order.
     pub added: Vec<SlotId>,
     /// Why the aura, when it chose one.
-    pub aura_reason: Option<String>,
+    pub aura_reason: Option<AuraReason>,
 }
 
 /// Fill `base`'s free slots towards `target`, keeping every mod already in it. `usable` says which
@@ -321,18 +386,10 @@ pub fn complete(
     usable: &dyn Fn(&ModDef) -> bool,
     weapons: &[WeaponKind],
 ) -> Proposal {
-    let frame = data.frame(&base.frame);
-    let base_name = frame.map_or("", |frame| {
-        frame
-            .name
-            .trim_end_matches(" Prime")
-            .trim_end_matches(" Umbra")
-    });
-    let for_frame = |module: &ModDef| {
-        module
-            .only_for
-            .as_deref()
-            .is_none_or(|only| only == base_name)
+    let frame = data.frame(&base.item);
+    let for_frame = |module: &ModDef| match frame {
+        Some(frame) => compat::fits_frame(module, frame),
+        None => module.only_for.is_none(),
     };
     let mut build = base.clone();
     let mut added = Vec::new();
@@ -340,11 +397,11 @@ pub fn complete(
     // The aura first: its capacity bonus decides what else fits.
     let mut aura_reason = None;
     if build.aura.is_none() {
-        let mut picks: Vec<(&ModDef, String)> = Vec::new();
-        for kind in weapons {
-            let (name, why) = kind.aura();
+        let mut picks: Vec<(&ModDef, AuraWhy)> = Vec::new();
+        for &kind in weapons {
+            let name = kind.aura();
             if let Some(module) = data.mods.iter().find(|m| m.aura && m.name == name) {
-                picks.push((module, why.to_owned()));
+                picks.push((module, AuraWhy::Weapon(kind)));
             }
         }
         if let Some(module) = data
@@ -352,10 +409,7 @@ pub fn complete(
             .iter()
             .find(|m| m.aura && m.name == "Corrosive Projection")
         {
-            picks.push((
-                module,
-                "reduce la armadura enemiga para todo tu arsenal".into(),
-            ));
+            picks.push((module, AuraWhy::CorrosiveProjection));
         }
         for (module, why) in picks {
             if !usable(module) {
@@ -369,7 +423,11 @@ pub fn complete(
             if valid(&trial, data) {
                 build = trial;
                 added.push(SlotId::Aura);
-                aura_reason = Some(format!("{}: {why}", module.name));
+                aura_reason = Some(AuraReason {
+                    module: module.unique.clone(),
+                    name: module.name.clone(),
+                    why,
+                });
                 break;
             }
         }
@@ -492,7 +550,7 @@ mod tests {
 
     fn empty() -> Build {
         Build {
-            frame: "excal".into(),
+            item: "excal".into(),
             reactor: true,
             ..Build::default()
         }
@@ -556,12 +614,9 @@ mod tests {
         let data = fixture();
         let proposal = complete(&data, &empty(), &target(1., 1., 1.), &|_| true, &[]);
         assert_eq!(proposal.added.first(), Some(&SlotId::Aura));
-        assert!(
-            proposal
-                .aura_reason
-                .unwrap()
-                .starts_with("Corrosive Projection")
-        );
+        let reason = proposal.aura_reason.expect("an aura reason");
+        assert_eq!(reason.name, "Corrosive Projection");
+        assert_eq!(reason.why, AuraWhy::CorrosiveProjection);
     }
 
     #[test]
@@ -594,7 +649,7 @@ mod tests {
         let target = community.consensus().unwrap();
         println!("consensus {target:?}");
         let base = Build {
-            frame: frame.unique.clone(),
+            item: frame.unique.clone(),
             reactor: true,
             ..Build::default()
         };

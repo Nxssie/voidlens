@@ -123,7 +123,10 @@ fn relics(dir: &Path) -> Result<Arc<RelicRewardIndex>> {
         }
         result = Some(index)
     }
-    let index = Arc::new(result.context("Catálogo de reliquias no disponible")?);
+    let index = Arc::new(result.context(tr!(
+        "Catálogo de reliquias no disponible",
+        "Relic catalog unavailable"
+    ))?);
 
     Ok(index)
 }

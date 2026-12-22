@@ -31,12 +31,12 @@ impl Color {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Crimson => "CARMESÍ",
-            Self::Amber => "ÁMBAR",
-            Self::Azure => "AZUR",
-            Self::Emerald => "ESMERALDA",
-            Self::Topaz => "TOPACIO",
-            Self::Violet => "VIOLETA",
+            Self::Crimson => tr!("CARMESÍ", "CRIMSON"),
+            Self::Amber => tr!("ÁMBAR", "AMBER"),
+            Self::Azure => tr!("AZUR", "AZURE"),
+            Self::Emerald => tr!("ESMERALDA", "EMERALD"),
+            Self::Topaz => tr!("TOPACIO", "TOPAZ"),
+            Self::Violet => tr!("VIOLETA", "VIOLET"),
         }
     }
 
@@ -57,8 +57,10 @@ impl Color {
 pub struct Shard {
     pub stem: &'static str,
     pub color: Color,
-    /// What it does, with `{}` where the value goes.
+    /// What it does in Spanish, with `{}` where the value goes.
     pub text: &'static str,
+    /// What it does in English, with `{}` where the value goes.
+    pub text_en: &'static str,
     /// The untauforged value, as `text` shows it.
     pub value: f32,
     /// What it adds to the build's stats: ability stats as fractions, survivability flat.
@@ -69,6 +71,7 @@ const fn shard(
     stem: &'static str,
     color: Color,
     text: &'static str,
+    text_en: &'static str,
     value: f32,
     stat: Option<Stat>,
 ) -> Shard {
@@ -76,6 +79,7 @@ const fn shard(
         stem,
         color,
         text,
+        text_en,
         value,
         stat,
     }
@@ -86,6 +90,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeAbilityStrength",
         Color::Crimson,
         "+{}% Fuerza de habilidad",
+        "+{}% Ability Strength",
         10.,
         Some(Stat::AbilityStrength),
     ),
@@ -93,6 +98,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeAbilityDuration",
         Color::Crimson,
         "+{}% Duración de habilidad",
+        "+{}% Ability Duration",
         10.,
         Some(Stat::AbilityDuration),
     ),
@@ -100,6 +106,7 @@ pub const SHARDS: &[Shard] = &[
         "MeleeCritDamage",
         Color::Crimson,
         "+{}% Daño crítico cuerpo a cuerpo",
+        "+{}% Melee Critical Damage",
         25.,
         None,
     ),
@@ -107,6 +114,7 @@ pub const SHARDS: &[Shard] = &[
         "PrimaryStatusChance",
         Color::Crimson,
         "+{}% Probabilidad de estado primaria",
+        "+{}% Primary Status Chance",
         25.,
         None,
     ),
@@ -114,6 +122,7 @@ pub const SHARDS: &[Shard] = &[
         "SecondaryCritChance",
         Color::Crimson,
         "+{}% Probabilidad crítica secundaria",
+        "+{}% Secondary Critical Chance",
         25.,
         None,
     ),
@@ -121,6 +130,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeCastingSpeed",
         Color::Amber,
         "+{}% Velocidad de lanzamiento",
+        "+{}% Casting Speed",
         25.,
         Some(Stat::CastingSpeed),
     ),
@@ -128,6 +138,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeStartingEnergy",
         Color::Amber,
         "+{}% de la energía máxima al aparecer",
+        "+{}% Energy on Spawn",
         30.,
         None,
     ),
@@ -135,6 +146,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeGlobeEffectHealth",
         Color::Amber,
         "+{}% Efecto de los orbes de salud",
+        "+{}% Health Orb Effect",
         100.,
         None,
     ),
@@ -142,6 +154,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeGlobeEffectEnergy",
         Color::Amber,
         "+{}% Efecto de los orbes de energía",
+        "+{}% Energy Orb Effect",
         50.,
         None,
     ),
@@ -149,6 +162,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeParkourVelocity",
         Color::Amber,
         "+{}% Velocidad de parkour",
+        "+{}% Parkour Velocity",
         15.,
         None,
     ),
@@ -156,6 +170,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeHealthMax",
         Color::Azure,
         "+{} Salud máxima",
+        "+{} Max Health",
         150.,
         Some(Stat::Health),
     ),
@@ -163,6 +178,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeShieldMax",
         Color::Azure,
         "+{} Escudos",
+        "+{} Shields",
         150.,
         Some(Stat::Shield),
     ),
@@ -170,6 +186,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeEnergyMax",
         Color::Azure,
         "+{} Energía máxima",
+        "+{} Max Energy",
         50.,
         Some(Stat::Energy),
     ),
@@ -177,6 +194,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeArmourMax",
         Color::Azure,
         "+{} Armadura",
+        "+{} Armor",
         150.,
         Some(Stat::Armor),
     ),
@@ -184,6 +202,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeRegen",
         Color::Azure,
         "+{} Salud regenerada por segundo",
+        "+{} Health Regenerated per Second",
         5.,
         None,
     ),
@@ -191,6 +210,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeToxinDamage",
         Color::Emerald,
         "+{}% Daño del estado tóxico",
+        "+{}% Toxin Status Damage",
         30.,
         None,
     ),
@@ -198,6 +218,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeToxinHeal",
         Color::Emerald,
         "+{} Salud por cada daño de estado tóxico",
+        "+{} Health per Toxin Status Damage",
         2.,
         None,
     ),
@@ -205,6 +226,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeCorrosiveDamageBoost",
         Color::Emerald,
         "+{}% Daño de habilidad contra enemigos con corrosión",
+        "+{}% Ability Damage against Enemies with Corrosion",
         10.,
         None,
     ),
@@ -212,6 +234,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeCorrosiveStack",
         Color::Emerald,
         "+{} Acumulaciones máximas de corrosión",
+        "+{} Max Corrosive Stacks",
         2.,
         None,
     ),
@@ -219,6 +242,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeHPBoostFromImpact",
         Color::Topaz,
         "+{} Salud máxima por baja con explosión (hasta 300)",
+        "+{} Max Health per Blast Kill (up to 300)",
         1.,
         None,
     ),
@@ -226,6 +250,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeBlastProc",
         Color::Topaz,
         "+{} Escudos por baja con explosión",
+        "+{} Shields per Blast Kill",
         5.,
         None,
     ),
@@ -233,6 +258,7 @@ pub const SHARDS: &[Shard] = &[
         "WeaponCritBoostFromHeat",
         Color::Topaz,
         "+{}% Probabilidad crítica secundaria por baja con calor",
+        "+{}% Secondary Critical Chance per Heat Kill",
         1.,
         None,
     ),
@@ -240,6 +266,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeRadiationDamageBoost",
         Color::Topaz,
         "+{}% Daño de habilidad contra enemigos con radiación",
+        "+{}% Ability Damage against Enemies with Radiation",
         10.,
         None,
     ),
@@ -247,6 +274,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeElectricDamageBoost",
         Color::Violet,
         "+{}% Daño de habilidad contra enemigos con electricidad",
+        "+{}% Ability Damage against Enemies with Electricity",
         10.,
         None,
     ),
@@ -254,6 +282,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeElectricDamage",
         Color::Violet,
         "+{}% Daño eléctrico primario",
+        "+{}% Primary Electricity Damage",
         30.,
         None,
     ),
@@ -261,6 +290,7 @@ pub const SHARDS: &[Shard] = &[
         "WarframeCritDamageBoost",
         Color::Violet,
         "+{}% Daño crítico cuerpo a cuerpo, doble con más de 500 de energía",
+        "+{}% Melee Critical Damage, doubled above 500 Energy",
         25.,
         None,
     ),
@@ -268,6 +298,7 @@ pub const SHARDS: &[Shard] = &[
         "Equilibrium",
         Color::Violet,
         "Los orbes de salud dan +{}% de energía y viceversa",
+        "Health Orbs grant +{}% Energy and vice versa",
         20.,
         None,
     ),
@@ -309,9 +340,9 @@ impl Shard {
         let shown = if amount.fract() == 0. {
             format!("{amount:.0}")
         } else {
-            format!("{amount}")
+            crate::i18n::decimal(format!("{amount}"))
         };
-        self.text.replace("{}", &shown)
+        tr!(self.text, self.text_en).replace("{}", &shown)
     }
 
     /// What it adds to the stats: ability stats as fractions, survivability as flat amounts.

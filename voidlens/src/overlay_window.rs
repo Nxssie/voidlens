@@ -196,7 +196,11 @@ fn slip(card: &Card, demo: bool, top_plat: bool, top_ducat: bool, compact: bool)
         .overflow_hidden();
     if uncertain {
         marks = marks.child(hallmark(
-            format!("DUDOSA · {} %", (card.confidence * 100.).round() as u32),
+            trf!(
+                "DUDOSA · {} %",
+                "UNCERTAIN · {} %",
+                (card.confidence * 100.).round() as u32
+            ),
             p.oxblood,
             rgb(p.raised),
         ));
@@ -224,17 +228,26 @@ fn slip(card: &Card, demo: bool, top_plat: bool, top_ducat: bool, compact: bool)
             }
             None => marks.child(register("—", 9., p.platinum_deep)),
         },
-        (None, Some(0)) => marks.child(hallmark("NO LA TIENES", p.platinum_deep, rgb(p.plate))),
+        (None, Some(0)) => marks.child(hallmark(
+            tr!("NO LA TIENES", "YOU DON'T HAVE IT"),
+            p.platinum_deep,
+            rgb(p.plate),
+        )),
         (None, Some(copies)) => marks.child(hallmark(
-            format!("TIENES ×{copies}"),
+            trf!("TIENES ×{copies}", "YOU HAVE ×{copies}"),
             p.platinum,
             rgb(p.raised),
         )),
         (None, None) => marks,
     };
     if demo {
-        marks = marks.child(hallmark("PRUEBA", p.platinum_dim, rgb(p.raised)));
+        marks = marks.child(hallmark(
+            tr!("PRUEBA", "DEMO"),
+            p.platinum_dim,
+            rgb(p.raised),
+        ));
     }
+    let display_name = crate::names::item(&card.name);
     let style = current();
     let name = div()
         .font_family(if style == Theme::Orokin {
@@ -256,9 +269,9 @@ fn slip(card: &Card, demo: bool, top_plat: bool, top_ducat: bool, compact: bool)
             title.text_center().text_color(rgb(p.gold))
         })
         .child(if style == Theme::Tenno {
-            card.name.to_uppercase()
+            display_name.to_uppercase()
         } else {
-            card.name.clone()
+            display_name
         });
     let prices = div()
         .flex()
@@ -319,16 +332,16 @@ fn metal(currency: Currency, value: Option<u32>, leader: bool, compact: bool) ->
     let (icon, label, ink) = match currency {
         Currency::Platinum { live } => (
             PLATINUM_MARK.clone(),
-            "PLATINO",
+            tr!("PLATINO", "PLATINUM"),
             if live { p.platinum } else { p.platinum_dim },
         ),
-        Currency::Ducats => (DUCAT_MARK.clone(), "DUCADOS", p.gold),
+        Currency::Ducats => (DUCAT_MARK.clone(), tr!("DUCADOS", "DUCATS"), p.gold),
     };
     let text = value
         .filter(|n| *n > 0)
         .map_or_else(|| "—".into(), |n| n.to_string());
     let caption = if leader {
-        format!("MÁS {label}")
+        trf!("MÁS {label}", "MOST {label}")
     } else {
         label.to_owned()
     };

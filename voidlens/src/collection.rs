@@ -14,10 +14,10 @@ use crate::{
     pool_window::{self, PoolSlip},
     relics_view::RelicsView,
     reward_set,
-    settings::{ALWAYS_OFF, Access},
+    settings::{Access, always_off},
     settings_view::{SettingsEvent, SettingsView},
     store, thumbs, updater,
-    watcher::{self, Message},
+    watcher::{self, Idle, Message, StatusKind},
 };
 use gpui::{prelude::*, *};
 use std::{
@@ -39,6 +39,208 @@ use warframe_domain::{Category, MasteryMark};
 const LOWEST_FRESH: Duration = Duration::from_secs(5 * 60);
 /// Pieces per page before the first render measures the window.
 const PAGE: usize = 8;
+
+/// What the collection's header says the log follower is doing, drawn in the active language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Monitor {
+    PreparingReader,
+    Idle(Idle),
+    Activity(StatusKind),
+    Rewards {
+        cards: usize,
+        live: usize,
+    },
+    PreparingDemo,
+    ReaderUnavailable,
+    OverlayUnavailable(String),
+    ClickThroughFailed,
+    OverlayClosed,
+    /// A line written elsewhere (the Ducat Kiosk), drawn as it comes.
+    External(String),
+}
+
+#[derive(Clone, Copy)]
+enum Tone {
+    Working,
+    Problem,
+    ReaderOff,
+    Listening,
+    Waiting,
+}
+
+impl Monitor {
+    pub fn text(&self) -> String {
+        match self {
+            Self::PreparingReader => tr!("Preparando lector…", "Preparing reader…").to_owned(),
+            Self::Idle(idle) => idle.text().to_owned(),
+            Self::Activity(kind) => kind.text(),
+            Self::Rewards { cards, live } => trf!(
+                "{cards} recompensas · {live} en vivo",
+                "{cards} rewards · {live} live"
+            ),
+            Self::PreparingDemo => tr!("Preparando prueba…", "Preparing demo…").to_owned(),
+            Self::ReaderUnavailable => tr!("Lector no disponible", "Reader unavailable").to_owned(),
+            Self::OverlayUnavailable(error) => trf!(
+                "Overlay no disponible · {error}",
+                "Overlay unavailable · {error}"
+            ),
+            Self::ClickThroughFailed => tr!(
+                "No se pudo activar el paso de clics en X11",
+                "Could not enable click-through on X11"
+            )
+            .to_owned(),
+            Self::OverlayClosed => tr!(
+                "Se cerró la ventana de recompensas",
+                "Rewards window closed"
+            )
+            .to_owned(),
+            Self::External(line) => line.clone(),
+        }
+    }
+
+    pub fn overlay_problem(&self) -> bool {
+        match self {
+            Self::OverlayUnavailable(_) | Self::ClickThroughFailed => true,
+            Self::External(line) => {
+                line.contains("Overlay no disponible")
+                    || line.contains("Overlay unavailable")
+                    || line.contains("paso de clics")
+                    || line.contains("click-through")
+            }
+            _ => false,
+        }
+    }
+
+    fn tone(&self) -> Tone {
+        match self {
+            Self::PreparingReader | Self::Rewards { .. } | Self::PreparingDemo => Tone::Working,
+            Self::Idle(Idle::Standby | Idle::WaitingLog) => Tone::Waiting,
+            Self::Idle(Idle::ReaderOff) => Tone::ReaderOff,
+            Self::Idle(Idle::ListeningLog) => Tone::Listening,
+            Self::Activity(
+                StatusKind::CatalogOffline
+                | StatusKind::CardsNotAllRead
+                | StatusKind::GameWindowNotFound,
+            ) => Tone::Problem,
+            Self::Activity(StatusKind::External(line)) | Self::External(line) => tone_of_text(line),
+            Self::Activity(_) => Tone::Working,
+            Self::ReaderUnavailable
+            | Self::OverlayUnavailable(_)
+            | Self::ClickThroughFailed
+            | Self::OverlayClosed => Tone::Problem,
+        }
+    }
+}
+
+/// Classifies an external status line stored as text because another module owns it: the kiosk
+/// window returns already-translated lines (`Monitor::External`), and the watcher's OCR/capture
+/// reasons arrive as plain strings (`StatusKind::External`). Neither source is typed or editable
+/// from here, so until they return structured state the only remaining text classification is
+/// this one.
+fn tone_of_text(text: &str) -> Tone {
+    if text.contains("no disponible")
+        || text.contains("unavailable")
+        || text.contains("sin conexión")
+        || text.contains("offline")
+        || text.starts_with("No ")
+        || text.contains("Se cerró")
+        || text.contains("closed")
+    {
+        Tone::Problem
+    } else if text.starts_with("Lector apagado") || text.starts_with("Reader off") {
+        Tone::ReaderOff
+    } else if text.starts_with("Escuchando") || text.starts_with("Listening") {
+        Tone::Listening
+    } else if text.starts_with("Esperando")
+        || text.starts_with("Waiting")
+        || text.contains("espera")
+        || text.contains("waiting")
+    {
+        Tone::Waiting
+    } else {
+        Tone::Working
+    }
+}
+
+/// The price summary the register is priced from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PricesState {
+    #[default]
+    Empty,
+    Loading,
+    Dated(String),
+    Error(String),
+}
+
+impl PricesState {
+    pub fn text(&self) -> String {
+        match self {
+            Self::Empty => String::new(),
+            Self::Loading => tr!("Cargando precios…", "Loading prices…").to_owned(),
+            Self::Dated(date) => trf!("PRECIOS DEL {}", "PRICES FROM {}", dump_date(date)),
+            Self::Error(error) => error.clone(),
+        }
+    }
+}
+
+/// What the inventory sync says in the header and the diagnostics page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncState {
+    LoadingCatalog,
+    CatalogReady,
+    FullReady,
+    NoSync,
+    Syncing,
+    Synced { entries: usize, parts: usize },
+    Failed(String),
+    Refused(String),
+    Error(String),
+    AccessError(String),
+}
+
+impl SyncState {
+    pub fn text(&self) -> String {
+        match self {
+            Self::LoadingCatalog => {
+                tr!("Cargando catálogo de objetos…", "Loading item catalog…").to_owned()
+            }
+            Self::CatalogReady => tr!(
+                "Catálogo listo · sincroniza al abrir Warframe",
+                "Catalog ready · syncs when Warframe opens"
+            )
+            .to_owned(),
+            Self::FullReady => tr!(
+                "Acceso Completo · sincroniza al abrir Warframe",
+                "Full access · syncs when Warframe opens"
+            )
+            .to_owned(),
+            Self::NoSync => tr!(
+                "Sin sincronización · acceso Completo desactivado",
+                "No sync · Full access is off"
+            )
+            .to_owned(),
+            Self::Syncing => tr!("Sincronizando inventario…", "Syncing inventory…").to_owned(),
+            Self::Synced { entries, parts } => trf!(
+                "Inventario sincronizado · {parts} piezas Prime de {entries} objetos",
+                "Inventory synced · {parts} Prime parts from {entries} items"
+            ),
+            Self::Failed(error) => {
+                trf!("Sincronización fallida · {error}", "Sync failed · {error}")
+            }
+            Self::Refused(reason) => reason.clone(),
+            Self::Error(error) => error.clone(),
+            Self::AccessError(error) => trf!(
+                "No se pudo guardar el acceso · {error}",
+                "Could not save access · {error}"
+            ),
+        }
+    }
+}
+
+/// The access level's name as the diagnostics report writes it.
+pub fn access_name(access: Option<Access>) -> &'static str {
+    access.map_or(tr!("sin confirmar", "unconfirmed"), Access::name)
+}
 
 fn navigation_tab(id: &'static str, active: bool) -> Stateful<Div> {
     let accent = palette().gold;
@@ -156,10 +358,20 @@ impl Part {
     /// The verdict as a struck mark: label, ink and ground.
     fn verdict(&self) -> Option<(&'static str, u32, u32)> {
         match self.advice.as_ref().map(|a| a.verdict) {
-            Some(SellVerdict::SellNow) => Some(("VENDER", palette().touchstone, palette().gold)),
-            Some(SellVerdict::Hold) => Some(("ESPERAR", palette().touchstone, palette().platinum)),
+            Some(SellVerdict::SellNow) => {
+                Some((tr!("VENDER", "SELL"), palette().touchstone, palette().gold))
+            }
+            Some(SellVerdict::Hold) => Some((
+                tr!("ESPERAR", "HOLD"),
+                palette().touchstone,
+                palette().platinum,
+            )),
             Some(SellVerdict::Neutral) => None,
-            None if self.loading => Some(("TASANDO…", palette().platinum_deep, palette().plate)),
+            None if self.loading => Some((
+                tr!("TASANDO…", "PRICING…"),
+                palette().platinum_deep,
+                palette().plate,
+            )),
             None => None,
         }
     }
@@ -217,12 +429,23 @@ enum View {
     All,
 }
 impl View {
-    const ALL: [(Self, &'static str); 4] = [
-        (Self::Spare, "DUPLICADOS"),
-        (Self::Owned, "TENGO"),
-        (Self::Missing, "ME FALTA"),
-        (Self::All, "TODO"),
-    ];
+    const ALL: [Self; 4] = [Self::Spare, Self::Owned, Self::Missing, Self::All];
+    fn key(self) -> &'static str {
+        match self {
+            Self::Spare => "DUPLICADOS",
+            Self::Owned => "TENGO",
+            Self::Missing => "ME FALTA",
+            Self::All => "TODO",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Spare => tr!("DUPLICADOS", "DUPLICATES"),
+            Self::Owned => tr!("TENGO", "OWNED"),
+            Self::Missing => tr!("ME FALTA", "MISSING"),
+            Self::All => tr!("TODO", "ALL"),
+        }
+    }
     fn keeps(self, part: &Part) -> bool {
         match self {
             Self::Spare => part.spare() > 0,
@@ -257,9 +480,9 @@ pub struct Collection {
     sort: (Column, bool),
     focus: FocusHandle,
     query: String,
-    prices: String,
-    monitor: String,
-    idle: &'static str,
+    prices: PricesState,
+    monitor: Monitor,
+    idle: Idle,
     pacer: RequestPacer,
     epoch: u64,
     refreshing: bool,
@@ -276,7 +499,7 @@ pub struct Collection {
     watching: Arc<AtomicBool>,
     /// A level the player is looking at in the access panel, not yet confirmed.
     proposed: Option<Access>,
-    sync_line: String,
+    sync_line: SyncState,
     syncing: Arc<AtomicBool>,
     events: async_channel::Sender<BackendEvent>,
     /// Mastery marks by part name, rebuilt when the rows, the catalogue or the inventory change.
@@ -479,9 +702,9 @@ impl Collection {
             sort: (Column::Price, true),
             focus: cx.focus_handle(),
             query: String::new(),
-            prices: String::new(),
-            monitor: "Preparando lector…".into(),
-            idle: "Lector en espera",
+            prices: PricesState::Empty,
+            monitor: Monitor::PreparingReader,
+            idle: Idle::Standby,
             pacer,
             epoch: 0,
             refreshing: false,
@@ -497,7 +720,7 @@ impl Collection {
             watching,
             // First run preselects Complete, as TennoScope did, and starts nothing until confirmed.
             proposed: access.is_none().then_some(Access::Full),
-            sync_line: "Cargando catálogo de objetos…".into(),
+            sync_line: SyncState::LoadingCatalog,
             syncing,
             events,
             marks: HashMap::new(),
@@ -569,19 +792,16 @@ impl Collection {
         match event {
             BackendEvent::Items(Ok(())) => {
                 self.refresh_marks();
-                if self.sync_line.starts_with("Cargando") {
+                if matches!(&self.sync_line, SyncState::LoadingCatalog) {
                     self.sync_line = match self.access() {
-                        Some(Access::Full) => {
-                            "Catálogo listo · sincroniza al abrir Warframe".into()
-                        }
-                        _ => "Sin sincronización · acceso Completo desactivado".into(),
+                        Some(Access::Full) => SyncState::CatalogReady,
+                        _ => SyncState::NoSync,
                     };
                 }
             }
-            BackendEvent::Items(Err(error)) => self.sync_line = error,
+            BackendEvent::Items(Err(error)) => self.sync_line = SyncState::Error(error),
             BackendEvent::Synced(SyncOutcome::Synced { entries, parts }) => {
-                self.sync_line =
-                    format!("Inventario sincronizado · {parts} piezas Prime de {entries} objetos");
+                self.sync_line = SyncState::Synced { entries, parts };
                 self.reload(cx);
                 // The sync rewrote the game's builds: the editor's import reads them again.
                 self.builds.update(cx, |builds, cx| builds.refresh(cx));
@@ -589,9 +809,11 @@ impl Collection {
                     self.rivens.update(cx, |v, cx| v.refresh(cx));
                 }
             }
-            BackendEvent::Synced(SyncOutcome::Refused(reason)) => self.sync_line = reason.into(),
+            BackendEvent::Synced(SyncOutcome::Refused(reason)) => {
+                self.sync_line = SyncState::Refused(reason.to_owned())
+            }
             BackendEvent::Synced(SyncOutcome::Failed(error)) => {
-                self.sync_line = format!("Sincronización fallida · {error}")
+                self.sync_line = SyncState::Failed(error)
             }
         }
         self.inventory
@@ -791,7 +1013,7 @@ impl Collection {
         if self.syncing.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.sync_line = "Sincronizando inventario…".into();
+        self.sync_line = SyncState::Syncing;
         let (dir, backend, syncing, events) = (
             self.dir.clone(),
             self.backend.clone(),
@@ -813,7 +1035,7 @@ impl Collection {
             let mut backend = self.backend.lock();
             backend.settings.access = Some(access);
             if let Err(error) = backend.settings.save(&self.dir) {
-                self.sync_line = format!("No se pudo guardar el acceso · {error}");
+                self.sync_line = SyncState::AccessError(error.to_string());
             }
             backend.core.set_reads_inventory(access == Access::Full);
             if access != Access::Full {
@@ -827,10 +1049,10 @@ impl Collection {
             if backend::game_pid().is_some() {
                 self.sync_now(cx);
             } else {
-                self.sync_line = "Acceso Completo · sincroniza al abrir Warframe".into();
+                self.sync_line = SyncState::FullReady;
             }
         } else {
-            self.sync_line = "Sin sincronización · acceso Completo desactivado".into();
+            self.sync_line = SyncState::NoSync;
         }
         self.inventory
             .update(cx, |inventory, cx| inventory.refresh(cx));
@@ -847,10 +1069,12 @@ impl Collection {
             Message::Idle(state) => {
                 self.idle = state;
                 if self.overlay.is_none() && !self.kiosk.is_up() {
-                    self.monitor = state.into();
+                    self.monitor = Monitor::Idle(state);
                 }
             }
-            Message::Status(s) => self.monitor = s,
+            // Plain text is for consumers outside the window; the window draws `Activity`.
+            Message::Status(_) => {}
+            Message::Activity(kind) => self.monitor = Monitor::Activity(kind),
             Message::Mission(mission) => self.on_mission(mission, cx),
             Message::Selection(selection) => self.on_selection(selection, cx),
             Message::SquadRelics(paths) => self.on_squad_relics(paths, cx),
@@ -858,30 +1082,29 @@ impl Collection {
             // trigger another read. Its rewards show up at the next session or a manual sync.
             Message::MissionBooked => {}
             Message::Kiosk(event) => match self.kiosk.on_event(event, cx) {
-                Some(line) => self.monitor = line,
+                Some(line) => self.monitor = Monitor::External(line),
                 None if !self.kiosk.is_up() && self.overlay.is_none() => {
-                    self.monitor = self.idle.into()
+                    self.monitor = Monitor::Idle(self.idle)
                 }
                 None => {}
             },
             Message::Hide(id) => {
                 if self.overlay.is_some_and(|(active, _)| active == id) {
                     self.close_overlay(cx);
-                    self.monitor = self.idle.into();
+                    self.monitor = Monitor::Idle(self.idle);
                 }
             }
             Message::Show(id, rect, cards, demo) => {
-                self.monitor = format!(
-                    "{} recompensas · {} en vivo",
-                    cards.len(),
-                    cards.iter().filter(|c| c.live).count()
-                );
+                self.monitor = Monitor::Rewards {
+                    cards: cards.len(),
+                    live: cards.iter().filter(|c| c.live).count(),
+                };
                 if let Some((old, handle)) = self.overlay
                     && old == id
                 {
                     if !overlay_window::refresh(cx, handle, cards) {
                         self.overlay = None;
-                        self.monitor = "Se cerró la ventana de recompensas".into();
+                        self.monitor = Monitor::OverlayClosed;
                     }
                 } else {
                     self.close_overlay(cx);
@@ -890,7 +1113,7 @@ impl Collection {
                         let _ = weak.update(app, |view, cx| {
                             if view.overlay.is_some_and(|(active, _)| active == id) {
                                 view.overlay = None;
-                                view.monitor = "No se pudo activar el paso de clics en X11".into();
+                                view.monitor = Monitor::ClickThroughFailed;
                                 cx.notify();
                             }
                         });
@@ -904,14 +1127,14 @@ impl Collection {
                                 let _ = this.update(cx, |v, cx| {
                                     if serial == v.serial && v.overlay.is_some() {
                                         v.close_overlay(cx);
-                                        v.monitor = v.idle.into();
+                                        v.monitor = Monitor::Idle(v.idle);
                                         cx.notify()
                                     }
                                 });
                             })
                             .detach();
                         }
-                        Err(e) => self.monitor = format!("Overlay no disponible · {e}"),
+                        Err(e) => self.monitor = Monitor::OverlayUnavailable(e.to_string()),
                     }
                 }
             }
@@ -927,7 +1150,7 @@ impl Collection {
         let epoch = self.epoch;
         let dir = self.dir.clone();
         let pacer = self.pacer.clone();
-        self.prices = "Cargando precios…".into();
+        self.prices = PricesState::Loading;
         let (tx, rx) = async_channel::bounded(12);
         let (send, requests) = mpsc::channel();
         self.requests = Some(send);
@@ -948,12 +1171,12 @@ impl Collection {
                             v.parts = parts;
                             v.merge_inventory(cx);
                             v.refresh_marks();
-                            v.prices = format!("PRECIOS DEL {}", dump_date(&date));
+                            v.prices = PricesState::Dated(date);
                             v.page = 0;
                             v.selected = 0;
                             v.inspect(cx);
                         }
-                        Update::PriceError(error) => v.prices = error,
+                        Update::PriceError(error) => v.prices = PricesState::Error(error),
                         Update::Lowest(name, lowest) => {
                             for row in v.parts.iter_mut().filter(|p| p.name == name) {
                                 row.lowest = Some(lowest);
@@ -970,7 +1193,7 @@ impl Collection {
                         }
                         Update::Error(error) => {
                             v.refreshing = false;
-                            v.prices = error;
+                            v.prices = PricesState::Error(error);
                             for part in &mut v.parts {
                                 part.failed = part.advice.is_none();
                                 part.loading = false
@@ -1040,11 +1263,12 @@ impl Collection {
             .flex()
             .border_1()
             .border_color(rgb(palette().rule_control));
-        for (view, label) in View::ALL {
+        for view in View::ALL {
             let on = self.view == view;
+            let label = view.label();
             switch = switch.child(
                 div()
-                    .id(label)
+                    .id(view.key())
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -1081,17 +1305,17 @@ impl Collection {
         }
         let present: HashSet<Category> = self.parts.iter().map(|p| p.category).collect();
         let mut chips = div().flex().flex_wrap().items_center().gap(px(4.));
-        let all = std::iter::once((None, "TODAS")).chain(
+        let all = std::iter::once((None, "TODAS", tr!("TODAS", "ALL"))).chain(
             crate::inventory::CATEGORIES
                 .iter()
                 .filter(|(c, _, _)| present.contains(c))
-                .map(|(c, _, label)| (Some(*c), *label)),
+                .map(|(c, _, key)| (Some(*c), *key, crate::inventory::category_label(*c))),
         );
-        for (category, label) in all {
+        for (category, key, label) in all {
             let on = self.category == category;
             chips = chips.child(
                 div()
-                    .id(SharedString::from(format!("cat-{label}")))
+                    .id(SharedString::from(format!("cat-{key}")))
                     .cursor_pointer()
                     .px(px(10.))
                     .py(px(6.))
@@ -1179,9 +1403,9 @@ impl Collection {
             })
             .child(register(
                 if active_narrow == 0 {
-                    "FILTROS".to_owned()
+                    tr!("FILTROS", "FILTERS").to_owned()
                 } else {
-                    format!("FILTROS · {active_narrow}")
+                    trf!("FILTROS · {active_narrow}", "FILTERS · {active_narrow}")
                 },
                 10.,
                 if self.filters_open || active_narrow > 0 {
@@ -1206,48 +1430,55 @@ impl Collection {
             .items_center()
             .gap(px(6.))
             .child(
-                toggle("f-mastered", "DOMINADO", n.mastered).on_click(cx.listener(
-                    |v, _, _, cx| {
+                toggle("f-mastered", tr!("DOMINADO", "MASTERED"), n.mastered).on_click(
+                    cx.listener(|v, _, _, cx| {
                         v.narrow.mastered ^= true;
                         v.refilter(cx)
-                    },
-                )),
+                    }),
+                ),
             )
             .child(
-                toggle("f-tradeable", "COMERCIABLE", n.tradeable).on_click(cx.listener(
-                    |v, _, _, cx| {
+                toggle("f-tradeable", tr!("COMERCIABLE", "TRADEABLE"), n.tradeable).on_click(
+                    cx.listener(|v, _, _, cx| {
                         v.narrow.tradeable ^= true;
                         v.refilter(cx)
-                    },
-                )),
+                    }),
+                ),
             )
             .when(equip_data, |row| {
                 row.child(
-                    toggle("f-unequipped", "SIN EQUIPAR", n.unequipped).on_click(cx.listener(
-                        |v, _, _, cx| {
-                            v.narrow.unequipped ^= true;
-                            v.refilter(cx)
-                        },
-                    )),
+                    toggle(
+                        "f-unequipped",
+                        tr!("SIN EQUIPAR", "UNEQUIPPED"),
+                        n.unequipped,
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.narrow.unequipped ^= true;
+                        v.refilter(cx)
+                    })),
                 )
             })
             .child(
-                toggle("f-unranked", "SIN RANGO", n.unranked).on_click(cx.listener(
-                    |v, _, _, cx| {
+                toggle("f-unranked", tr!("SIN RANGO", "UNRANKED"), n.unranked).on_click(
+                    cx.listener(|v, _, _, cx| {
                         v.narrow.unranked ^= true;
                         v.refilter(cx)
-                    },
-                )),
+                    }),
+                ),
             );
         let mut prices = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(6.))
-            .child(register("PRECIO MÍN.", 9., palette().platinum_deep));
+            .child(register(
+                tr!("PRECIO MÍN.", "MIN PRICE"),
+                9.,
+                palette().platinum_deep,
+            ));
         for step in crate::inventory::MIN_PRICE_STEPS {
             let label = if step == 0 {
-                "CUALQUIERA".to_owned()
+                tr!("CUALQUIERA", "ANY").to_owned()
             } else {
                 format!("{step}+ pl")
             };
@@ -1298,21 +1529,22 @@ impl Collection {
                     .justify_between()
                     .gap(px(12.))
                     .child(register(
-                        format!("FILTROS SECUNDARIOS · {active_narrow} ACTIVOS"),
+                        trf!(
+                            "FILTROS SECUNDARIOS · {active_narrow} ACTIVOS",
+                            "SECONDARY FILTERS · {active_narrow} ACTIVE"
+                        ),
                         9.,
                         palette().platinum_deep,
                     ))
                     .child(
-                        action_stamp("clear-narrow", "LIMPIAR", active_narrow > 0).when(
-                            active_narrow > 0,
-                            |button| {
+                        action_stamp("clear-narrow", tr!("LIMPIAR", "CLEAR"), active_narrow > 0)
+                            .when(active_narrow > 0, |button| {
                                 button.on_click(cx.listener(|v, _, _, cx| {
                                     v.narrow = Narrow::default();
                                     v.filters_open = false;
                                     v.refilter(cx)
                                 }))
-                            },
-                        ),
+                            }),
                     ),
             )
             .child(secondary);
@@ -1322,19 +1554,22 @@ impl Collection {
         let (progress, line) = self.inventory.read(cx).pricing_state();
         let assay = match progress {
             Some(at) => register(
-                format!("TASANDO {}/{}…", at.done, at.total),
+                trf!("TASANDO {}/{}…", "PRICING {}/{}…", at.done, at.total),
                 10.,
                 palette().platinum_deep,
             )
             .into_any_element(),
             None if ids.is_empty() => div().into_any_element(),
-            None => stamp("assay-page", format!("TASAR ESTOS {}", ids.len()))
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    let ids = v.page_priceable();
-                    v.inventory
-                        .update(cx, |inventory, cx| inventory.price_ids(ids, cx))
-                }))
-                .into_any_element(),
+            None => stamp(
+                "assay-page",
+                trf!("TASAR ESTOS {}", "PRICE THESE {}", ids.len()),
+            )
+            .on_click(cx.listener(move |v, _, _, cx| {
+                let ids = v.page_priceable();
+                v.inventory
+                    .update(cx, |inventory, cx| inventory.price_ids(ids, cx))
+            }))
+            .into_any_element(),
         };
         div()
             .flex()
@@ -1349,7 +1584,7 @@ impl Collection {
                     .child(switch)
                     .child(trigger)
                     .child(div().flex_1())
-                    .when_some(line.map(str::to_owned), |row, line| {
+                    .when_some(line.map(|line| line.text()), |row, line| {
                         row.child(register(line, 9., palette().platinum_deep))
                     })
                     .child(assay),
@@ -1384,7 +1619,7 @@ impl Collection {
                     && self.view.keeps(p)
                     && self.narrow.keeps(p)
                     && self.category.is_none_or(|c| p.category == c)
-                    && p.name.to_lowercase().contains(&self.query)
+                    && (self.query.is_empty() || crate::names::matches(&p.name, &self.query))
             })
             .map(|(i, _)| i)
             .collect();
@@ -1404,9 +1639,14 @@ impl Collection {
 
     fn columns(&self, cx: &mut Context<Self>) -> Div {
         let order = [
-            (Column::Price, "Platino", 78.),
-            (Column::Ducats, "Ducados", 62.),
-            (Column::Quantity, "Cantidad", 76.),
+            (Column::Price, "Platino", tr!("Platino", "Platinum"), 78.),
+            (Column::Ducats, "Ducados", tr!("Ducados", "Ducats"), 62.),
+            (
+                Column::Quantity,
+                "Cantidad",
+                tr!("Cantidad", "Quantity"),
+                76.,
+            ),
         ];
         if compact(self.viewport_width) {
             // A docked window has no room for the fixed column headings: the same sort order
@@ -1417,8 +1657,12 @@ impl Collection {
                 .items_center()
                 .gap(px(6.))
                 .py(px(4.))
-                .child(register("ORDENAR", 8., palette().platinum_deep));
-            for (column, label, _) in order {
+                .child(register(
+                    tr!("ORDENAR", "SORT"),
+                    8.,
+                    palette().platinum_deep,
+                ));
+            for (column, key, label, _) in order {
                 let active = self.sort.0 == column;
                 let text = if active {
                     format!("{label} {}", if self.sort.1 { "↓" } else { "↑" })
@@ -1427,7 +1671,7 @@ impl Collection {
                 };
                 chips = chips.child(
                     div()
-                        .id(SharedString::from(format!("sort-chip-{label}")))
+                        .id(SharedString::from(format!("sort-chip-{key}")))
                         .cursor_pointer()
                         .px(px(8.))
                         .py(px(4.))
@@ -1470,9 +1714,9 @@ impl Collection {
             .child(
                 register(
                     if current() == Theme::Orbiter {
-                        "Pieza"
+                        tr!("Pieza", "Piece")
                     } else {
-                        "Ordenar por"
+                        tr!("Ordenar por", "Sort by")
                     },
                     12.,
                     palette().platinum_dim,
@@ -1480,12 +1724,12 @@ impl Collection {
                 .flex_1()
                 .when(current() == Theme::Orbiter, |label| label.pl(px(66.))),
             );
-        for (column, label, width) in order {
+        for (column, key, label, width) in order {
             let active = self.sort.0 == column;
             // Keep the label anchored when the sort indicator moves between columns.
             row = row.child(
                 div()
-                    .id(label)
+                    .id(key)
                     .flex_none()
                     .w(px(width))
                     .flex()
@@ -1692,7 +1936,7 @@ impl Collection {
             part.quantity.saturating_sub(1)
         };
         if let Err(e) = store::set(&self.dir, &part.name, q) {
-            self.prices = e.to_string()
+            self.prices = PricesState::Error(e.to_string())
         } else {
             part.quantity = q
         }
@@ -1768,8 +2012,12 @@ fn load(
     if let Err(e) = prices {
         let _ = tx.send_blocking(Update::PriceError(e.to_string()));
     }
-    let http = PriceHistoryHttp::new(pacer.clone())
-        .map_err(|_| anyhow::anyhow!("No se pudo consultar el historial"))?;
+    let http = PriceHistoryHttp::new(pacer.clone()).map_err(|_| {
+        anyhow::anyhow!(tr!(
+            "No se pudo consultar el historial",
+            "Could not query price history"
+        ))
+    })?;
     let mut index = crate::catalog::cached_relics(&dir);
     let mut finished = std::collections::HashSet::new();
     let mut pending = requests.into_iter();
@@ -1894,33 +2142,34 @@ fn start_sync_watch(
     });
 }
 
-const MONTHS: [&str; 12] = [
+const MONTHS_ES: [&str; 12] = [
     "ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC",
 ];
+const MONTHS_EN: [&str; 12] = [
+    "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+];
 
-/// "2026-12-11" -> "11 DIC". Anything else is shown as it came.
+/// "2026-12-11" -> "11 DIC" in Spanish, "DEC 11" in English. Anything else is shown as it came.
 pub(crate) fn dump_date(date: &str) -> String {
     let mut fields = date.split('-');
     match (fields.next(), fields.next(), fields.next()) {
         (Some(_), Some(month), Some(day)) => match (month.parse::<usize>(), day.parse::<u32>()) {
-            (Ok(month @ 1..=12), Ok(day)) => format!("{day} {}", MONTHS[month - 1]),
+            (Ok(month @ 1..=12), Ok(day)) => {
+                if crate::i18n::is_en() {
+                    format!("{} {day}", MONTHS_EN[month - 1])
+                } else {
+                    format!("{day} {}", MONTHS_ES[month - 1])
+                }
+            }
             _ => date.to_owned(),
         },
         _ => date.to_owned(),
     }
 }
 
-/// 32421 -> "32.421", as the band's figures are read in Spanish.
+/// 32421 -> "32.421" in Spanish, "32,421" in English.
 pub(crate) fn thousands(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push('.');
-        }
-        out.push(digit);
-    }
-    out
+    crate::i18n::thousands(value)
 }
 
 pub(crate) fn prose(text: &'static str) -> Div {
@@ -2018,23 +2267,19 @@ impl Collection {
     }
 
     fn assay_state(&self) -> (u32, &'static str) {
-        let text = self.monitor.as_str();
         if self.overlay.is_some() || self.kiosk.is_up() {
-            (palette().gold, "LECTURA EN PANTALLA")
-        } else if text.contains("no disponible")
-            || text.contains("sin conexión")
-            || text.starts_with("No ")
-            || text.contains("Se cerró")
-        {
-            (palette().oxblood, "INCIDENCIA")
-        } else if text.starts_with("Lector apagado") {
-            (palette().platinum_deep, "LECTOR APAGADO")
-        } else if text.starts_with("Escuchando") {
-            (palette().platinum, "LECTOR LISTO")
-        } else if text.starts_with("Esperando") || text.contains("espera") {
-            (palette().platinum_deep, "EN ESPERA")
+            (
+                palette().gold,
+                tr!("LECTURA EN PANTALLA", "READING ON SCREEN"),
+            )
         } else {
-            (palette().gold, "TRABAJANDO")
+            match self.monitor.tone() {
+                Tone::Problem => (palette().oxblood, tr!("INCIDENCIA", "ISSUE")),
+                Tone::ReaderOff => (palette().platinum_deep, tr!("LECTOR APAGADO", "READER OFF")),
+                Tone::Listening => (palette().platinum, tr!("LECTOR LISTO", "READER READY")),
+                Tone::Waiting => (palette().platinum_deep, tr!("EN ESPERA", "WAITING")),
+                Tone::Working => (palette().gold, tr!("TRABAJANDO", "WORKING")),
+            }
         }
     }
 
@@ -2055,13 +2300,18 @@ impl Collection {
             .map(|i| i.quantity() as usize)
             .sum();
         [
-            ("inventory", "Inventario", Tab::Inventory, inventory),
-            ("market", "Mercado", Tab::Market, market),
+            (
+                "inventory",
+                tr!("Inventario", "Inventory"),
+                Tab::Inventory,
+                inventory,
+            ),
+            ("market", tr!("Mercado", "Market"), Tab::Market, market),
             ("arsenal", "Arsenal", Tab::Arsenal, arsenal),
-            ("relics", "Reliquias", Tab::Relics, relics),
+            ("relics", tr!("Reliquias", "Relics"), Tab::Relics, relics),
             ("rivens", "Rivens", Tab::Rivens, rivens),
             ("builds", "Builds", Tab::Builds, 0),
-            ("codex", "Códice", Tab::Codex, 0),
+            ("codex", tr!("Códice", "Codex"), Tab::Codex, 0),
         ]
     }
 
@@ -2190,7 +2440,11 @@ impl Collection {
                     .gap(px(8.))
                     .px(px(12.))
                     .pb(px(8.))
-                    .child(register("COLECCIÓN", 8., p.platinum_deep))
+                    .child(register(
+                        tr!("COLECCIÓN", "COLLECTION"),
+                        8.,
+                        p.platinum_deep,
+                    ))
                     .child(div().flex_1().h(px(1.)).bg(rgb(p.rule))),
             )
             .child(div().flex().flex_col().children(tabs))
@@ -2203,7 +2457,7 @@ impl Collection {
                     .border_color(rgb(p.rule))
                     .pt(px(8.))
                     .child(div().px(px(12.)).pb(px(4.)).child(register(
-                        "UTILIDADES",
+                        tr!("UTILIDADES", "UTILITIES"),
                         8.,
                         p.platinum_deep,
                     )))
@@ -2259,7 +2513,7 @@ impl Collection {
                                         .text_size(px(11.))
                                         .line_height(px(14.))
                                         .text_color(rgb(p.platinum_deep))
-                                        .child(self.monitor.clone()),
+                                        .child(self.monitor.text()),
                                 )
                             }),
                     ),
@@ -2272,40 +2526,43 @@ impl Collection {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(register("INVENTARIO", 8., p.platinum))
+                            .child(register(tr!("INVENTARIO", "INVENTORY"), 8., p.platinum))
                             .child(
                                 div()
                                     .truncate()
                                     .text_size(px(11.))
                                     .line_height(px(14.))
                                     .text_color(rgb(p.platinum_deep))
-                                    .child(self.sync_line.clone()),
+                                    .child(self.sync_line.text()),
                             ),
                     )
             });
 
         let access_label: SharedString = if narrow {
-            "ACCESO".into()
+            tr!("ACCESO", "ACCESS").into()
         } else {
-            format!("ACCESO · {}", self.access().map_or("—", Access::name)).into()
+            trf!(
+                "ACCESO · {}",
+                "ACCESS · {}",
+                self.access().map_or("—", Access::name)
+            )
+            .into()
         };
         let sync_label = if self.syncing.load(Ordering::SeqCst) {
-            if narrow {
-                "SYNC…"
-            } else {
-                "SINCRONIZANDO…"
-            }
-        } else if narrow {
-            "SYNC"
+            tr!("SINCRONIZANDO…", "SYNCING…")
         } else {
-            "SINCRONIZAR"
+            tr!("SINCRONIZAR", "SYNC")
         };
         let reload_label = if self.refreshing {
-            if narrow { "…" } else { "ACTUALIZANDO…" }
+            if narrow {
+                tr!("…", "…")
+            } else {
+                tr!("ACTUALIZANDO…", "REFRESHING…")
+            }
         } else if narrow {
             "↻"
         } else {
-            "↻ ACTUALIZAR"
+            tr!("↻ ACTUALIZAR", "↻ REFRESH")
         };
 
         let actions = div()
@@ -2330,17 +2587,16 @@ impl Collection {
             })
             .when(!narrow, |row| {
                 row.child(
-                    office_action("demo", "PROBAR OVERLAY", true).on_click(cx.listener(
-                        |v, _, _, cx| {
+                    office_action("demo", tr!("PROBAR OVERLAY", "TEST OVERLAY"), true).on_click(
+                        cx.listener(|v, _, _, cx| {
                             v.monitor = if v.demo.send(()).is_ok() {
-                                "Preparando prueba…"
+                                Monitor::PreparingDemo
                             } else {
-                                "Lector no disponible"
-                            }
-                            .into();
+                                Monitor::ReaderUnavailable
+                            };
                             cx.notify()
-                        },
-                    )),
+                        }),
+                    ),
                 )
             })
             .child(
@@ -2429,9 +2685,13 @@ impl Collection {
         let update = self.updater.read(cx).pending().is_some();
         let narrow = compact(self.viewport_width);
         [
-            ("diagnostics", "Diagnóstico", Screen::Diagnostics),
-            ("settings", "Ajustes", Screen::Settings),
-            ("about", "Acerca de", Screen::About),
+            (
+                "diagnostics",
+                tr!("Diagnóstico", "Diagnostics"),
+                Screen::Diagnostics,
+            ),
+            ("settings", tr!("Ajustes", "Settings"), Screen::Settings),
+            ("about", tr!("Acerca de", "About"), Screen::About),
         ]
         .map(|(id, label, screen)| {
             let active = self.screen == Some(screen);
@@ -2465,7 +2725,7 @@ impl Collection {
     fn signals(&self) -> Signals {
         Signals {
             monitor: self.monitor.clone(),
-            idle: self.idle.into(),
+            idle: self.idle,
             overlay: self.overlay.is_some(),
             prices: self.prices.clone(),
             sync_line: self.sync_line.clone(),
@@ -2519,7 +2779,7 @@ impl Collection {
                         ))
                         .when(effective == Some(access), |row| {
                             row.child(hallmark(
-                                "EN VIGOR",
+                                tr!("EN VIGOR", "IN EFFECT"),
                                 palette().touchstone,
                                 rgb(palette().platinum),
                             ))
@@ -2572,11 +2832,23 @@ impl Collection {
                     .flex_col()
                     .gap(px(18.))
                     .py(px(44.))
-                    .child(register("ACCESO A WARFRAME", 9., palette().gold))
-                    .child(mark("¿QUÉ PUEDE OBSERVAR VOID LENS?", 32., palette().platinum))
-                    .child(prose(
-                        "Elige hasta dónde llega Void Lens antes de que observe el juego. Puedes cambiarlo cuando quieras, y bajar de nivel retira al momento lo que el nuevo ya no permite.",
+                    .child(register(
+                        tr!("ACCESO A WARFRAME", "WARFRAME ACCESS"),
+                        9.,
+                        palette().gold,
                     ))
+                    .child(mark(
+                        tr!(
+                            "¿QUÉ PUEDE OBSERVAR VOID LENS?",
+                            "WHAT CAN VOID LENS OBSERVE?"
+                        ),
+                        32.,
+                        palette().platinum,
+                    ))
+                    .child(prose(tr!(
+                        "Elige hasta dónde llega Void Lens antes de que observe el juego. Puedes cambiarlo cuando quieras, y bajar de nivel retira al momento lo que el nuevo ya no permite.",
+                        "Choose how far Void Lens goes before it observes the game. You can change it whenever you like, and lowering the level immediately removes what the new one no longer permits."
+                    )))
                     .child(div().flex().gap(px(2.)).children(stops))
                     .child(
                         div()
@@ -2590,7 +2862,11 @@ impl Collection {
                                     .flex_col()
                                     .gap(px(10.))
                                     .child(register(
-                                        format!("LO QUE PERMITE {}", proposed.name()),
+                                        trf!(
+                                            "LO QUE PERMITE {}",
+                                            "WHAT {} ALLOWS",
+                                            proposed.name()
+                                        ),
                                         9.,
                                         palette().platinum,
                                     ))
@@ -2603,11 +2879,14 @@ impl Collection {
                                     .flex_col()
                                     .gap(px(10.))
                                     .child(register(
-                                        "SIEMPRE PROHIBIDO, EN CUALQUIER NIVEL",
+                                        tr!(
+                                            "SIEMPRE PROHIBIDO, EN CUALQUIER NIVEL",
+                                            "ALWAYS FORBIDDEN, AT ANY LEVEL"
+                                        ),
                                         9.,
                                         palette().oxblood,
                                     ))
-                                    .child(list(ALWAYS_OFF.to_vec(), palette().oxblood)),
+                                    .child(list(always_off().to_vec(), palette().oxblood)),
                             ),
                     )
                     .child(
@@ -2616,18 +2895,22 @@ impl Collection {
                             .gap(px(10.))
                             .pt(px(8.))
                             .child(
-                                stamp("confirm-access", format!("CONFIRMAR {}", proposed.name()))
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        v.confirm_access(proposed, cx)
-                                    })),
+                                stamp(
+                                    "confirm-access",
+                                    trf!("CONFIRMAR {}", "CONFIRM {}", proposed.name()),
+                                )
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.confirm_access(proposed, cx)
+                                })),
                             )
                             .when(effective.is_some(), |row| {
-                                row.child(stamp("cancel-access", "CANCELAR").on_click(
-                                    cx.listener(|v, _, _, cx| {
-                                        v.proposed = None;
-                                        cx.notify()
-                                    }),
-                                ))
+                                row.child(
+                                    stamp("cancel-access", tr!("CANCELAR", "CANCEL"))
+                                        .on_click(cx.listener(|v, _, _, cx| {
+                                            v.proposed = None;
+                                            cx.notify()
+                                        })),
+                                )
                             }),
                     ),
             )
@@ -2686,9 +2969,10 @@ impl Collection {
                 thousands(owned as u64),
                 palette().platinum,
                 None,
-                "OBJETOS QUE TIENES",
-                format!(
+                tr!("OBJETOS QUE TIENES", "ITEMS YOU OWN"),
+                trf!(
                     "{} copias sin contar recursos ni reliquias",
+                    "{} copies, not counting resources or relics",
                     thousands(copies)
                 ),
                 true,
@@ -2697,21 +2981,34 @@ impl Collection {
                 thousands(spare),
                 palette().platinum,
                 None,
-                "COPIAS DE SOBRA",
-                format!("{spare_parts} objetos con duplicados"),
+                tr!("COPIAS DE SOBRA", "SPARE COPIES"),
+                trf!(
+                    "{spare_parts} objetos con duplicados",
+                    "{spare_parts} items with duplicates"
+                ),
                 false,
             ),
             band_cell(
                 thousands(worth),
                 palette().platinum,
                 Some((PLATINUM_MARK.clone(), 23.)),
-                "VALOR DE LOS DUPLICADOS",
+                tr!("VALOR DE LOS DUPLICADOS", "VALUE OF DUPLICATES"),
                 if under_floor > 0 {
-                    format!("Sin {under_floor} objetos bajo el suelo de {floor} pl")
+                    trf!(
+                        "Sin {under_floor} objetos bajo el suelo de {floor} pl",
+                        "Excluding {under_floor} items below the {floor} pl floor"
+                    )
                 } else if missing == 0 {
-                    "A precio de referencia del mercado".to_owned()
+                    tr!(
+                        "A precio de referencia del mercado",
+                        "At market reference price"
+                    )
+                    .to_owned()
                 } else {
-                    format!("{missing} duplicados sin precio")
+                    trf!(
+                        "{missing} duplicados sin precio",
+                        "{missing} duplicates without a price"
+                    )
                 },
                 narrow,
             ),
@@ -2722,8 +3019,12 @@ impl Collection {
                 thousands(ducats),
                 palette().gold,
                 Some((DUCAT_MARK.clone(), 18.)),
-                "DUCADOS EN JUEGO",
-                "Los duplicados al precio de Baro Ki'Teer".to_owned(),
+                tr!("DUCADOS EN JUEGO", "DUCATS IN GAME"),
+                tr!(
+                    "Los duplicados al precio de Baro Ki'Teer",
+                    "Duplicates at Baro Ki'Teer's price"
+                )
+                .to_owned(),
                 false,
             ));
         }
@@ -2783,10 +3084,15 @@ impl Collection {
                 .into_any_element(),
             None => theme::glyph(reward_set::glyph_for(&part.name), size * 0.68, 0.55),
         };
-        let (subject, component) = part.name.split_once(" Prime ").map_or_else(
-            || (part.name.clone(), None),
-            |(base, component)| (format!("{base} Prime"), Some(component.to_owned())),
-        );
+        let shown = crate::names::item(&part.name);
+        let (subject, component) = if shown == part.name {
+            part.name.split_once(" Prime ").map_or_else(
+                || (shown.clone(), None),
+                |(base, component)| (format!("{base} Prime"), Some(component.to_owned())),
+            )
+        } else {
+            (shown, None)
+        };
         let mut marks = div()
             .flex()
             .items_center()
@@ -2827,7 +3133,11 @@ impl Collection {
                 ));
             }
             if part.mastered {
-                marks = marks.child(hallmark("DOMINADO", palette().gold, rgb(palette().raised)));
+                marks = marks.child(hallmark(
+                    tr!("DOMINADO", "MASTERED"),
+                    palette().gold,
+                    rgb(palette().raised),
+                ));
             }
             if let Some(rank) = &part.rank {
                 marks = marks.child(hallmark(
@@ -2838,7 +3148,7 @@ impl Collection {
             }
             if let Some(equipped) = part.equipped.filter(|e| *e > 0) {
                 marks = marks.child(hallmark(
-                    format!("EQUIPADO ×{equipped}"),
+                    trf!("EQUIPADO ×{equipped}", "EQUIPPED ×{equipped}"),
                     palette().platinum,
                     rgb(palette().raised),
                 ));
@@ -3149,7 +3459,11 @@ impl Render for Collection {
                     .text_color(rgb(palette().platinum))
                     .child(self.query.clone())
             } else {
-                register("Buscar pieza o conjunto", 14., palette().platinum_dim)
+                register(
+                    tr!("Buscar pieza o conjunto", "Search item or set"),
+                    14.,
+                    palette().platinum_dim,
+                )
             }))
             .when(has_query, |row| {
                 row.child(
@@ -3165,7 +3479,11 @@ impl Render for Collection {
                             x.bg(rgb(palette().raised))
                                 .border_color(rgb(palette().gold))
                         })
-                        .child(register("LIMPIAR ×", 8., palette().platinum_deep))
+                        .child(register(
+                            tr!("LIMPIAR ×", "CLEAR ×"),
+                            8.,
+                            palette().platinum_deep,
+                        ))
                         .on_click(cx.listener(|v, _, _, cx| {
                             cx.stop_propagation();
                             v.query.clear();
@@ -3192,10 +3510,10 @@ impl Render for Collection {
             .pb(px(12.))
             .border_b_1()
             .border_color(rgb(palette().rule))
-            .child(register(self.prices.clone(), 9., palette().platinum_deep))
+            .child(register(self.prices.text(), 9., palette().platinum_deep))
             .child(div().w(px(1.)).h(px(12.)).bg(rgb(palette().rule)))
             .child(register(
-                format!("{first}–{last} DE {count}"),
+                trf!("{first}–{last} DE {count}", "{first}–{last} OF {count}"),
                 9.,
                 palette().platinum_deep,
             ));
@@ -3203,12 +3521,13 @@ impl Render for Collection {
         let can_prev = self.page > 0;
         let can_next = self.page + 1 < pages;
         let range_line = if count == 0 {
-            "0 DE 0".to_owned()
+            tr!("0 DE 0", "0 OF 0").to_owned()
         } else if narrow {
-            format!("{first}–{last} DE {count}")
+            trf!("{first}–{last} DE {count}", "{first}–{last} OF {count}")
         } else {
-            format!(
+            trf!(
                 "{first}–{last} DE {count} · PÁGINA {} / {pages}",
+                "{first}–{last} OF {count} · PAGE {} / {pages}",
                 self.page + 1
             )
         };
@@ -3220,23 +3539,29 @@ impl Render for Collection {
             .when(narrow, |pager| pager.flex_wrap().justify_center())
             .py(px(4.))
             .child(
-                action_stamp("prev", "‹ Anterior", can_prev).when(can_prev, |button| {
-                    button.on_click(cx.listener(|v, _, _, cx| {
-                        v.page = v.page.saturating_sub(1);
-                        v.selected = v.page * v.page_size;
-                        v.inspect(cx)
-                    }))
-                }),
+                action_stamp("prev", tr!("‹ Anterior", "‹ Previous"), can_prev).when(
+                    can_prev,
+                    |button| {
+                        button.on_click(cx.listener(|v, _, _, cx| {
+                            v.page = v.page.saturating_sub(1);
+                            v.selected = v.page * v.page_size;
+                            v.inspect(cx)
+                        }))
+                    },
+                ),
             )
             .child(register(range_line, 9., palette().platinum_deep))
             .child(
-                action_stamp("next", "Siguiente ›", can_next).when(can_next, |button| {
-                    button.on_click(cx.listener(move |v, _, _, cx| {
-                        v.page = (v.page + 1).min(pages - 1);
-                        v.selected = v.page * v.page_size;
-                        v.inspect(cx)
-                    }))
-                }),
+                action_stamp("next", tr!("Siguiente ›", "Next ›"), can_next).when(
+                    can_next,
+                    |button| {
+                        button.on_click(cx.listener(move |v, _, _, cx| {
+                            v.page = (v.page + 1).min(pages - 1);
+                            v.selected = v.page * v.page_size;
+                            v.inspect(cx)
+                        }))
+                    },
+                ),
             );
 
         let mut list = div()
@@ -3250,11 +3575,20 @@ impl Render for Collection {
         if count == 0 {
             list = list.child(div().py(px(28.)).px(px(4.)).child(prose(
                 if !self.query.is_empty() {
-                    "Sin coincidencias. Pulsa Esc para limpiar el filtro."
+                    tr!(
+                        "Sin coincidencias. Pulsa Esc para limpiar el filtro.",
+                        "No matches. Press Esc to clear the filter."
+                    )
                 } else if self.parts.is_empty() {
-                    "Importa una colección o añade piezas con voidlens --set."
+                    tr!(
+                        "Importa una colección o añade piezas con voidlens --set.",
+                        "Import a collection or add pieces with voidlens --set."
+                    )
                 } else {
-                    "Nada en esta vista. Prueba otro filtro o la vista Todo."
+                    tr!(
+                        "Nada en esta vista. Prueba otro filtro o la vista Todo.",
+                        "Nothing in this view. Try another filter or the All view."
+                    )
                 },
             )));
         } else {
@@ -3301,7 +3635,10 @@ impl Render for Collection {
             )
         } else {
             (
-                div().child(prose("Selecciona una pieza para ver su historial.")),
+                div().child(prose(tr!(
+                    "Selecciona una pieza para ver su historial.",
+                    "Select a piece to see its history."
+                ))),
                 div(),
             )
         };
@@ -3319,9 +3656,9 @@ impl Render for Collection {
                     stamp(
                         "sell-piece",
                         if listed {
-                            "EDITAR PUBLICACIÓN"
+                            tr!("EDITAR PUBLICACIÓN", "EDIT LISTING")
                         } else {
-                            "PUBLICAR EN WARFRAME.MARKET"
+                            tr!("PUBLICAR EN WARFRAME.MARKET", "LIST ON WARFRAME.MARKET")
                         },
                     )
                     .on_click(cx.listener(move |v, _, window, cx| {

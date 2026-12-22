@@ -24,6 +24,16 @@ const LISTS: [(u32, &str); 4] = [
 const MIN_VOTES: u64 = 30;
 const FILE: &str = "overframe-tiers.json";
 
+/// A tier list's name as drawn, keeping English for a list this build does not know.
+pub fn list_label(list: &str) -> String {
+    match list {
+        "Primarias" => tr!("Primarias", "Primaries").to_owned(),
+        "Secundarias" => tr!("Secundarias", "Secondaries").to_owned(),
+        "Cuerpo a cuerpo" => tr!("Cuerpo a cuerpo", "Melee").to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 /// Overframe's weapon slug: `Ack & Brunt` is `ack-brunt`, `Kuva Bramma` is `kuva-bramma`.
 pub fn slug(name: &str) -> String {
     name.to_lowercase()

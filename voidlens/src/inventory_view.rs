@@ -29,7 +29,73 @@ const PRICE_REFRESH_DELAY: Duration = Duration::from_secs(20);
 enum Event {
     Prices(Option<String>),
     Progress(PricingProgress),
-    Priced(Result<backend::PricingOutcome, String>),
+    Priced(Result<backend::PricingOutcome, backend::PricingError>),
+}
+
+/// What the last live pricing pass, or a failed settings save, left to show. Kept as data so a
+/// language switch redraws it in the new language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PricingLine {
+    Oversize,
+    Partial {
+        stored: usize,
+        asked: usize,
+    },
+    Unreachable,
+    Checked {
+        stored: usize,
+        no_sellers: usize,
+        saved: bool,
+    },
+    Failed(crate::backend::PricingError),
+    SettingNotSaved(String),
+}
+
+impl PricingLine {
+    pub fn text(&self) -> String {
+        match self {
+            Self::Oversize => tr!(
+                "warframe.market envía respuestas demasiado grandes; no se pudo leer ningún precio",
+                "warframe.market sends responses that are too large; no price could be read"
+            )
+            .to_owned(),
+            Self::Partial { stored, asked } => trf!(
+                "warframe.market respondió solo por {} de {}; el resto sigue sin precio",
+                "warframe.market answered only for {} of {}; the rest still has no price",
+                stored,
+                asked
+            ),
+            Self::Unreachable => tr!(
+                "No se pudo contactar con warframe.market",
+                "Could not reach warframe.market"
+            )
+            .to_owned(),
+            Self::Checked {
+                stored,
+                no_sellers,
+                saved,
+            } => {
+                let mut line = trf!(
+                    "{} precios comprobados en vivo · {} sin vendedores",
+                    "{} prices checked live · {} with no sellers",
+                    stored,
+                    no_sellers
+                );
+                if !saved {
+                    line.push_str(tr!(
+                        " · no se pudieron guardar para el próximo inicio",
+                        " · could not be saved for the next launch"
+                    ));
+                }
+                line
+            }
+            Self::Failed(error) => error.text().to_owned(),
+            Self::SettingNotSaved(error) => trf!(
+                "No se pudo guardar el ajuste · {error}",
+                "Could not save the setting · {error}"
+            ),
+        }
+    }
 }
 
 pub struct InventoryView {
@@ -48,7 +114,7 @@ pub struct InventoryView {
     columns: usize,
     price_date: Option<String>,
     pricing: Option<PricingProgress>,
-    pricing_line: Option<String>,
+    pricing_line: Option<PricingLine>,
     loading: bool,
     events: async_channel::Sender<Event>,
     thumbs: HashMap<String, Arc<Image>>,
@@ -129,8 +195,8 @@ impl InventoryView {
 
     /// Rows held in the inventory, for the tab's count.
     /// The pass under way, if one is, and what the last one came to.
-    pub fn pricing_state(&self) -> (Option<PricingProgress>, Option<&str>) {
-        (self.pricing, self.pricing_line.as_deref())
+    pub fn pricing_state(&self) -> (Option<PricingProgress>, Option<&PricingLine>) {
+        (self.pricing, self.pricing_line.as_ref())
     }
 
     /// What the last read holds, for the INVENTARIO register beside the Prime collection.
@@ -179,8 +245,8 @@ impl InventoryView {
             Event::Priced(outcome) => {
                 self.pricing = None;
                 self.pricing_line = Some(match outcome {
-                    Ok(outcome) => pricing_summary(&outcome),
-                    Err(error) => error,
+                    Ok(outcome) => pricing_line(&outcome),
+                    Err(error) => PricingLine::Failed(error),
                 });
                 self.price_date = backend::price_date(&self.backend);
                 self.refresh(cx);
@@ -242,7 +308,7 @@ impl InventoryView {
             let mut backend = self.backend.lock();
             backend.settings.hide_ducats = !backend.settings.hide_ducats;
             if let Err(error) = backend.settings.save(&self.dir) {
-                self.pricing_line = Some(format!("No se pudo guardar el ajuste · {error}"));
+                self.pricing_line = Some(PricingLine::SettingNotSaved(error.to_string()));
             }
         }
         self.reselect();
@@ -363,30 +429,26 @@ impl InventoryView {
     }
 }
 
-fn pricing_summary(outcome: &backend::PricingOutcome) -> String {
+fn pricing_line(outcome: &backend::PricingOutcome) -> PricingLine {
     let warm = outcome.warm;
     if warm.oversize > 0 {
-        return "warframe.market envía respuestas demasiado grandes; no se pudo leer ningún precio"
-            .into();
+        return PricingLine::Oversize;
     }
     if warm.unavailable > 0 {
         return if warm.stored > 0 {
-            format!(
-                "warframe.market respondió solo por {} de {}; el resto sigue sin precio",
-                warm.stored, outcome.asked
-            )
+            PricingLine::Partial {
+                stored: warm.stored,
+                asked: outcome.asked,
+            }
         } else {
-            "No se pudo contactar con warframe.market".into()
+            PricingLine::Unreachable
         };
     }
-    let mut line = format!(
-        "{} precios comprobados en vivo · {} sin vendedores",
-        warm.stored, warm.no_sellers
-    );
-    if !outcome.saved {
-        line.push_str(" · no se pudieron guardar para el próximo inicio");
+    PricingLine::Checked {
+        stored: warm.stored,
+        no_sellers: warm.no_sellers,
+        saved: outcome.saved,
     }
-    line
 }
 
 /// One button of a tally: pressed, it reads in platinum on the raised plate.
@@ -467,21 +529,32 @@ impl InventoryView {
                 palette().platinum,
                 None,
                 if verified {
-                    "OBJETOS REGISTRADOS"
+                    tr!("OBJETOS REGISTRADOS", "ITEMS RECORDED")
                 } else {
-                    "ENTRADAS GUARDADAS"
+                    tr!("ENTRADAS GUARDADAS", "SAVED ENTRIES")
                 },
-                format!("{} en tu poder", thousands(totals.owned as u64)),
+                trf!(
+                    "{} en tu poder",
+                    "{} in your possession",
+                    thousands(totals.owned as u64)
+                ),
                 true,
             ),
             band_cell(
                 thousands(totals.mastered as u64),
                 palette().gold,
                 None,
-                "DOMINADOS",
+                tr!("DOMINADOS", "MASTERED"),
                 match (totals.mastered * 100).checked_div(totals.mastery_eligible) {
-                    Some(percent) => format!("{percent} % del equipo que da maestría"),
-                    None => "Nada que dominar en el registro".into(),
+                    Some(percent) => trf!(
+                        "{percent} % del equipo que da maestría",
+                        "{percent}% of mastery-granting equipment"
+                    ),
+                    None => tr!(
+                        "Nada que dominar en el registro",
+                        "Nothing to master in the record"
+                    )
+                    .into(),
                 },
                 false,
             ),
@@ -489,17 +562,22 @@ impl InventoryView {
                 thousands(totals.missing as u64),
                 palette().platinum,
                 None,
-                "TE FALTAN",
-                "Según los datos conocidos de la colección".into(),
+                tr!("TE FALTAN", "MISSING"),
+                tr!(
+                    "Según los datos conocidos de la colección",
+                    "According to the collection's known data"
+                )
+                .into(),
                 narrow,
             ),
             band_cell(
                 thousands(totals.worth),
                 palette().platinum,
                 Some((PLATINUM_MARK.clone(), 23.)),
-                "VALOR DE LA COLECCIÓN",
-                format!(
+                tr!("VALOR DE LA COLECCIÓN", "COLLECTION VALUE"),
+                trf!(
                     "{} vendibles: solo las copias que el mercado compra en un mes",
+                    "{} sellable: only the copies the market buys in a month",
                     thousands(totals.sellable)
                 ),
                 false,
@@ -510,8 +588,12 @@ impl InventoryView {
                 thousands(totals.ducats),
                 palette().gold,
                 Some((DUCAT_MARK.clone(), 18.)),
-                "DUCADOS EN JUEGO",
-                "Lo que tienes, a los precios de Baro Ki'Teer".into(),
+                tr!("DUCADOS EN JUEGO", "DUCATS IN GAME"),
+                tr!(
+                    "Lo que tienes, a los precios de Baro Ki'Teer",
+                    "What you have, at Baro Ki'Teer's prices"
+                )
+                .into(),
                 false,
             ));
         }
@@ -560,7 +642,7 @@ impl InventoryView {
             .child(magnifier())
             .child(if filters.query.is_empty() {
                 register(
-                    "ESCRIBE PARA BUSCAR POR NOMBRE…",
+                    tr!("ESCRIBE PARA BUSCAR POR NOMBRE…", "TYPE TO SEARCH BY NAME…"),
                     9.,
                     palette().platinum_deep,
                 )
@@ -575,7 +657,11 @@ impl InventoryView {
                             .text_color(rgb(palette().platinum))
                             .child(filters.query.clone()),
                     )
-                    .child(register("ESC PARA LIMPIAR ×", 8., palette().platinum_deep))
+                    .child(register(
+                        tr!("ESC PARA LIMPIAR ×", "ESC TO CLEAR ×"),
+                        8.,
+                        palette().platinum_deep,
+                    ))
             })
             .on_click(cx.listener(|v, _, window, cx| {
                 window.focus(&v.focus);
@@ -619,7 +705,7 @@ impl InventoryView {
             .cursor_pointer()
             .hover(|style| style.bg(rgb(palette().plate)))
             .child(metal(DUCAT_MARK.clone(), 10., 13., 1.))
-            .child(register("DUCADOS", 8., palette().platinum))
+            .child(register(tr!("DUCADOS", "DUCATS"), 8., palette().platinum))
             .child(
                 div()
                     .w(px(28.))
@@ -639,12 +725,16 @@ impl InventoryView {
             .on_click(cx.listener(|v, _, _, cx| v.toggle_ducats(cx)));
 
         let shields =
-            std::iter::once((None, "✳", "TODAS"))
-                .chain(CATEGORIES.iter().map(|(c, t, l)| (Some(*c), *t, *l)))
-                .map(|(category, tally, label)| {
+            std::iter::once((None, "✳", "TODAS", tr!("TODAS", "ALL")))
+                .chain(
+                    CATEGORIES
+                        .iter()
+                        .map(|(c, t, key)| (Some(*c), *t, *key, inventory::category_label(*c))),
+                )
+                .map(|(category, tally, key, label)| {
                     let active = filters.category == category;
                     div()
-                        .id(ElementId::Name(format!("category-{label}").into()))
+                        .id(ElementId::Name(format!("category-{key}").into()))
                         .relative()
                         .cursor_pointer()
                         .px(px(10.))
@@ -701,7 +791,7 @@ impl InventoryView {
             toggles.push(
                 tally_button(
                     "spare",
-                    tally_label("CON DUPLICADOS", filters.spare),
+                    tally_label(tr!("CON DUPLICADOS", "WITH DUPLICATES"), filters.spare),
                     filters.spare,
                 )
                 .on_click(cx.listener(|v, _, _, cx| v.set_filters(|f| f.spare = !f.spare, cx))),
@@ -711,7 +801,7 @@ impl InventoryView {
             toggles.push(
                 tally_button(
                     "unequipped",
-                    tally_label("SIN EQUIPAR", filters.unequipped),
+                    tally_label(tr!("SIN EQUIPAR", "UNEQUIPPED"), filters.unequipped),
                     filters.unequipped,
                 )
                 .on_click(
@@ -722,7 +812,7 @@ impl InventoryView {
         toggles.push(
             tally_button(
                 "unranked",
-                tally_label("SIN RANGO", filters.unranked),
+                tally_label(tr!("SIN RANGO", "UNRANKED"), filters.unranked),
                 filters.unranked,
             )
             .on_click(cx.listener(|v, _, _, cx| v.set_filters(|f| f.unranked = !f.unranked, cx))),
@@ -732,11 +822,15 @@ impl InventoryView {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(register("PRECIO MÍN.", 8., palette().platinum_deep))
+                .child(register(
+                    tr!("PRECIO MÍN.", "MIN PRICE"),
+                    8.,
+                    palette().platinum_deep,
+                ))
                 .child(tally(MIN_PRICE_STEPS.map(|step| {
                     let pressed = filters.min_price == step;
                     let label = if step == 0 {
-                        div().child(tally_label("CUALQUIERA", pressed))
+                        div().child(tally_label(tr!("CUALQUIERA", "ANY"), pressed))
                     } else {
                         div()
                             .flex()
@@ -767,21 +861,34 @@ impl InventoryView {
             .min_w_0()
             .child(register(
                 match &self.price_date {
-                    Some(date) => format!("PRECIOS DEL RESUMEN DEL {}", dump_date(date)),
-                    None => "SIN RESUMEN DE PRECIOS TODAVÍA".into(),
+                    Some(date) => trf!(
+                        "PRECIOS DEL RESUMEN DEL {}",
+                        "DUMP PRICES FROM {}",
+                        dump_date(date)
+                    ),
+                    None => tr!("SIN RESUMEN DE PRECIOS TODAVÍA", "NO PRICE DUMP YET").to_owned(),
                 },
                 9.,
                 palette().platinum_deep,
             ))
             .child(separator())
             .child(register(
-                format!("{first}–{last} DE {}", thousands(count as u64)),
+                trf!(
+                    "{first}–{last} DE {}",
+                    "{first}–{last} OF {}",
+                    thousands(count as u64)
+                ),
                 9.,
                 palette().platinum_deep,
             ));
         if let Some(at) = self.pricing {
             status = status.child(separator()).child(register(
-                format!("TASANDO EN VIVO · {} DE {}", at.done, at.total),
+                trf!(
+                    "TASANDO EN VIVO · {} DE {}",
+                    "PRICING LIVE · {} OF {}",
+                    at.done,
+                    at.total
+                ),
                 9.,
                 palette().gold,
             ));
@@ -792,17 +899,20 @@ impl InventoryView {
                     .truncate()
                     .text_size(px(11.))
                     .text_color(rgb(palette().platinum_dim))
-                    .child(line.clone()),
+                    .child(line.text()),
             );
         }
         let price_stamp = if self.pricing.is_some() {
-            spent_stamp("TASANDO…").into_any_element()
+            spent_stamp(tr!("TASANDO…", "PRICING…")).into_any_element()
         } else if priceable == 0 {
-            spent_stamp("TASAR ESTOS 0").into_any_element()
+            spent_stamp(tr!("TASAR ESTOS 0", "PRICE THESE 0")).into_any_element()
         } else {
-            stamp("price-live", format!("TASAR ESTOS {priceable}"))
-                .on_click(cx.listener(|v, _, _, cx| v.price_live(cx)))
-                .into_any_element()
+            stamp(
+                "price-live",
+                trf!("TASAR ESTOS {priceable}", "PRICE THESE {priceable}"),
+            )
+            .on_click(cx.listener(|v, _, _, cx| v.price_live(cx)))
+            .into_any_element()
         };
         // The bar's bottom rule doubles as the gauge: a pass fills it with platinum from the left.
         let fraction = self
@@ -832,7 +942,7 @@ impl InventoryView {
                             .when(narrow, |row| row.flex_1().min_w_0().flex_wrap())
                             .items_center()
                             .gap(px(8.))
-                            .child(register("ORDEN", 8., palette().platinum_deep))
+                            .child(register(tr!("ORDEN", "SORT"), 8., palette().platinum_deep))
                             .child(sorts),
                     )
                     .child(ducat_switch),
@@ -881,16 +991,20 @@ impl InventoryView {
         if verified {
             marks = marks.child(if held {
                 hallmark(
-                    format!("TIENES ×{}", item.quantity()),
+                    trf!("TIENES ×{}", "YOU HAVE ×{}", item.quantity()),
                     palette().platinum,
                     rgb(palette().raised),
                 )
             } else {
-                hallmark("TE FALTA", palette().platinum_deep, rgb(palette().plate))
+                hallmark(
+                    tr!("TE FALTA", "MISSING"),
+                    palette().platinum_deep,
+                    rgb(palette().plate),
+                )
             });
             if let Some(equipped) = item.equipped().filter(|n| *n > 0) {
                 marks = marks.child(hallmark(
-                    format!("EQUIPADO ×{equipped}"),
+                    trf!("EQUIPADO ×{equipped}", "EQUIPPED ×{equipped}"),
                     palette().platinum_dim,
                     rgb(palette().plate),
                 ));
@@ -909,7 +1023,11 @@ impl InventoryView {
             ));
         }
         if verified && item.mastered() {
-            marks = marks.child(hallmark("DOMINADO", palette().gold, rgb(palette().raised)));
+            marks = marks.child(hallmark(
+                tr!("DOMINADO", "MASTERED"),
+                palette().gold,
+                rgb(palette().raised),
+            ));
         }
 
         let mut values = div().flex().items_center().gap(px(10.)).h(px(18.));
@@ -926,7 +1044,8 @@ impl InventoryView {
                 .child(mark(figure, 14., palette().platinum));
             if verified && item.quantity() > 1 && item.platinum_ceiling().is_none() {
                 reading = reading.child(register(
-                    format!(
+                    trf!(
+                        "· {} TOTAL",
                         "· {} TOTAL",
                         thousands(inventory::stack_value(item).unwrap_or(0))
                     ),
@@ -935,7 +1054,7 @@ impl InventoryView {
                 ));
             }
             if item.live() {
-                reading = reading.child(register("EN VIVO", 8., palette().gold));
+                reading = reading.child(register(tr!("EN VIVO", "LIVE"), 8., palette().gold));
             }
             values = values.child(reading);
         }
@@ -949,7 +1068,8 @@ impl InventoryView {
                     .child(mark(ducats.to_string(), 14., palette().gold));
                 if verified && item.quantity() > 1 {
                     reading = reading.child(register(
-                        format!(
+                        trf!(
+                            "· {} TOTAL",
                             "· {} TOTAL",
                             thousands(u64::from(ducats) * u64::from(item.quantity()))
                         ),
@@ -960,7 +1080,7 @@ impl InventoryView {
                 values = values.child(reading);
             } else if item.category() == Category::PrimePart {
                 values = values.child(register(
-                    "SIN VALOR EN DUCADOS",
+                    tr!("SIN VALOR EN DUCADOS", "NO DUCAT VALUE"),
                     8.,
                     palette().platinum_deep,
                 ));
@@ -1002,7 +1122,7 @@ impl InventoryView {
                     ))
                     .child(
                         mark(
-                            item.name().to_uppercase(),
+                            crate::names::item(item.name()).to_uppercase(),
                             13.,
                             if held || !verified {
                                 palette().platinum
@@ -1026,18 +1146,29 @@ impl InventoryView {
             .gap(px(14.))
             .py(px(28.))
             .max_w(px(640.))
-            .child(register("SIN INVENTARIO SINCRONIZADO", 9., palette().gold))
-            .child(prose(
-                "El inventario completo (warframes, armas, compañeros, piezas, reliquias, recursos, planos, mods y arcanos) llega al sincronizar con el juego abierto. Solo el acceso Completo lo hace: lee de la memoria del juego, sin escribir nada, el ID de cuenta y un nonce, y pide el inventario a mobile.warframe.com.",
+            .child(register(
+                tr!("SIN INVENTARIO SINCRONIZADO", "NO SYNCED INVENTORY"),
+                9.,
+                palette().gold,
             ))
+            .child(prose(tr!(
+                "El inventario completo (warframes, armas, compañeros, piezas, reliquias, recursos, planos, mods y arcanos) llega al sincronizar con el juego abierto. Solo el acceso Completo lo hace: lee de la memoria del juego, sin escribir nada, el ID de cuenta y un nonce, y pide el inventario a mobile.warframe.com.",
+                "The full inventory (warframes, weapons, companions, parts, relics, resources, blueprints, mods and arcanes) arrives when syncing with the game open. Only Full access does it: it reads the account ID and a nonce from the game's memory without writing anything, and requests the inventory from mobile.warframe.com."
+            )))
             .child(if full {
-                prose("El acceso Completo está en vigor. Abre Warframe y pulsa SINCRONIZAR en la cabecera, o espera a que Void Lens lo detecte.")
+                prose(tr!(
+                    "El acceso Completo está en vigor. Abre Warframe y pulsa SINCRONIZAR en la cabecera, o espera a que Void Lens lo detecte.",
+                    "Full access is active. Open Warframe and press SYNC in the header, or wait for Void Lens to detect it."
+                ))
                     .into_any_element()
             } else {
                 div()
                     .flex()
                     .child(
-                        stamp("choose-full", "ELEGIR EL ACCESO COMPLETO")
+                        stamp(
+                            "choose-full",
+                            tr!("ELEGIR EL ACCESO COMPLETO", "CHOOSE FULL ACCESS"),
+                        )
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenAccess))),
                     )
                     .into_any_element()
@@ -1053,13 +1184,19 @@ impl Render for InventoryView {
         let verified = self.verified();
         let (title, aside) = if verified || self.items.is_empty() {
             (
-                "INVENTARIO",
-                "Todo lo que guarda tu cuenta: equipo, piezas, reliquias, recursos, mods y arcanos. Solo lectura del juego, guardado en local.",
+                tr!("INVENTARIO", "INVENTORY"),
+                tr!(
+                    "Todo lo que guarda tu cuenta: equipo, piezas, reliquias, recursos, mods y arcanos. Solo lectura del juego, guardado en local.",
+                    "Everything your account holds: gear, parts, relics, resources, mods and arcanes. Read only from the game, stored locally."
+                ),
             )
         } else {
             (
-                "INVENTARIO GUARDADO",
-                "La última lectura sigue disponible para consultar y tasar. Sin el acceso Completo no se puede confirmar lo que tienes ahora.",
+                tr!("INVENTARIO GUARDADO", "SAVED INVENTORY"),
+                tr!(
+                    "La última lectura sigue disponible para consultar y tasar. Sin el acceso Completo no se puede confirmar lo que tienes ahora.",
+                    "The last read is still available to browse and price. Without Full access, what you have now cannot be confirmed."
+                ),
             )
         };
         let mut sheet = div()
@@ -1088,9 +1225,10 @@ impl Render for InventoryView {
             );
         if self.items.is_empty() {
             return sheet.child(if self.loading && !self.synced {
-                div()
-                    .py(px(28.))
-                    .child(prose("Leyendo el inventario guardado…"))
+                div().py(px(28.)).child(prose(tr!(
+                    "Leyendo el inventario guardado…",
+                    "Reading the saved inventory…"
+                )))
             } else {
                 self.unsynced(cx)
             });
@@ -1100,9 +1238,10 @@ impl Render for InventoryView {
             .child(self.controls(cx, narrow));
         let shown = self.shown().to_vec();
         if shown.is_empty() {
-            return sheet.child(div().py(px(28.)).child(prose(
+            return sheet.child(div().py(px(28.)).child(prose(tr!(
                 "Sin coincidencias. Prueba otra búsqueda o quita un filtro.",
-            )));
+                "No matches. Try another search or remove a filter."
+            ))));
         }
         let mut grid = div()
             .flex()
@@ -1126,23 +1265,27 @@ impl Render for InventoryView {
                 .flex()
                 .justify_between()
                 .items_center()
-                .child(stamp("inventory-prev", "← ANTERIOR").on_click(cx.listener(
-                    |v, _, _, cx| {
-                        v.page = v.page.saturating_sub(1);
-                        cx.notify()
-                    },
-                )))
+                .child(
+                    stamp("inventory-prev", tr!("← ANTERIOR", "← PREVIOUS")).on_click(cx.listener(
+                        |v, _, _, cx| {
+                            v.page = v.page.saturating_sub(1);
+                            cx.notify()
+                        },
+                    )),
+                )
                 .child(register(
-                    format!("PÁGINA {} / {pages}", self.page + 1),
+                    trf!("PÁGINA {} / {pages}", "PAGE {} / {pages}", self.page + 1),
                     9.,
                     palette().platinum_deep,
                 ))
-                .child(stamp("inventory-next", "SIGUIENTE →").on_click(cx.listener(
-                    move |v, _, _, cx| {
-                        v.page = (v.page + 1).min(pages - 1);
-                        cx.notify()
-                    },
-                ))),
+                .child(
+                    stamp("inventory-next", tr!("SIGUIENTE →", "NEXT →")).on_click(cx.listener(
+                        move |v, _, _, cx| {
+                            v.page = (v.page + 1).min(pages - 1);
+                            cx.notify()
+                        },
+                    )),
+                ),
         )
     }
 }

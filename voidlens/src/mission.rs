@@ -90,38 +90,38 @@ pub const COMMON: [&str; 11] = [
     "MT_ARTIFACT",
 ];
 
-/// The type as the Spanish client names it, or a readable form of an unknown code.
+/// The type as the game client names it, or a readable form of an unknown code.
 pub fn kind_name(kind: &str) -> String {
     let known = match kind {
-        "MT_SURVIVAL" => "Supervivencia",
-        "MT_DEFENSE" => "Defensa",
-        "MT_MOBILE_DEFENSE" => "Defensa móvil",
-        "MT_EXTERMINATION" => "Exterminio",
-        "MT_CAPTURE" => "Captura",
-        "MT_RESCUE" => "Rescate",
-        "MT_SABOTAGE" => "Sabotaje",
-        "MT_SPY" => "Espionaje",
-        "MT_INTEL" => "Espionaje",
-        "MT_EXCAVATE" => "Excavación",
-        "MT_TERRITORY" => "Interceptación",
-        "MT_INTERCEPTION" => "Interceptación",
-        "MT_DISRUPTION" => "Disrupción",
-        "MT_ASSASSINATION" => "Asesinato",
-        "MT_ARTIFACT" => "Disrupción",
-        "MT_HIVE" => "Colmena",
-        "MT_EVACUATION" => "Defección",
-        "MT_RETRIEVAL" => "Secuestro",
-        "MT_PURSUIT" => "Persecución",
-        "MT_ASSAULT" => "Asalto",
-        "MT_ALCHEMY" => "Alquimia",
-        "MT_VOID_CASCADE" => "Cascada del Vacío",
-        "MT_VOID_FLOOD" => "Inundación del Vacío",
-        "MT_VOID_ARMAGEDDON" => "Armagedón del Vacío",
-        "MT_CORRUPTION" => "Fisura del Vacío",
-        "MT_ARENA" => "Arena",
-        "MT_JUNCTION" => "Unión",
-        "MT_RAILJACK" => "Railjack",
-        "MT_ENDLESS_CAPTURE" => "Legado",
+        "MT_SURVIVAL" => tr!("Supervivencia", "Survival"),
+        "MT_DEFENSE" => tr!("Defensa", "Defense"),
+        "MT_MOBILE_DEFENSE" => tr!("Defensa móvil", "Mobile Defense"),
+        "MT_EXTERMINATION" => tr!("Exterminio", "Exterminate"),
+        "MT_CAPTURE" => tr!("Captura", "Capture"),
+        "MT_RESCUE" => tr!("Rescate", "Rescue"),
+        "MT_SABOTAGE" => tr!("Sabotaje", "Sabotage"),
+        "MT_SPY" => tr!("Espionaje", "Spy"),
+        "MT_INTEL" => tr!("Espionaje", "Spy"),
+        "MT_EXCAVATE" => tr!("Excavación", "Excavation"),
+        "MT_TERRITORY" => tr!("Interceptación", "Interception"),
+        "MT_INTERCEPTION" => tr!("Interceptación", "Interception"),
+        "MT_DISRUPTION" => tr!("Disrupción", "Disruption"),
+        "MT_ASSASSINATION" => tr!("Asesinato", "Assassination"),
+        "MT_ARTIFACT" => tr!("Disrupción", "Disruption"),
+        "MT_HIVE" => tr!("Colmena", "Hive"),
+        "MT_EVACUATION" => tr!("Defección", "Defection"),
+        "MT_RETRIEVAL" => tr!("Secuestro", "Hijack"),
+        "MT_PURSUIT" => tr!("Persecución", "Pursuit"),
+        "MT_ASSAULT" => tr!("Asalto", "Assault"),
+        "MT_ALCHEMY" => tr!("Alquimia", "Alchemy"),
+        "MT_VOID_CASCADE" => tr!("Cascada del Vacío", "Void Cascade"),
+        "MT_VOID_FLOOD" => tr!("Inundación del Vacío", "Void Flood"),
+        "MT_VOID_ARMAGEDDON" => tr!("Armagedón del Vacío", "Void Armageddon"),
+        "MT_CORRUPTION" => tr!("Fisura del Vacío", "Void Fissure"),
+        "MT_ARENA" => tr!("Arena", "Arena"),
+        "MT_JUNCTION" => tr!("Unión", "Junction"),
+        "MT_RAILJACK" => tr!("Railjack", "Railjack"),
+        "MT_ENDLESS_CAPTURE" => tr!("Legado", "Legacy"),
         _ => "",
     };
     if !known.is_empty() {
@@ -168,7 +168,12 @@ impl<'a> Scope<'a> {
     /// `Supervivencia` or `Supervivencia contra Corpus`.
     pub fn describe(self) -> String {
         match self.faction {
-            Some(faction) => format!("{} contra {}", kind_name(self.kind), faction.name()),
+            Some(faction) => trf!(
+                "{} contra {}",
+                "{} against {}",
+                kind_name(self.kind),
+                faction.name()
+            ),
             None => kind_name(self.kind),
         }
     }

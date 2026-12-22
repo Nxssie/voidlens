@@ -67,12 +67,19 @@ impl Preset {
     /// `Config 3 · Saryn Prime`, or the player's own name for it.
     pub fn label(&self) -> String {
         let name = if self.name.trim().is_empty() {
-            format!("Config {}", self.slot)
+            trf!("Config {}", "Loadout {}", self.slot)
         } else {
-            format!("Config {} «{}»", self.slot, self.name.trim())
+            trf!(
+                "Config {} «{}»",
+                "Loadout {} \"{}\"",
+                self.slot,
+                self.name.trim()
+            )
         };
         match &self.warframe {
-            Some(warframe) => format!("{name} · {warframe}"),
+            Some(warframe) => {
+                format!("{name} · {}", crate::names::item(warframe))
+            }
             None => name,
         }
     }
@@ -82,7 +89,7 @@ impl Preset {
         [&self.primary, &self.secondary, &self.melee]
             .into_iter()
             .flatten()
-            .cloned()
+            .map(|weapon| crate::names::item(weapon))
             .collect::<Vec<_>>()
             .join(" · ")
     }

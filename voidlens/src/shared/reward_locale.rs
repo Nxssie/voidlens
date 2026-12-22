@@ -55,7 +55,7 @@ pub fn game_language(log_head: &str) -> Option<String> {
     (!code.is_empty()).then_some(code)
 }
 
-fn read_game_language(ee_log: &Path) -> Option<String> {
+pub(crate) fn read_game_language(ee_log: &Path) -> Option<String> {
     let mut head = Vec::new();
     std::fs::File::open(ee_log)
         .ok()?

@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
-//! Pure arithmetic for a warframe build: mod capacity, rank-30 attributes and validation.
+//! Pure arithmetic for a build: mod capacity and validation for any [`Category`], rank-30
+//! attributes for a warframe. A weapon's numbers are in [`weapon`].
 //!
 //! Rules come from the WARFRAME Wiki (<https://wiki.warframe.com>):
 //!
@@ -29,7 +30,9 @@
 
 use std::collections::HashSet;
 
-use super::{Build, BuildData, FrameDef, ModDef, Polarity, SlotId, Slotted, Stat};
+pub mod weapon;
+
+use super::{Build, BuildData, Category, FrameDef, ModDef, Polarity, SlotId, Slotted, Stat, compat};
 
 /// What a mod polarity does in a slot polarity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +145,7 @@ pub fn slot_polarity(build: &Build, frame: &FrameDef, slot: SlotId) -> Option<Po
     match slot {
         SlotId::Aura => build.forma_aura.or(frame.aura),
         SlotId::Exilus => build.forma_exilus.or(frame.exilus),
+        SlotId::Stance => build.forma_stance,
         SlotId::General(index) => {
             let index = index as usize;
             build
@@ -150,6 +154,33 @@ pub fn slot_polarity(build: &Build, frame: &FrameDef, slot: SlotId) -> Option<Po
                 .copied()
                 .flatten()
                 .or_else(|| frame.polarities.get(index).copied())
+        }
+    }
+}
+
+/// The effective polarity of a slot for any build: a Forma override wins over the warframe's or
+/// weapon's innate polarity.
+pub fn polarity_at(build: &Build, data: &BuildData, slot: SlotId) -> Option<Polarity> {
+    if let Some(frame) = data.frame(&build.item) {
+        return slot_polarity(build, frame, slot);
+    }
+    let weapon = data.weapon(&build.item);
+    match slot {
+        SlotId::Aura => build.forma_aura,
+        SlotId::Exilus => build
+            .forma_exilus
+            .or_else(|| weapon.and_then(|weapon| weapon.exilus)),
+        SlotId::Stance => build
+            .forma_stance
+            .or_else(|| weapon.and_then(|weapon| weapon.stance)),
+        SlotId::General(index) => {
+            let index = index as usize;
+            build
+                .forma_general
+                .get(index)
+                .copied()
+                .flatten()
+                .or_else(|| weapon.and_then(|weapon| weapon.polarities.get(index).copied()))
         }
     }
 }
@@ -173,33 +204,40 @@ impl Capacity {
     }
 }
 
-/// Capacity for a build, or `None` when the frame is not in `data`.
+/// Capacity for a build, or `None` when its warframe or weapon is not in `data`.
+///
+/// An aura (warframes) and a stance (melee) add capacity the same way: their listed drain,
+/// doubled on a matching polarity.
 pub fn capacity(build: &Build, data: &BuildData) -> Option<Capacity> {
-    let frame = data.frame(&build.frame)?;
+    data.item_name(&build.item)?;
     let mut total = if build.reactor { 60 } else { 30 };
     let mut used = 0;
     let mut per_slot = Vec::new();
 
-    if let Some(slotted) = &build.aura
-        && let Some(module) = data.module(&slotted.unique)
-    {
-        let polarity = slot_polarity(build, frame, SlotId::Aura);
-        if module.aura {
+    for (slot, entry) in [(SlotId::Aura, &build.aura), (SlotId::Stance, &build.stance)] {
+        let Some(slotted) = entry else {
+            continue;
+        };
+        let Some(module) = data.module(&slotted.unique) else {
+            continue;
+        };
+        let polarity = polarity_at(build, data, slot);
+        if module.base_drain < 0 {
             let bonus = aura_bonus(module, slotted.rank, polarity);
             total += bonus;
-            per_slot.push((SlotId::Aura, bonus));
+            per_slot.push((slot, bonus));
         } else {
-            // Invalid aura-slot content; [issues] flags it, but keep the arithmetic total.
+            // Invalid content for the slot; [issues] flags it, but keep the arithmetic total.
             let cost = drain(module, slotted.rank, polarity);
             used += cost;
-            per_slot.push((SlotId::Aura, cost));
+            per_slot.push((slot, cost));
         }
     }
 
     if let Some(slotted) = &build.exilus
         && let Some(module) = data.module(&slotted.unique)
     {
-        let polarity = slot_polarity(build, frame, SlotId::Exilus);
+        let polarity = polarity_at(build, data, SlotId::Exilus);
         let cost = drain(module, slotted.rank, polarity);
         used += cost;
         per_slot.push((SlotId::Exilus, cost));
@@ -213,7 +251,7 @@ pub fn capacity(build: &Build, data: &BuildData) -> Option<Capacity> {
             continue;
         };
         let slot = SlotId::General(index as u8);
-        let polarity = slot_polarity(build, frame, slot);
+        let polarity = polarity_at(build, data, slot);
         let cost = drain(module, slotted.rank, polarity);
         used += cost;
         per_slot.push((slot, cost));
@@ -311,6 +349,9 @@ fn occupied_slots(build: &Build) -> Vec<(SlotId, &Slotted)> {
     if let Some(slotted) = &build.aura {
         slots.push((SlotId::Aura, slotted));
     }
+    if let Some(slotted) = &build.stance {
+        slots.push((SlotId::Stance, slotted));
+    }
     if let Some(slotted) = &build.exilus {
         slots.push((SlotId::Exilus, slotted));
     }
@@ -343,7 +384,7 @@ pub fn stats(build: &Build, data: &BuildData) -> Option<FrameStats> {
 
 /// [`stats`], counting conditional arcanes as met when `conditional` is true.
 pub fn stats_with(build: &Build, data: &BuildData, conditional: bool) -> Option<FrameStats> {
-    let frame = data.frame(&build.frame)?;
+    let frame = data.frame(&build.item)?;
 
     let slots = occupied_slots(build);
     let mut umbra_uniques: HashSet<&str> = HashSet::new();
@@ -490,7 +531,7 @@ pub enum Issue {
     Duplicate(SlotId),
     /// The mod cannot go in this slot, or an aura is outside the aura slot.
     WrongSlot(SlotId),
-    /// The mod is restricted to another warframe.
+    /// The mod is restricted to another warframe or weapon, or is for another kind of item.
     NotForFrame(SlotId),
     RankTooHigh(SlotId),
 }
@@ -508,16 +549,6 @@ fn base_frame_name(name: &str) -> &str {
         }
     }
     base
-}
-
-/// Whether a restricted mod (`only_for`) may go on this frame.
-///
-/// Augments for "Excalibur" are valid on "Excalibur Prime" and "Excalibur Umbra".
-fn fits_frame(module: &ModDef, frame: &FrameDef) -> bool {
-    match module.only_for.as_deref() {
-        None => true,
-        Some(only) => only == frame.name || only == base_frame_name(&frame.name),
-    }
 }
 
 /// Canonical family name for duplicate detection.
@@ -551,9 +582,9 @@ fn variant_family(name: &str) -> String {
 /// Unknown frames short-circuit to a single [`Issue::UnknownFrame`]. Slots are visited in display
 /// order (aura, exilus, general 0-7), and capacity overflow is appended last.
 pub fn issues(build: &Build, data: &BuildData) -> Vec<Issue> {
-    let Some(frame) = data.frame(&build.frame) else {
+    if data.item_name(&build.item).is_none() {
         return vec![Issue::UnknownFrame];
-    };
+    }
 
     let mut out = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -569,16 +600,19 @@ pub fn issues(build: &Build, data: &BuildData) -> Vec<Issue> {
         if !seen.insert(variant_family(&module.name)) {
             out.push(Issue::Duplicate(slot));
         }
-        let wrong_slot = match slot {
-            SlotId::Aura => !module.aura,
-            SlotId::Exilus => module.aura || !module.exilus,
-            SlotId::General(_) => module.aura,
+        // A mod for another item says so; one for this item in the wrong slot says that.
+        let for_item = match (build.category, data.frame(&build.item), data.weapon(&build.item)) {
+            (Category::Warframe, Some(frame), _) => compat::fits_frame(module, frame),
+            (_, _, Some(weapon)) => {
+                compat::fits_weapon(module, weapon)
+                    || (slot == SlotId::Stance && module.kind.eq_ignore_ascii_case("Stance Mod"))
+            }
+            _ => false,
         };
-        if wrong_slot {
-            out.push(Issue::WrongSlot(slot));
-        }
-        if !fits_frame(module, frame) {
+        if !for_item {
             out.push(Issue::NotForFrame(slot));
+        } else if !compat::fits(module, slot, build, data) {
+            out.push(Issue::WrongSlot(slot));
         }
     }
 
@@ -629,6 +663,8 @@ pub(crate) mod tests {
             exilus: false,
             only_for: None,
             set: None,
+            kind: String::new(),
+            compat: String::new(),
             ranks,
             image: None,
         }
@@ -890,6 +926,7 @@ pub(crate) mod tests {
             unique: "crepuscular".to_string(),
             name: "Arcane Crepuscular".to_string(),
             rarity: "Rare".to_string(),
+            kind: String::new(),
             max_rank: 5,
             ranks: vec![ArcaneRank::default(); 6],
             image: None,
@@ -917,6 +954,7 @@ pub(crate) mod tests {
             unique: "bellicose".to_string(),
             name: "Arcane Bellicose".to_string(),
             rarity: "Rare".to_string(),
+            kind: String::new(),
             max_rank: 5,
             ranks: vec![ArcaneRank::default(); 6],
             image: None,
@@ -950,6 +988,7 @@ pub(crate) mod tests {
                 blade,
             ],
             arcanes: vec![crepuscular, bellicose],
+            weapons: Vec::new(),
         }
     }
 
@@ -966,7 +1005,7 @@ pub(crate) mod tests {
 
     fn empty_build(frame: &str) -> Build {
         Build {
-            frame: frame.to_string(),
+            item: frame.to_string(),
             ..Build::default()
         }
     }

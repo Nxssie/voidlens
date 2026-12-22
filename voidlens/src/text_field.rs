@@ -1,6 +1,7 @@
 //! A one-line text field. GPUI 0.2.2 ships none, so this is the smallest one the market forms
 //! need: focus by click, typing, a caret that moves, backspace and delete, paste with Ctrl+V from
-//! GPUI's clipboard, and a masked mode for passwords and tokens.
+//! GPUI's clipboard, Ctrl+A to select the whole value (then type, paste, delete, copy or cut it),
+//! and a masked mode for passwords and tokens.
 //!
 //! The editing rules live in [`TextState`], apart from the element, so they are tested without a
 //! window. The field consumes every key it receives, so typing in it never reaches the window's
@@ -15,6 +16,8 @@ pub struct TextState {
     text: String,
     caret: usize,
     max_chars: usize,
+    /// Ctrl+A selected the whole value: the next edit replaces it and a move drops it.
+    all_selected: bool,
 }
 
 impl TextState {
@@ -23,6 +26,7 @@ impl TextState {
             text: String::new(),
             caret: 0,
             max_chars,
+            all_selected: false,
         }
     }
 
@@ -44,11 +48,32 @@ impl TextState {
     pub fn clear(&mut self) {
         self.text.clear();
         self.caret = 0;
+        self.all_selected = false;
+    }
+
+    /// Select the whole value, if there is one.
+    pub fn select_all(&mut self) {
+        self.all_selected = !self.text.is_empty();
+        self.caret = self.text.len();
+    }
+
+    pub fn all_selected(&self) -> bool {
+        self.all_selected
+    }
+
+    /// Drop the selection along with what it covered; true when there was one.
+    fn take_selection(&mut self) -> bool {
+        let had = self.all_selected;
+        if had {
+            self.clear();
+        }
+        had
     }
 
     /// Insert at the caret. Line breaks and other control characters are dropped, so a pasted
     /// token with a trailing newline arrives as one line, and nothing grows past `max_chars`.
     pub fn insert(&mut self, input: &str) {
+        self.take_selection();
         let room = self.max_chars.saturating_sub(self.text.chars().count());
         let kept = input
             .chars()
@@ -74,6 +99,9 @@ impl TextState {
     }
 
     pub fn backspace(&mut self) {
+        if self.take_selection() {
+            return;
+        }
         if let Some(start) = self.previous() {
             self.text.replace_range(start..self.caret, "");
             self.caret = start;
@@ -81,24 +109,36 @@ impl TextState {
     }
 
     pub fn delete(&mut self) {
+        if self.take_selection() {
+            return;
+        }
         if let Some(end) = self.next() {
             self.text.replace_range(self.caret..end, "");
         }
     }
 
+    /// With everything selected, Left lands at the start and Right at the end, as in a browser.
     pub fn left(&mut self) {
+        if std::mem::take(&mut self.all_selected) {
+            return self.home();
+        }
         self.caret = self.previous().unwrap_or(0);
     }
 
     pub fn right(&mut self) {
+        if std::mem::take(&mut self.all_selected) {
+            return self.end();
+        }
         self.caret = self.next().unwrap_or(self.caret);
     }
 
     pub fn home(&mut self) {
+        self.all_selected = false;
         self.caret = 0;
     }
 
     pub fn end(&mut self) {
+        self.all_selected = false;
         self.caret = self.text.len();
     }
 
@@ -129,6 +169,8 @@ pub struct TextField {
     state: TextState,
     focus: FocusHandle,
     placeholder: SharedString,
+    /// The placeholder in Spanish and English, drawn in the app's language.
+    translated: Option<(&'static str, &'static str)>,
     masked: bool,
 }
 
@@ -146,8 +188,16 @@ impl TextField {
             state: TextState::new(256),
             focus: cx.focus_handle(),
             placeholder: placeholder.into(),
+            translated: None,
             masked: false,
         }
+    }
+
+    /// A field whose placeholder follows the app's language, even after a switch.
+    pub fn translated(es: &'static str, en: &'static str, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(es, cx);
+        field.translated = Some((es, en));
+        field
     }
 
     pub fn masked(mut self) -> Self {
@@ -191,8 +241,16 @@ impl TextField {
                         self.state.insert(&text);
                     }
                 }
+                // Copying a masked value would leak it, so only plain fields copy or cut.
+                "c" | "x" if self.state.all_selected() && !self.masked => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(self.state.text().to_owned()));
+                    if keystroke.key == "x" {
+                        self.state.clear();
+                    }
+                }
                 "u" => self.state.clear(),
-                "a" | "home" => self.state.home(),
+                "a" => self.state.select_all(),
+                "home" => self.state.home(),
                 "e" | "end" => self.state.end(),
                 _ => {}
             }
@@ -208,7 +266,7 @@ impl TextField {
                 "right" => self.state.right(),
                 "home" => self.state.home(),
                 "end" => self.state.end(),
-                "escape" => {}
+                "escape" => self.state.end(),
                 // AltGr arrives as Alt with the character it composed, which is how `@` is typed
                 // on a Spanish layout, so only the composed character is read.
                 key => {
@@ -234,6 +292,7 @@ impl Render for TextField {
         let focused = self.focus.is_focused(window);
         let (before, after) = self.state.display(self.masked);
         let empty = self.state.text().is_empty();
+        let selected = focused && self.state.all_selected();
         let caret = div().flex_none().w(px(1.5)).h(px(15.)).bg(rgb(if focused {
             palette().gold
         } else {
@@ -270,7 +329,22 @@ impl Render for TextField {
             .map(|field| {
                 if empty {
                     field.child(caret).child(
-                        register(self.placeholder.clone(), 9., palette().platinum_deep).ml(px(6.)),
+                        register(
+                            match self.translated {
+                                Some((es, en)) => SharedString::from(tr!(es, en)),
+                                None => self.placeholder.clone(),
+                            },
+                            9.,
+                            palette().platinum_deep,
+                        )
+                        .ml(px(6.)),
+                    )
+                } else if selected {
+                    field.child(
+                        div()
+                            .flex_none()
+                            .bg(rgb(palette().rule_control))
+                            .child(before),
                     )
                 } else {
                     field
@@ -307,6 +381,35 @@ mod tests {
         state.right();
         state.delete();
         assert_eq!(state.caret(), state.text().len());
+    }
+
+    #[::core::prelude::v1::test]
+    fn select_all_is_replaced_or_cleared_by_the_next_edit() {
+        let mut state = TextState::new(64);
+        state.select_all();
+        assert!(!state.all_selected(), "nothing to select in an empty field");
+        state.insert("Rhino Prime");
+        state.select_all();
+        state.insert("N");
+        assert_eq!((state.text(), state.caret()), ("N", 1));
+        state.insert("ova");
+        state.select_all();
+        state.backspace();
+        assert_eq!(state.text(), "");
+        state.insert("Nova");
+        state.select_all();
+        state.delete();
+        assert_eq!(state.text(), "");
+        state.insert("Nova");
+        state.select_all();
+        state.left();
+        assert_eq!((state.caret(), state.all_selected()), (0, false));
+        state.insert("x");
+        assert_eq!(
+            state.text(),
+            "xNova",
+            "a move drops the selection, not the text"
+        );
     }
 
     #[::core::prelude::v1::test]

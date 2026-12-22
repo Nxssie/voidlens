@@ -127,19 +127,23 @@ impl MarketView {
         pacer: RequestPacer,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = |placeholder: &'static str, cx: &mut Context<Self>| {
-            cx.new(|cx| TextField::new(placeholder, cx))
+        let field = |es: &'static str, en: &'static str, cx: &mut Context<Self>| {
+            cx.new(|cx| TextField::translated(es, en, cx))
         };
-        let email = field("CORREO DE WARFRAME.MARKET", cx);
-        let password = cx.new(|cx| TextField::new("CONTRASEÑA", cx).masked());
+        let email = field("CORREO DE WARFRAME.MARKET", "WARFRAME.MARKET EMAIL", cx);
+        let password = cx.new(|cx| TextField::translated("CONTRASEÑA", "PASSWORD", cx).masked());
         let token = cx.new(|cx| {
-            TextField::new("PEGA EL TOKEN JWT (CTRL+V)", cx)
-                .masked()
-                .max_chars(4096)
+            TextField::translated(
+                "PEGA EL TOKEN JWT (CTRL+V)",
+                "PASTE THE JWT TOKEN (CTRL+V)",
+                cx,
+            )
+            .masked()
+            .max_chars(4096)
         });
-        let query = field("ESCRIBE EL NOMBRE DE LA PIEZA…", cx);
-        let price = cx.new(|cx| TextField::new("PLATINO", cx).max_chars(6));
-        let quantity = cx.new(|cx| TextField::new("CANTIDAD", cx).max_chars(4));
+        let query = field("ESCRIBE EL NOMBRE DE LA PIEZA…", "TYPE THE ITEM NAME…", cx);
+        let price = cx.new(|cx| TextField::translated("PLATINO", "PLATINUM", cx).max_chars(6));
+        let quantity = cx.new(|cx| TextField::translated("CANTIDAD", "QUANTITY", cx).max_chars(4));
         for field in [&email, &password, &token, &query, &price, &quantity] {
             cx.subscribe(field, Self::on_field).detach();
         }
@@ -163,9 +167,12 @@ impl MarketView {
             available: available_width(1110.),
             narrow: false,
         };
-        view.run("CONSULTANDO…", Slot::Refresh, cx, |market| {
-            market.refresh().map(|()| None)
-        });
+        view.run(
+            tr!("CONSULTANDO…", "CHECKING…"),
+            Slot::Refresh,
+            cx,
+            |market| market.refresh().map(|()| None),
+        );
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(PRESENCE_POLL).await;
@@ -241,7 +248,9 @@ impl MarketView {
     pub fn shown(&mut self, cx: &mut Context<Self>) {
         self.unlink_armed = false;
         if self.busy.is_none() {
-            self.run("LEYENDO…", Slot::Refresh, cx, |_| Ok(None));
+            self.run(tr!("LEYENDO…", "READING…"), Slot::Refresh, cx, |_| {
+                Ok(None)
+            });
         }
     }
 
@@ -338,29 +347,51 @@ impl MarketView {
                 let email = self.email.read(cx).text().trim().to_owned();
                 let password = self.password.read(cx).text().to_owned();
                 if email.is_empty() || password.is_empty() {
-                    self.fail(Slot::Link, "Escribe el correo y la contraseña");
+                    self.fail(
+                        Slot::Link,
+                        tr!(
+                            "Escribe el correo y la contraseña",
+                            "Enter your email and password"
+                        ),
+                    );
                     return cx.notify();
                 }
                 // The password is used once and not kept, even in the field.
                 self.password.update(cx, |field, cx| field.clear(cx));
-                self.run("VINCULANDO…", Slot::Link, cx, move |market| {
-                    market
-                        .sign_in(&email, &password)
-                        .map(|()| Some("Cuenta vinculada".into()))
-                });
+                self.run(
+                    tr!("VINCULANDO…", "LINKING…"),
+                    Slot::Link,
+                    cx,
+                    move |market| {
+                        market
+                            .sign_in(&email, &password)
+                            .map(|()| Some(tr!("Cuenta vinculada", "Account linked").to_owned()))
+                    },
+                );
             }
             LinkMode::Token => {
                 let token = self.token.read(cx).text().trim().to_owned();
                 if token.is_empty() {
-                    self.fail(Slot::Link, "Pega el token de warframe.market");
+                    self.fail(
+                        Slot::Link,
+                        tr!(
+                            "Pega el token de warframe.market",
+                            "Paste the warframe.market token"
+                        ),
+                    );
                     return cx.notify();
                 }
                 self.token.update(cx, |field, cx| field.clear(cx));
-                self.run("VINCULANDO…", Slot::Link, cx, move |market| {
-                    market
-                        .link_token(&token)
-                        .map(|()| Some("Cuenta vinculada".into()))
-                });
+                self.run(
+                    tr!("VINCULANDO…", "LINKING…"),
+                    Slot::Link,
+                    cx,
+                    move |market| {
+                        market
+                            .link_token(&token)
+                            .map(|()| Some(tr!("Cuenta vinculada", "Account linked").to_owned()))
+                    },
+                );
             }
         }
     }
@@ -444,26 +475,43 @@ impl MarketView {
         let price = market::parse_price(self.price.read(cx).text());
         let quantity = market::parse_quantity(self.quantity.read(cx).text(), held);
         let (Ok(price), Ok(quantity)) = (price, quantity) else {
-            self.fail(Slot::Form, "Revisa el precio y la cantidad");
+            self.fail(
+                Slot::Form,
+                tr!(
+                    "Revisa el precio y la cantidad",
+                    "Check the price and quantity"
+                ),
+            );
             return cx.notify();
         };
         self.form = None;
         match form {
             Form::Edit { order_id } => {
                 let slot = Slot::Order(order_id.clone());
-                self.run("GUARDANDO…", slot, cx, move |market| {
-                    market
-                        .update(&order_id, price, quantity)
-                        .map(|()| Some(format!("Orden actualizada · {price} pl × {quantity}")))
+                self.run(tr!("GUARDANDO…", "SAVING…"), slot, cx, move |market| {
+                    market.update(&order_id, price, quantity).map(|()| {
+                        Some(trf!(
+                            "Orden actualizada · {price} pl × {quantity}",
+                            "Order updated · {price} pl × {quantity}"
+                        ))
+                    })
                 });
             }
             Form::New { row_id: Some(row) } => {
                 let visible = self.visible;
-                self.run("PUBLICANDO…", Slot::Listing, cx, move |market| {
-                    market
-                        .create(&row, price, quantity, visible)
-                        .map(|()| Some(format!("Publicada · {price} pl × {quantity}")))
-                });
+                self.run(
+                    tr!("PUBLICANDO…", "PUBLISHING…"),
+                    Slot::Listing,
+                    cx,
+                    move |market| {
+                        market.create(&row, price, quantity, visible).map(|()| {
+                            Some(trf!(
+                                "Publicada · {price} pl × {quantity}",
+                                "Published · {price} pl × {quantity}"
+                            ))
+                        })
+                    },
+                );
             }
             Form::New { row_id: None } => {}
         }
@@ -482,8 +530,10 @@ impl MarketView {
         }
         self.armed = None;
         let slot = Slot::Order(id.clone());
-        self.run("QUITANDO…", slot, cx, move |market| {
-            market.remove(&id).map(|()| Some("Orden retirada".into()))
+        self.run(tr!("QUITANDO…", "REMOVING…"), slot, cx, move |market| {
+            market
+                .remove(&id)
+                .map(|()| Some(tr!("Orden retirada", "Order removed").to_owned()))
         });
     }
 
@@ -493,20 +543,28 @@ impl MarketView {
         }
         self.unlink_armed = false;
         self.form = None;
-        self.run("DESVINCULANDO…", Slot::Unlink, cx, |market| {
-            market
-                .sign_out()
-                .map(|()| Some("Cuenta desvinculada".into()))
-        });
+        self.run(
+            tr!("DESVINCULANDO…", "UNLINKING…"),
+            Slot::Unlink,
+            cx,
+            |market| {
+                market
+                    .sign_out()
+                    .map(|()| Some(tr!("Cuenta desvinculada", "Account unlinked").to_owned()))
+            },
+        );
     }
 
     fn presence(&mut self, wanted: Option<Presence>, auto: bool, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
-        self.run("ESTADO…", Slot::Presence, cx, move |market| {
-            market.set_presence(wanted, auto).map(|()| None)
-        });
+        self.run(
+            tr!("ESTADO…", "PRESENCE…"),
+            Slot::Presence,
+            cx,
+            move |market| market.set_presence(wanted, auto).map(|()| None),
+        );
     }
 }
 
@@ -675,25 +733,25 @@ fn band_cell(figure: Div, label: &'static str, note: String, first: bool, compac
 /// "hace 3 min", from the unix seconds a fetch was stamped with.
 fn fetched_ago(stamp: Option<&str>) -> String {
     let Some(then) = stamp.and_then(|s| s.parse::<u64>().ok()) else {
-        return "Sin consultar todavía".into();
+        return tr!("Sin consultar todavía", "Not checked yet").to_owned();
     };
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     match now.saturating_sub(then) {
-        0..60 => "Consultado ahora mismo".into(),
-        s @ 60..3600 => format!("Consultado hace {} min", s / 60),
-        s => format!("Consultado hace {} h", s / 3600),
+        0..60 => tr!("Consultado ahora mismo", "Checked just now").to_owned(),
+        s @ 60..3600 => trf!("Consultado hace {} min", "Checked {} min ago", s / 60),
+        s => trf!("Consultado hace {} h", "Checked {} h ago", s / 3600),
     }
 }
 
 fn presence_word(status: Option<Presence>) -> &'static str {
     match status {
-        Some(Presence::Online) => "en línea",
-        Some(Presence::Ingame) => "en partida",
-        Some(Presence::Invisible) => "invisible",
-        None => "desconectado",
+        Some(Presence::Online) => tr!("en línea", "online"),
+        Some(Presence::Ingame) => tr!("en partida", "in game"),
+        Some(Presence::Invisible) => tr!("invisible", "invisible"),
+        None => tr!("desconectado", "offline"),
     }
 }
 
@@ -702,7 +760,7 @@ impl MarketView {
         let busy = self.busy.is_some();
         let credentials = choice(
             "mode-credentials",
-            "CORREO Y CONTRASEÑA",
+            tr!("CORREO Y CONTRASEÑA", "EMAIL AND PASSWORD"),
             self.mode == LinkMode::Credentials,
             !busy,
         );
@@ -720,7 +778,7 @@ impl MarketView {
         };
         let token = choice(
             "mode-token",
-            "PEGAR UN TOKEN",
+            tr!("PEGAR UN TOKEN", "PASTE A TOKEN"),
             self.mode == LinkMode::Token,
             !busy,
         );
@@ -746,25 +804,33 @@ impl MarketView {
             LinkMode::Credentials => div()
                 .flex()
                 .gap(px(10.))
-                .child(labelled("CORREO", self.email.clone(), None))
-                .child(labelled("CONTRASEÑA", self.password.clone(), None)),
-            LinkMode::Token => div()
-                .flex()
-                .child(labelled("TOKEN JWT", self.token.clone(), None)),
+                .child(labelled(tr!("CORREO", "EMAIL"), self.email.clone(), None))
+                .child(labelled(
+                    tr!("CONTRASEÑA", "PASSWORD"),
+                    self.password.clone(),
+                    None,
+                )),
+            LinkMode::Token => div().flex().child(labelled(
+                tr!("TOKEN JWT", "JWT TOKEN"),
+                self.token.clone(),
+                None,
+            )),
         };
         let note = match self.mode {
-            LinkMode::Credentials => {
-                "La contraseña se envía una sola vez a warframe.market para obtener un token y no se guarda. Si el inicio de sesión no está disponible, pega un token."
-            }
-            LinkMode::Token => {
-                "El token se comprueba contra warframe.market antes de guardarlo. Lo encuentras en la cookie JWT de una sesión abierta en el navegador."
-            }
+            LinkMode::Credentials => tr!(
+                "La contraseña se envía una sola vez a warframe.market para obtener un token y no se guarda. Si el inicio de sesión no está disponible, pega un token.",
+                "The password is sent once to warframe.market to obtain a token and is not saved. If sign-in is unavailable, paste a token."
+            ),
+            LinkMode::Token => tr!(
+                "El token se comprueba contra warframe.market antes de guardarlo. Lo encuentras en la cookie JWT de una sesión abierta en el navegador.",
+                "The token is checked against warframe.market before saving it. You can find it in the JWT cookie of a session open in the browser."
+            ),
         };
         let link = action_button(
             "link",
             self.busy.unwrap_or(match self.mode {
-                LinkMode::Credentials => "INICIAR SESIÓN",
-                LinkMode::Token => "VINCULAR TOKEN",
+                LinkMode::Credentials => tr!("INICIAR SESIÓN", "SIGN IN"),
+                LinkMode::Token => tr!("VINCULAR TOKEN", "LINK TOKEN"),
             }),
             !busy,
         );
@@ -792,9 +858,13 @@ impl MarketView {
             .flex()
             .flex_col()
             .gap(px(if compact { 14. } else { 16. }))
-            .child(register("VINCULAR CUENTA", 9., palette().gold))
+            .child(register(
+                tr!("VINCULAR CUENTA", "LINK ACCOUNT"),
+                9.,
+                palette().gold,
+            ))
             .child(mark(
-                "SIN CUENTA VINCULADA",
+                tr!("SIN CUENTA VINCULADA", "NO LINKED ACCOUNT"),
                 if compact { 24. } else { 26. },
                 palette().platinum,
             ));
@@ -817,19 +887,22 @@ impl MarketView {
                     .flex_col()
                     .gap(px(8.))
                     .child(register(
-                        "LO QUE HACE LA VINCULACIÓN",
+                        tr!("LO QUE HACE LA VINCULACIÓN", "WHAT LINKING DOES"),
                         9.,
                         palette().platinum,
                     ))
-                    .child(prose(
+                    .child(prose(tr!(
                         "Lista tus órdenes de venta y las compara con tu inventario sincronizado: avisa de las que ya no puedes cubrir y de las que superan lo que tienes.",
-                    ))
-                    .child(prose(
+                        "Lists your sell orders and compares them with your synced inventory: it warns about the ones you can no longer cover and the ones that exceed what you have."
+                    )))
+                    .child(prose(tr!(
                         "Publica, edita y retira órdenes, y fija tu estado en el mercado. Es opcional: Void Lens funciona igual sin cuenta.",
-                    ))
-                    .child(prose(
+                        "Publishes, edits and removes orders, and sets your market presence. It is optional: Void Lens works the same without an account."
+                    )))
+                    .child(prose(tr!(
                         "La credencial se guarda en el llavero del sistema si hay uno disponible, y si no, en la base de datos local.",
-                    )),
+                        "The credential is stored in the system keyring when one is available, and otherwise in the local database."
+                    ))),
             )
     }
 
@@ -872,9 +945,10 @@ impl MarketView {
                             palette().platinum,
                         ))
                         .child(platinum(if compact { 20. } else { 22. })),
-                    "PLATINO PUBLICADO",
-                    format!(
+                    tr!("PLATINO PUBLICADO", "LISTED PLATINUM"),
+                    trf!(
                         "Solo ventas visibles · {}",
+                        "Visible sell orders only · {}",
                         fetched_ago(account.fetched_at.as_deref())
                     ),
                     true,
@@ -893,15 +967,27 @@ impl MarketView {
                             palette().platinum_dim
                         },
                     ),
-                    "REQUIEREN ATENCIÓN",
+                    tr!("REQUIEREN ATENCIÓN", "NEED ATTENTION"),
                     if account.flagged > 0 {
-                        "Publicadas por encima de lo que tienes".into()
+                        tr!(
+                            "Publicadas por encima de lo que tienes",
+                            "Listed above what you have"
+                        )
+                        .to_owned()
                     } else if !self.snapshot.full && !account.orders.is_empty() {
-                        "Sin acceso Completo no se comprueba el inventario".into()
+                        tr!(
+                            "Sin acceso Completo no se comprueba el inventario",
+                            "Without Full access the inventory is not checked"
+                        )
+                        .to_owned()
                     } else if unverifiable {
-                        "No todas se pudieron comprobar".into()
+                        tr!("No todas se pudieron comprobar", "Not all could be checked").to_owned()
                     } else {
-                        "Todas coinciden con la colección".into()
+                        tr!(
+                            "Todas coinciden con la colección",
+                            "All match the collection"
+                        )
+                        .to_owned()
                     },
                     false,
                     compact,
@@ -911,7 +997,11 @@ impl MarketView {
                 2,
                 band_cell(
                     mark(
-                        if relink { "RECHAZADA" } else { "VINCULADA" },
+                        if relink {
+                            tr!("RECHAZADA", "REJECTED")
+                        } else {
+                            tr!("VINCULADA", "LINKED")
+                        },
                         mark_size,
                         if relink {
                             palette().oxblood
@@ -919,14 +1009,25 @@ impl MarketView {
                             palette().platinum
                         },
                     ),
-                    "CUENTA",
+                    tr!("CUENTA", "ACCOUNT"),
                     if relink {
-                        "Vuelve a iniciar sesión o pega un token nuevo".into()
-                    } else {
-                        format!(
+                        tr!(
+                            "Vuelve a iniciar sesión o pega un token nuevo",
+                            "Sign in again or paste a new token"
+                        )
+                        .to_owned()
+                    } else if account.backing.is_some() {
+                        trf!(
                             "Credencial guardada en {}",
+                            "Credential stored in {}",
                             market::backing_label(account.backing)
                         )
+                    } else {
+                        tr!(
+                            "Credencial guardada en ningún sitio",
+                            "Credential not stored anywhere"
+                        )
+                        .to_owned()
                     },
                     narrow,
                     compact,
@@ -936,13 +1037,18 @@ impl MarketView {
 
     fn refresh_control(&self, cx: &mut Context<Self>) -> Div {
         let enabled = self.busy.is_none();
-        let label = self.busy.unwrap_or("↻ ACTUALIZAR ÓRDENES");
+        let label = self
+            .busy
+            .unwrap_or(tr!("↻ ACTUALIZAR ÓRDENES", "↻ REFRESH ORDERS"));
         let button = action_button("refresh-orders", label, enabled);
         let button = if enabled {
             button.on_click(cx.listener(|v, _, _, cx| {
-                v.run("CONSULTANDO…", Slot::Refresh, cx, |market| {
-                    market.refresh().map(|()| None)
-                });
+                v.run(
+                    tr!("CONSULTANDO…", "CHECKING…"),
+                    Slot::Refresh,
+                    cx,
+                    |market| market.refresh().map(|()| None),
+                );
             }))
         } else {
             button
@@ -960,43 +1066,52 @@ impl MarketView {
 
     fn unlink_control(&self, cx: &mut Context<Self>) -> Div {
         let busy = self.busy.is_some();
-        let control =
-            if self.unlink_armed {
-                let confirm = action_button("sign-out-confirm", "CONFIRMAR", !busy);
-                let confirm = if !busy {
-                    confirm.on_click(cx.listener(|v, _, _, cx| v.confirm_unlink(cx)))
-                } else {
-                    confirm
-                };
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(6.))
-                    .child(register("¿DESVINCULAR?", 9., palette().oxblood))
-                    .child(confirm)
-                    .child(action_button("sign-out-cancel", "CANCELAR", true).on_click(
+        let control = if self.unlink_armed {
+            let confirm = action_button("sign-out-confirm", tr!("CONFIRMAR", "CONFIRM"), !busy);
+            let confirm = if !busy {
+                confirm.on_click(cx.listener(|v, _, _, cx| v.confirm_unlink(cx)))
+            } else {
+                confirm
+            };
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(6.))
+                .child(register(
+                    tr!("¿DESVINCULAR?", "UNLINK?"),
+                    9.,
+                    palette().oxblood,
+                ))
+                .child(confirm)
+                .child(
+                    action_button("sign-out-cancel", tr!("CANCELAR", "CANCEL"), true).on_click(
                         cx.listener(|v, _, _, cx| {
                             v.unlink_armed = false;
                             cx.notify()
                         }),
-                    ))
+                    ),
+                )
+        } else {
+            let button = action_button(
+                "sign-out",
+                tr!("DESVINCULAR CUENTA", "UNLINK ACCOUNT"),
+                !busy,
+            );
+            let button = if !busy {
+                button.on_click(cx.listener(|v, _, _, cx| {
+                    v.unlink_armed = true;
+                    if v.error.as_ref().is_some_and(|f| f.slot == Slot::Unlink) {
+                        v.error = None;
+                    }
+                    cx.notify()
+                }))
             } else {
-                let button = action_button("sign-out", "DESVINCULAR CUENTA", !busy);
-                let button = if !busy {
-                    button.on_click(cx.listener(|v, _, _, cx| {
-                        v.unlink_armed = true;
-                        if v.error.as_ref().is_some_and(|f| f.slot == Slot::Unlink) {
-                            v.error = None;
-                        }
-                        cx.notify()
-                    }))
-                } else {
-                    button
-                };
-                div().flex().child(button)
+                button
             };
+            div().flex().child(button)
+        };
         let mut column = div()
             .flex()
             .flex_col()
@@ -1009,7 +1124,10 @@ impl MarketView {
                     .text_size(px(11.))
                     .line_height(px(15.))
                     .text_color(rgb(palette().platinum_deep))
-                    .child("Se borrará la credencial guardada en esta máquina."),
+                    .child(tr!(
+                        "Se borrará la credencial guardada en esta máquina.",
+                        "The credential stored on this machine will be deleted."
+                    )),
             );
         }
         if let Some(error) = self.error_for(&Slot::Unlink) {
@@ -1033,10 +1151,22 @@ impl MarketView {
         let busy = self.busy.is_some();
         let choices_enabled = !presence.auto && !busy;
         let choices = [
-            ("p-off", "DESCONECTADO", None),
-            ("p-online", "EN LÍNEA", Some(Presence::Online)),
-            ("p-ingame", "EN PARTIDA", Some(Presence::Ingame)),
-            ("p-invisible", "INVISIBLE", Some(Presence::Invisible)),
+            ("p-off", tr!("DESCONECTADO", "OFFLINE"), None),
+            (
+                "p-online",
+                tr!("EN LÍNEA", "ONLINE"),
+                Some(Presence::Online),
+            ),
+            (
+                "p-ingame",
+                tr!("EN PARTIDA", "IN GAME"),
+                Some(Presence::Ingame),
+            ),
+            (
+                "p-invisible",
+                tr!("INVISIBLE", "INVISIBLE"),
+                Some(Presence::Invisible),
+            ),
         ]
         .map(|(id, label, value)| {
             let button = choice(id, label, presence.wanted == value, choices_enabled);
@@ -1047,7 +1177,12 @@ impl MarketView {
             }
         });
         let auto_enabled = !busy;
-        let auto = toggle("p-auto", "SEGUIR EL JUEGO", presence.auto, auto_enabled);
+        let auto = toggle(
+            "p-auto",
+            tr!("SEGUIR EL JUEGO", "FOLLOW THE GAME"),
+            presence.auto,
+            auto_enabled,
+        );
         let auto = if auto_enabled {
             auto.on_click(cx.listener(move |v, _, _, cx| {
                 let auto = !v.snapshot.account.presence.auto;
@@ -1058,16 +1193,29 @@ impl MarketView {
             auto
         };
         let note = if presence.status != presence.wanted {
-            "Esperando respuesta de warframe.market…".to_owned()
+            tr!(
+                "Esperando respuesta de warframe.market…",
+                "Waiting for warframe.market…"
+            )
+            .to_owned()
         } else if presence.auto {
-            format!(
+            trf!(
                 "Sigue al proceso de Warframe en esta máquina. Te ven {}.",
+                "Follows the Warframe process on this machine. Others see you {}.",
                 presence_word(presence.wanted)
             )
         } else if presence.wanted.is_some() {
-            "Se mantiene mientras Void Lens esté abierto.".into()
+            tr!(
+                "Se mantiene mientras Void Lens esté abierto.",
+                "Held while Void Lens is open."
+            )
+            .to_owned()
         } else {
-            "Desconectado no anuncia nada a warframe.market.".into()
+            tr!(
+                "Desconectado no anuncia nada a warframe.market.",
+                "Offline announces nothing to warframe.market."
+            )
+            .to_owned()
         };
         let mut block = div()
             .flex()
@@ -1080,7 +1228,11 @@ impl MarketView {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.))
-                    .child(register("ESTADO EN EL MERCADO", 9., palette().platinum))
+                    .child(register(
+                        tr!("ESTADO EN EL MERCADO", "MARKET PRESENCE"),
+                        9.,
+                        palette().platinum,
+                    ))
                     .children(choices)
                     .child(div().w(px(1.)).h(px(14.)).bg(rgb(palette().rule)))
                     .child(auto),
@@ -1132,8 +1284,8 @@ impl MarketView {
         let save_enabled = valid && !busy;
         let save_label = match (self.busy, edit) {
             (Some(label), _) => label,
-            (None, true) => "GUARDAR ORDEN",
-            (None, false) => "PUBLICAR",
+            (None, true) => tr!("GUARDAR ORDEN", "SAVE ORDER"),
+            (None, false) => tr!("PUBLICAR", "PUBLISH"),
         };
         let save = action_button("save", save_label, save_enabled);
         let save = if save_enabled {
@@ -1143,7 +1295,7 @@ impl MarketView {
         };
         let visible = toggle(
             "visible",
-            "VISIBLE PARA LOS COMPRADORES",
+            tr!("VISIBLE PARA LOS COMPRADORES", "VISIBLE TO BUYERS"),
             self.visible,
             !busy,
         );
@@ -1176,8 +1328,12 @@ impl MarketView {
                             .truncate(),
                     )
                     .child(
-                        register(format!("TIENES ×{held}"), 9., palette().platinum_deep)
-                            .flex_none(),
+                        register(
+                            trf!("TIENES ×{held}", "YOU HAVE ×{held}"),
+                            9.,
+                            palette().platinum_deep,
+                        )
+                        .flex_none(),
                     ),
             )
             .child(
@@ -1185,11 +1341,15 @@ impl MarketView {
                     .flex()
                     .gap(px(10.))
                     .child(labelled(
-                        "PLATINO POR UNIDAD",
+                        tr!("PLATINO POR UNIDAD", "PLATINUM PER UNIT"),
                         self.price.clone(),
                         price_problem,
                     ))
-                    .child(labelled("CANTIDAD", self.quantity.clone(), count_problem)),
+                    .child(labelled(
+                        tr!("CANTIDAD", "QUANTITY"),
+                        self.quantity.clone(),
+                        count_problem,
+                    )),
             )
             .when_some(self.error_for(&Slot::Form), |form, error| form.child(error))
             .child(
@@ -1202,13 +1362,13 @@ impl MarketView {
                     .child(div().flex_1())
                     .child(save)
                     .child(
-                        action_button("cancel", "CANCELAR", true).on_click(cx.listener(
-                            |v, _, _, cx| {
+                        action_button("cancel", tr!("CANCELAR", "CANCEL"), true).on_click(
+                            cx.listener(|v, _, _, cx| {
                                 v.form = None;
                                 v.clear_error_at(&[Slot::Form]);
                                 cx.notify()
-                            },
-                        )),
+                            }),
+                        ),
                     ),
             )
     }
@@ -1225,7 +1385,11 @@ impl MarketView {
         let busy = self.busy.is_some();
         let Some(Form::New { row_id }) = &self.form else {
             let enabled = !sellable.is_empty() && !busy;
-            let button = action_button("new-listing", "+ NUEVA PUBLICACIÓN", enabled);
+            let button = action_button(
+                "new-listing",
+                tr!("+ NUEVA PUBLICACIÓN", "+ NEW LISTING"),
+                enabled,
+            );
             let button = if enabled {
                 button.on_click(cx.listener(|v, _, window, cx| {
                     v.open_form(Form::New { row_id: None }, window, cx)
@@ -1242,9 +1406,15 @@ impl MarketView {
                     .child(button)
                     .when(sellable.is_empty(), |row| {
                         row.child(prose(if self.snapshot.full {
-                            "Ninguna pieza de tu inventario sincronizado se puede publicar todavía."
+                            tr!(
+                                "Ninguna pieza de tu inventario sincronizado se puede publicar todavía.",
+                                "No piece of your synced inventory can be listed yet."
+                            )
                         } else {
-                            "Publicar desde tu colección necesita el acceso Completo y un inventario sincronizado."
+                            tr!(
+                                "Publicar desde tu colección necesita el acceso Completo y un inventario sincronizado.",
+                                "Listing from your collection needs Full access and a synced inventory."
+                            )
                         }))
                     }),
             );
@@ -1255,16 +1425,20 @@ impl MarketView {
         };
         if let Some(row) = row_id.as_deref().and_then(|id| self.held(id)) {
             return Some(self.sell_form(
-                format!("PUBLICAR {}", row.name.to_uppercase()),
+                trf!(
+                    "PUBLICAR {}",
+                    "LIST {}",
+                    crate::names::item(&row.name).to_uppercase()
+                ),
                 row.quantity,
                 false,
                 cx,
             ));
         }
-        let query = self.query.read(cx).text().trim().to_lowercase();
+        let query = self.query.read(cx).text().trim().to_owned();
         let matches = sellable
             .iter()
-            .filter(|row| !query.is_empty() && row.name.to_lowercase().contains(&query))
+            .filter(|row| !query.is_empty() && crate::names::matches(&row.name, &query))
             .take(MATCHES)
             .map(|row| {
                 let id = row.id.clone();
@@ -1279,20 +1453,24 @@ impl MarketView {
                     .py(px(8.))
                     .bg(rgb(palette().touchstone))
                     .child(
-                        mark(row.name.to_uppercase(), 13., palette().platinum)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
+                        mark(
+                            crate::names::item(&row.name).to_uppercase(),
+                            13.,
+                            palette().platinum,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
                     )
                     .when(listed, |r| {
                         r.child(hallmark(
-                            "YA PUBLICADA",
+                            tr!("YA PUBLICADA", "ALREADY LISTED"),
                             palette().gold,
                             rgb(palette().raised),
                         ))
                     })
                     .child(hallmark(
-                        format!("TIENES ×{}", row.quantity),
+                        trf!("TIENES ×{}", "YOU HAVE ×{}", row.quantity),
                         palette().platinum,
                         rgb(palette().raised),
                     ));
@@ -1330,17 +1508,22 @@ impl MarketView {
                         .justify_between()
                         .items_center()
                         .child(register(
-                            "NUEVA PUBLICACIÓN · ELIGE UNA PIEZA",
+                            tr!(
+                                "NUEVA PUBLICACIÓN · ELIGE UNA PIEZA",
+                                "NEW LISTING · CHOOSE AN ITEM"
+                            ),
                             9.,
                             palette().platinum,
                         ))
-                        .child(action_button("cancel-new", "CANCELAR", true).on_click(
-                            cx.listener(|v, _, _, cx| {
-                                v.form = None;
-                                v.clear_error_at(&[Slot::Form, Slot::Listing]);
-                                cx.notify()
-                            }),
-                        )),
+                        .child(
+                            action_button("cancel-new", tr!("CANCELAR", "CANCEL"), true).on_click(
+                                cx.listener(|v, _, _, cx| {
+                                    v.form = None;
+                                    v.clear_error_at(&[Slot::Form, Slot::Listing]);
+                                    cx.notify()
+                                }),
+                            ),
+                        ),
                 )
                 .child(self.query.clone())
                 .child(
@@ -1353,12 +1536,17 @@ impl MarketView {
                 )
                 .when(empty, |panel| {
                     panel.child(prose(if query.is_empty() {
-                        format!(
+                        trf!(
                             "{} piezas se pueden publicar. Escribe parte del nombre.",
+                            "{} items can be listed. Type part of the name.",
                             sellable.len()
                         )
                     } else {
-                        "Ninguna pieza publicable coincide.".into()
+                        tr!(
+                            "Ninguna pieza publicable coincide.",
+                            "No listable item matches."
+                        )
+                        .to_owned()
                     }))
                 }),
         )
@@ -1388,15 +1576,24 @@ impl MarketView {
             && self.snapshot.full
         {
             let id = order.id.clone();
-            let lower = action_button(("lower", index), format!("BAJAR A {owned}"), !busy);
+            let lower = action_button(
+                ("lower", index),
+                trf!("BAJAR A {owned}", "LOWER TO {owned}"),
+                !busy,
+            );
             actions = actions.child(if !busy {
                 lower.on_click(cx.listener(move |v, _, _, cx| {
                     let id = id.clone();
-                    v.run("AJUSTANDO…", Slot::Order(id.clone()), cx, move |market| {
-                        market
-                            .lower(&id)
-                            .map(|n| Some(format!("Cantidad ajustada a {n}")))
-                    })
+                    v.run(
+                        tr!("AJUSTANDO…", "ADJUSTING…"),
+                        Slot::Order(id.clone()),
+                        cx,
+                        move |market| {
+                            market.lower(&id).map(|n| {
+                                Some(trf!("Cantidad ajustada a {n}", "Quantity set to {n}"))
+                            })
+                        },
+                    )
                 }))
             } else {
                 lower
@@ -1404,7 +1601,7 @@ impl MarketView {
         }
         if editable.is_some() {
             let id = order.id.clone();
-            let edit = action_button(("edit", index), "EDITAR", !busy);
+            let edit = action_button(("edit", index), tr!("EDITAR", "EDIT"), !busy);
             actions = actions.child(if !busy {
                 edit.on_click(cx.listener(move |v, _, window, cx| {
                     v.open_form(
@@ -1422,7 +1619,11 @@ impl MarketView {
         let target = entry.clone();
         let remove = choice(
             ("remove", index),
-            if armed { "CONFIRMAR" } else { "QUITAR" },
+            if armed {
+                tr!("CONFIRMAR", "CONFIRM")
+            } else {
+                tr!("QUITAR", "REMOVE")
+            },
             armed,
             !busy,
         );
@@ -1461,9 +1662,13 @@ impl MarketView {
             .flex_col()
             .gap(px(3.))
             .child(
-                mark(name.to_uppercase(), 14., palette().platinum)
-                    .truncate()
-                    .when(flagged, |m| m.line_through()),
+                mark(
+                    crate::names::item(&name).to_uppercase(),
+                    14.,
+                    palette().platinum,
+                )
+                .truncate()
+                .when(flagged, |m| m.line_through()),
             )
             .child(
                 div()
@@ -1473,14 +1678,14 @@ impl MarketView {
                     .gap(px(4.))
                     .when(order.kind == warframe_market::OrderKind::Buy, |r| {
                         r.child(hallmark(
-                            "COMPRA",
+                            tr!("COMPRA", "BUY"),
                             palette().platinum,
                             rgb(palette().raised),
                         ))
                     })
                     .when(!order.visible, |r| {
                         r.child(hallmark(
-                            "OCULTA",
+                            tr!("OCULTA", "HIDDEN"),
                             palette().platinum_deep,
                             rgb(palette().plate),
                         ))
@@ -1570,7 +1775,11 @@ impl MarketView {
             });
         row = row.when_some(editable.filter(|_| editing), |row, held| {
             row.child(div().px(px(12.)).pb(px(10.)).child(self.sell_form(
-                format!("EDITAR {}", name.to_uppercase()),
+                trf!(
+                    "EDITAR {}",
+                    "EDIT {}",
+                    crate::names::item(&name).to_uppercase()
+                ),
                 held.quantity,
                 true,
                 cx,
@@ -1602,10 +1811,11 @@ impl MarketView {
             .border_color(rgb(palette().rule))
             .child(
                 register(
-                    format!(
-                        "{count} {} · ARTÍCULO",
-                        if count == 1 { "ORDEN" } else { "ÓRDENES" }
-                    ),
+                    if count == 1 {
+                        trf!("{} ORDEN · ARTÍCULO", "{} ORDER · ITEM", count)
+                    } else {
+                        trf!("{} ÓRDENES · ARTÍCULO", "{} ORDERS · ITEMS", count)
+                    },
                     9.,
                     palette().platinum,
                 )
@@ -1613,10 +1823,10 @@ impl MarketView {
                 .min_w_0()
                 .truncate(),
             )
-            .child(head("PRECIO", cols.price))
-            .child(head("CANT.", cols.quantity))
-            .child(head("SUMA", cols.value))
-            .child(head("ACCIONES", cols.actions))
+            .child(head(tr!("PRECIO", "PRICE"), cols.price))
+            .child(head(tr!("CANT.", "QTY."), cols.quantity))
+            .child(head(tr!("SUMA", "TOTAL"), cols.value))
+            .child(head(tr!("ACCIONES", "ACTIONS"), cols.actions))
     }
 
     fn linked(&self, cx: &mut Context<Self>) -> Div {
@@ -1637,10 +1847,15 @@ impl MarketView {
                     .p(px(14.))
                     .border_1()
                     .border_color(rgb(palette().oxblood))
-                    .child(register("CREDENCIAL RECHAZADA", 9., palette().oxblood))
-                    .child(prose(
-                        "warframe.market rechazó la credencial guardada. Las órdenes de abajo son las últimas consultadas; vuelve a iniciar sesión o pega un token nuevo para ponerlas al día.",
+                    .child(register(
+                        tr!("CREDENCIAL RECHAZADA", "CREDENTIAL REJECTED"),
+                        9.,
+                        palette().oxblood,
                     ))
+                    .child(prose(tr!(
+                        "warframe.market rechazó la credencial guardada. Las órdenes de abajo son las últimas consultadas; vuelve a iniciar sesión o pega un token nuevo para ponerlas al día.",
+                        "warframe.market rejected the stored credential. The orders below are the last checked; sign in again or paste a new token to bring them up to date."
+                    )))
                     .child(self.link_forms(cx)),
             );
             page = page.child(div().flex().justify_end().child(self.account_controls(cx)));
@@ -1655,7 +1870,13 @@ impl MarketView {
             page = page.child(self.orders_header(orders.len()));
         }
         if orders.is_empty() {
-            page.child(prose("No hay órdenes de venta publicadas en esta cuenta.").pt(px(4.)))
+            page.child(
+                prose(tr!(
+                    "No hay órdenes de venta publicadas en esta cuenta.",
+                    "No sell orders are listed on this account."
+                ))
+                .pt(px(4.)),
+            )
         } else {
             let mut rows = div()
                 .flex()
@@ -1706,14 +1927,15 @@ impl Render for MarketView {
                     } else {
                         32.
                     }))
-                    .child(title("Mercado", if narrow { 22. } else { 30. }))
+                    .child(title(tr!("Mercado", "Market"), if narrow { 22. } else { 30. }))
                     .when(!narrow, |head| {
                         head.child(
                             div()
                                 .max_w(px(if compact { 290. } else { 340. }))
-                                .child(prose(
+                                .child(prose(tr!(
                                     "Tus órdenes de venta en warframe.market, comprobadas contra el inventario de esta máquina.",
-                                )),
+                                    "Your sell orders on warframe.market, checked against this machine's inventory."
+                                ))),
                         )
                     }),
             );

@@ -68,16 +68,16 @@ impl Faction {
         Self::ALL.into_iter().find(|faction| faction.key() == key)
     }
 
-    /// As the Spanish client names it.
-    pub const fn name(self) -> &'static str {
+    /// As the game client names it.
+    pub fn name(self) -> &'static str {
         match self {
-            Self::Grineer => "Grineer",
-            Self::Corpus => "Corpus",
-            Self::Infested => "Infestados",
-            Self::Orokin => "Orokin",
-            Self::Sentient => "Sentients",
-            Self::Murmur => "El Murmullo",
-            Self::Crossfire => "Fuego cruzado",
+            Self::Grineer => tr!("Grineer", "Grineer"),
+            Self::Corpus => tr!("Corpus", "Corpus"),
+            Self::Infested => tr!("Infestados", "Infested"),
+            Self::Orokin => tr!("Orokin", "Orokin"),
+            Self::Sentient => tr!("Sentients", "Sentient"),
+            Self::Murmur => tr!("El Murmullo", "The Murmur"),
+            Self::Crossfire => tr!("Fuego cruzado", "Crossfire"),
         }
     }
 }

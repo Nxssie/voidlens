@@ -154,6 +154,23 @@ fn fetch() -> Result<List> {
 
 const FRESH: &str = "revisada en las últimas 24 h";
 
+impl Watch {
+    /// The status in the app's language; `status` keeps the Spanish key.
+    pub fn status_label(&self) -> &'static str {
+        match self.status {
+            FRESH => tr!(FRESH, "checked in the last 24 h"),
+            "sin actualizar · copia local" => {
+                tr!("sin actualizar · copia local", "not updated · local copy")
+            }
+            "actualizada · sin guardar" => tr!("actualizada · sin guardar", "updated · not saved"),
+            "lista incluida · dic 2026" => {
+                tr!("lista incluida · dic 2026", "bundled list · Dec 2026")
+            }
+            other => other,
+        }
+    }
+}
+
 pub fn cached(dir: &Path) -> Watch {
     let file = dir.join(CACHE);
     let Some(list) = fs::read(&file)

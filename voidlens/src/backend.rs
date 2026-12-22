@@ -192,21 +192,43 @@ pub struct PricingOutcome {
 /// shared clock and progress is published between them. The answers are folded into the price
 /// table on disk, so a price the player spent a request on outlives the live cache's minutes.
 /// `progress` is called after each name with how far the pass has got.
+/// Why a live pricing pass could not start, drawn in the app's language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PricingError {
+    UnresolvedItems,
+    NoMarketClient,
+}
+
+impl PricingError {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::UnresolvedItems => tr!(
+                "No se pudieron resolver los objetos",
+                "Could not resolve the items"
+            ),
+            Self::NoMarketClient => tr!(
+                "No se pudo preparar el cliente del mercado",
+                "Could not set up the market client"
+            ),
+        }
+    }
+}
+
 pub fn price_live(
     dir: &Path,
     shared: &Shared,
     item_ids: &[String],
     mut progress: impl FnMut(PricingProgress),
-) -> Result<PricingOutcome, String> {
+) -> Result<PricingOutcome, PricingError> {
     let (names, live) = {
         let backend = shared.lock();
         let names = backend
             .core
             .market_names_for(item_ids)
-            .map_err(|_| "No se pudieron resolver los objetos".to_owned())?;
+            .map_err(|_| PricingError::UnresolvedItems)?;
         (names, backend.live.clone())
     };
-    let market = WarframeMarketHttp::new().ok_or("No se pudo preparar el cliente del mercado")?;
+    let market = WarframeMarketHttp::new().ok_or(PricingError::NoMarketClient)?;
     let outcome = warm_each(shared, &market, &names, &live, &mut progress);
     let mut backend = shared.lock();
     backend.core.set_pricing_progress(None);
@@ -291,11 +313,19 @@ pub fn sync(dir: &Path, shared: &Shared) -> SyncOutcome {
     let (catalog, source, fetched) = {
         let backend = shared.lock();
         if backend.settings.access != Some(Access::Full) {
-            return SyncOutcome::Refused("La sincronización necesita el acceso Completo");
+            return SyncOutcome::Refused(tr!(
+                "La sincronización necesita el acceso Completo",
+                "Sync needs Full access"
+            ));
         }
         match &backend.items {
             Some((catalog, source, fetched)) => (catalog.clone(), *source, *fetched),
-            None => return SyncOutcome::Refused("El catálogo de objetos aún se está cargando"),
+            None => {
+                return SyncOutcome::Refused(tr!(
+                    "El catálogo de objetos aún se está cargando",
+                    "The item catalog is still loading"
+                ));
+            }
         }
     };
     let pid = game_pid();
@@ -337,7 +367,9 @@ pub fn sync(dir: &Path, shared: &Shared) -> SyncOutcome {
         .ok()
         .and_then(|at| SnapshotMeta::new(at, "unknown".into(), "warframe-memory".into()).ok());
     let (Some(meta), attempt) = (meta, attempt) else {
-        return SyncOutcome::Failed("Reloj del sistema no válido".into());
+        return SyncOutcome::Failed(
+            tr!("Reloj del sistema no válido", "Invalid system clock").into(),
+        );
     };
     let synced = attempt.as_ref().ok().map(|result| {
         let entries = result.snapshot().entries();
@@ -388,7 +420,7 @@ pub fn sync(dir: &Path, shared: &Shared) -> SyncOutcome {
             }
         }
         (None, Some(failure)) => SyncOutcome::Failed(failure),
-        (None, None) => SyncOutcome::Failed("Sincronización fallida".into()),
+        (None, None) => SyncOutcome::Failed(tr!("Sincronización fallida", "Sync failed").into()),
     }
 }
 

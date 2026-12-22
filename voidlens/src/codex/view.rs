@@ -36,7 +36,7 @@ pub struct CodexView {
     /// Item name -> WFCD image file, from the cached catalog.
     images: Arc<HashMap<String, String>>,
     /// Item name -> where the catalog says it is found.
-    locations: Arc<HashMap<String, String>>,
+    locations: Arc<HashMap<String, Found>>,
     loading: bool,
     failed: Option<String>,
     search: Entity<TextField>,
@@ -49,19 +49,63 @@ pub struct CodexView {
     hide_vaulted: bool,
     hide_events: bool,
     shown: usize,
-    /// The relic rows opened onto where the relic drops.
-    relics_open: HashSet<String>,
+    /// The rows opened onto where their relic drops or their enemy is met.
+    expanded: HashSet<String>,
     art: HashMap<String, Arc<Image>>,
     asked: RefCell<HashSet<String>>,
     thumbs: mpsc::Sender<String>,
     /// The wiki's Acquisition lines per family: `None` while it loads.
     wiki: HashMap<String, Option<Vec<String>>>,
+    /// Where each enemy asked about is met: `None` while the wiki is read.
+    enemies: HashMap<String, Option<Located>>,
+}
+
+/// An enemy's whereabouts, its nodes matched to the star chart places the tables name.
+struct Located {
+    facts: Vec<(&'static str, String)>,
+    /// Each node with its places (`Mot` -> `Void/Mot (Survival)`); none for an open world.
+    nodes: Vec<(String, Vec<String>)>,
+    notes: Vec<String>,
+}
+
+/// A wiki fact's label (`planet`, `mission`, `level`) in the app's language.
+fn fact_label(key: &str) -> &'static str {
+    match key {
+        "planet" => tr!("PLANETA", "PLANET"),
+        "mission" => tr!("MISIÓN", "MISSION"),
+        _ => tr!("NIVEL", "LEVEL"),
+    }
+}
+
+/// Whether a drop's source is something met in a mission (an enemy, or a container the tables
+/// list by who carries it), so it can say where that is.
+fn met_in_missions(drop: &Drop) -> bool {
+    matches!(drop.kind, Kind::Enemy | Kind::Container)
+}
+
+/// The source's name, for its wiki page.
+fn source_name(drop: &Drop) -> String {
+    drop.source.replace("<b>", "").replace("</b>", "")
 }
 
 /// Catalog categories worth finding in the Códice even without a drop table.
 const FINDABLE: &[&str] = &[
-    "Resources", "Misc", "Mods", "Arcanes", "Warframes", "Primary", "Secondary", "Melee",
-    "Arch-Gun", "Arch-Melee", "Archwing", "Sentinels", "Pets", "Fish", "Gear", "Railjack",
+    "Resources",
+    "Misc",
+    "Mods",
+    "Arcanes",
+    "Warframes",
+    "Primary",
+    "Secondary",
+    "Melee",
+    "Arch-Gun",
+    "Arch-Melee",
+    "Archwing",
+    "Sentinels",
+    "Pets",
+    "Fish",
+    "Gear",
+    "Railjack",
 ];
 
 /// Catalog entries that are internal names, not things a player looks for: `Zarimandogtag`,
@@ -84,15 +128,39 @@ struct Catalog {
     images: HashMap<String, String>,
     /// Names worth finding (see [`FINDABLE`]).
     names: Vec<String>,
-    /// Item name -> where it is found, from its description's `Location:` line.
-    locations: HashMap<String, String>,
+    /// Item name -> where it is found, from its description's `Location:` line, with the item's
+    /// `uniqueName` to find the translated line.
+    locations: HashMap<String, Found>,
+}
+
+/// Where the catalog says an item is found.
+#[derive(Clone)]
+struct Found {
+    english: String,
+    unique: Option<String>,
+}
+
+impl Found {
+    /// The line in the app's language: the translated description's own line when it has one.
+    fn shown(&self) -> String {
+        self.unique
+            .as_deref()
+            .and_then(crate::names::text)
+            .and_then(|text| text.description)
+            .and_then(|description| location(&description))
+            .unwrap_or_else(|| self.english.clone())
+    }
 }
 
 /// The `Location:` line of a catalog description.
 fn location(description: &str) -> Option<String> {
     let line = description
         .lines()
-        .find_map(|line| line.trim().strip_prefix("Location:"))?
+        .find_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("Location:")
+                .or_else(|| line.strip_prefix("Ubicación:"))
+        })?
         .trim();
     (!line.is_empty()).then(|| line.to_string())
 }
@@ -106,7 +174,7 @@ fn catalog(dir: &Path) -> Catalog {
     }
 }
 
-type Read = (HashMap<String, String>, Vec<String>, HashMap<String, String>);
+type Read = (HashMap<String, String>, Vec<String>, HashMap<String, Found>);
 
 fn images(dir: &Path) -> Read {
     let Ok(bytes) = std::fs::read(dir.join("catalog/items.json")) else {
@@ -120,8 +188,7 @@ fn images(dir: &Path) -> Read {
     let mut locations = HashMap::new();
     for item in &items {
         let name = item.get("name").and_then(|v| v.as_str());
-        if let (Some(name), Some(category)) =
-            (name, item.get("category").and_then(|v| v.as_str()))
+        if let (Some(name), Some(category)) = (name, item.get("category").and_then(|v| v.as_str()))
             && FINDABLE.contains(&category)
             && !internal(name)
         {
@@ -133,7 +200,14 @@ fn images(dir: &Path) -> Read {
                 .and_then(|v| v.as_str())
                 .and_then(location),
         ) {
-            locations.entry(name.to_string()).or_insert(found);
+            let unique = item
+                .get("uniqueName")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+            locations.entry(name.to_string()).or_insert(Found {
+                english: found,
+                unique,
+            });
         }
         let (Some(name), Some(image)) = (
             item.get("name").and_then(|v| v.as_str()),
@@ -178,7 +252,7 @@ fn percent(chance: f32) -> String {
             .trim_end_matches('.')
             .to_string()
     };
-    format!("{}%", text.replace('.', ","))
+    format!("{}%", crate::i18n::decimal(text))
 }
 
 fn expected(drop: &Drop) -> String {
@@ -191,7 +265,7 @@ fn expected(drop: &Drop) -> String {
 
 fn guaranteed(drop: &Drop) -> String {
     match drop.nearly_guaranteed() {
-        Some((1, 0)) => "Garantizado".into(),
+        Some((1, 0)) => tr!("Garantizado", "Guaranteed").into(),
         Some((tries, spread)) => format!("{tries} ± {spread} {}", drop.kind.unit()),
         None => "—".into(),
     }
@@ -210,7 +284,7 @@ fn ease_color(chance: f32) -> u32 {
 
 /// The source without the tables' markup, and the try within it.
 fn place(drop: &Drop) -> String {
-    let source = drop.source.replace("<b>", "").replace("</b>", "");
+    let source = crate::names::place(&source_name(drop));
     match (drop.kind, drop.rotation.is_empty()) {
         (_, true) => source,
         (Kind::Relic, false) => format!("{source} · {}", refinement(&drop.rotation)),
@@ -221,15 +295,26 @@ fn place(drop: &Drop) -> String {
 
 fn refinement(state: &str) -> &str {
     match state {
-        "Intact" => "Intacta",
-        "Exceptional" => "Excepcional",
-        "Flawless" => "Impecable",
-        "Radiant" => "Radiante",
+        "Intact" => tr!("Intacta", "Intact"),
+        "Exceptional" => tr!("Excepcional", "Exceptional"),
+        "Flawless" => tr!("Impecable", "Flawless"),
+        "Radiant" => tr!("Radiante", "Radiant"),
         other => other,
     }
 }
 
 /// The part's name within its family, or the item when it is its own family.
+/// The part as drawn: the item's own translated name when the language has one (`Plano de Chasis
+/// de Nova`), else its part name. [`part_label`] stays the filter's key.
+fn part_shown(item: &str) -> String {
+    let local = crate::names::item(item);
+    if local != item {
+        local
+    } else {
+        part_label(item)
+    }
+}
+
 fn part_label(item: &str) -> String {
     let (_, part) = data::family(item);
     // A quantity says what one drop gives: keep it.
@@ -242,7 +327,13 @@ fn part_label(item: &str) -> String {
 
 impl CodexView {
     pub fn new(dir: PathBuf, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextField::new("Buscar objeto, pieza, mod, arcano, recurso…", cx));
+        let search = cx.new(|cx| {
+            TextField::translated(
+                "Buscar objeto, pieza, mod, arcano, recurso…",
+                "Search item, part, mod, arcane, resource…",
+                cx,
+            )
+        });
         cx.subscribe(&search, |v: &mut Self, _, _: &FieldEvent, cx| {
             v.shown = ROWS;
             cx.notify()
@@ -280,11 +371,12 @@ impl CodexView {
             hide_vaulted: true,
             hide_events: false,
             shown: ROWS,
-            relics_open: HashSet::new(),
+            expanded: HashSet::new(),
             art: HashMap::new(),
             asked: RefCell::new(HashSet::new()),
             thumbs,
             wiki: HashMap::new(),
+            enemies: HashMap::new(),
         }
     }
 
@@ -331,6 +423,8 @@ impl CodexView {
     }
 
     fn icon(&self, item: &str, size: f32) -> Div {
+        // `2X Argon Crystal` is drawn as Argon Crystal.
+        let item = data::strip_quantity(item).unwrap_or(item);
         let mut file = self.images.get(item);
         if file.is_none() {
             let (family, part) = data::family(item);
@@ -365,7 +459,7 @@ impl CodexView {
         self.kinds.clear();
         self.part = None;
         self.shown = ROWS;
-        self.relics_open.clear();
+        self.expanded.clear();
         if !self.wiki.contains_key(family) {
             self.wiki.insert(family.to_string(), None);
             let name = family.to_string();
@@ -388,21 +482,154 @@ impl CodexView {
         cx.notify();
     }
 
+    /// Read where an enemy is met from the wiki, once per session.
+    fn ask_enemy(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.enemies.contains_key(&name) {
+            return;
+        }
+        self.enemies.insert(name.clone(), None);
+        let asked = name.clone();
+        let read = cx.background_spawn(async move {
+            wiki::enemy(&asked).unwrap_or_else(|error| {
+                log::warn!("codex wiki enemy {asked}: {error:#}");
+                wiki::Whereabouts::default()
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let found = read.await;
+            let _ = this.update(cx, |v, cx| {
+                let nodes = found
+                    .nodes
+                    .into_iter()
+                    .map(|node| {
+                        let places = v.codex.as_ref().map_or_else(Vec::new, |codex| {
+                            codex
+                                .node_sources(&node)
+                                .into_iter()
+                                .map(str::to_owned)
+                                .collect()
+                        });
+                        (node, places)
+                    })
+                    .collect();
+                v.enemies.insert(
+                    name,
+                    Some(Located {
+                        facts: found.facts,
+                        nodes,
+                        notes: found.notes,
+                    }),
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Open or close a row's detail; an enemy's is read from the wiki the first time.
+    fn toggle(&mut self, key: String, enemy: Option<String>, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
+            if let Some(enemy) = enemy {
+                self.ask_enemy(enemy, cx);
+            }
+        }
+        cx.notify()
+    }
+
+    /// Where an enemy is met, under its row: the wiki's planet, missions and level, and the
+    /// nodes it lists as star chart places.
+    fn enemy_places(&self, enemy: &str, indent: f32) -> Div {
+        let list = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .pl(px(indent))
+            .pr(px(8.))
+            .py(px(6.))
+            .bg(rgb(palette().well))
+            .child(register(
+                trf!(
+                    "DÓNDE ENCONTRAR {}",
+                    "WHERE TO FIND {}",
+                    enemy.to_uppercase()
+                ),
+                8.,
+                palette().gold_dim,
+            ));
+        let Some(Some(found)) = self.enemies.get(enemy) else {
+            return list.child(register(
+                tr!("Consultando el wiki…", "Reading the wiki…"),
+                8.,
+                palette().platinum_deep,
+            ));
+        };
+        if found.facts.is_empty() && found.nodes.is_empty() && found.notes.is_empty() {
+            return list.child(register(
+                tr!(
+                    "El wiki no dice dónde aparece.",
+                    "The wiki does not say where it appears."
+                ),
+                8.,
+                palette().platinum_deep,
+            ));
+        }
+        let mut list = list;
+        for (label, value) in &found.facts {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(register(fact_label(label), 7., palette().platinum_deep))
+                    .child(mark(value.clone(), 12., palette().platinum_dim)),
+            );
+        }
+        if !found.nodes.is_empty() {
+            list = list.child(register(tr!("NODOS", "NODES"), 7., palette().platinum_deep));
+            for (node, places) in &found.nodes {
+                let text = if places.is_empty() {
+                    node.clone()
+                } else {
+                    places.join(" · ")
+                };
+                list = list.child(mark(text, 12., palette().platinum));
+            }
+        }
+        for line in &found.notes {
+            list = list.child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(rgb(palette().platinum_dim))
+                    .child(line.clone()),
+            );
+        }
+        list
+    }
+
     /// How the wiki says to get it, for what the tables leave out.
     fn wiki_section(&self, family: &str) -> Option<Div> {
         let lines = self.wiki.get(family)?;
         let body = match lines {
-            None => register("Consultando el wiki…", 8., palette().platinum_deep),
+            None => register(
+                tr!("Consultando el wiki…", "Reading the wiki…"),
+                8.,
+                palette().platinum_deep,
+            ),
             Some(lines) if lines.is_empty() => return None,
-            Some(lines) => lines.iter().fold(div().flex().flex_col().gap(px(4.)), |list, line| {
-                list.child(
-                    div()
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .text_color(rgb(palette().platinum_dim))
-                        .child(line.clone()),
-                )
-            }),
+            Some(lines) => lines
+                .iter()
+                .fold(div().flex().flex_col().gap(px(4.)), |list, line| {
+                    list.child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(rgb(palette().platinum_dim))
+                            .child(line.clone()),
+                    )
+                }),
         };
         Some(
             div()
@@ -413,7 +640,11 @@ impl CodexView {
                 .bg(rgb(palette().plate))
                 .border_1()
                 .border_color(rgb(palette().rule))
-                .child(register("CÓMO SE CONSIGUE · WIKI", 9., palette().gold))
+                .child(register(
+                    tr!("CÓMO SE CONSIGUE · WIKI", "HOW TO GET IT · WIKI"),
+                    9.,
+                    palette().gold,
+                ))
                 .child(body),
         )
     }
@@ -462,7 +693,7 @@ impl CodexView {
     }
 
     /// For each part, the likeliest place to get it: the answer to "where do I go".
-    fn best_places(&self, codex: &Codex, family: &str, width: f32) -> Div {
+    fn best_places(&self, codex: &Codex, family: &str, width: f32, cx: &mut Context<Self>) -> Div {
         let items: Vec<&String> = codex.dropping(family).collect();
         let card = if width >= 700. {
             (width - 8.) / 2.
@@ -476,6 +707,9 @@ impl CodexView {
                 .filter(|drop| !drop.relic().is_some_and(|relic| codex.vaulted(relic)))
                 .filter(|drop| !drop.event)
                 .max_by(|a, b| a.chance.total_cmp(&b.chance));
+            let enemy = best.filter(|drop| met_in_missions(drop)).map(source_name);
+            let key = format!("best|{item}");
+            let opened = enemy.is_some() && self.expanded.contains(&key);
             let body = match best {
                 Some(drop) => div()
                     .flex()
@@ -487,45 +721,90 @@ impl CodexView {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(register(part_label(item), 9., palette().gold))
+                            .child(register(part_shown(item), 9., palette().gold))
                             .child(register(percent(drop.chance), 10., ease_color(drop.chance))),
                     )
-                    .child(mark(place(drop), 13., palette().platinum))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(mark(place(drop), 13., palette().platinum))
+                            .when(enemy.is_some(), |line| {
+                                line.child(register(
+                                    if opened {
+                                        tr!("▾ DÓNDE ESTÁ", "▾ WHERE IT IS")
+                                    } else {
+                                        tr!("▸ DÓNDE ESTÁ", "▸ WHERE IT IS")
+                                    },
+                                    7.,
+                                    palette().gold_dim,
+                                ))
+                            }),
+                    )
                     .child(register(
-                        format!("{} · casi seguro en {}", expected(drop), guaranteed(drop)),
+                        trf!(
+                            "{} · casi seguro en {}",
+                            "{} · near-certain in {}",
+                            expected(drop),
+                            guaranteed(drop)
+                        ),
                         8.,
                         palette().platinum_dim,
                     )),
                 None => div()
                     .flex()
                     .flex_col()
-                    .child(register(part_label(item), 9., palette().gold))
+                    .child(register(part_shown(item), 9., palette().gold))
                     .child(register(
-                        "Solo en reliquias vaulteadas o eventos",
+                        tr!(
+                            "Solo en reliquias vaulteadas o eventos",
+                            "Only in vaulted relics or events"
+                        ),
                         8.,
                         palette().oxblood,
                     )),
             };
-            grid = grid.child(
-                div()
-                    .w(px(card))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .p(px(10.))
-                    .bg(rgb(palette().plate))
-                    .border_1()
-                    .border_color(rgb(palette().rule))
-                    .child(self.icon(item, 36.))
-                    .child(body),
-            );
+            let mut tile = div()
+                .id(SharedString::from(format!("codex-best-{item}")))
+                .w(px(card))
+                .flex()
+                .flex_col()
+                .bg(rgb(palette().plate))
+                .border_1()
+                .border_color(rgb(palette().rule))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .p(px(10.))
+                        .child(self.icon(item, 36.))
+                        .child(body),
+                );
+            if let Some(enemy) = enemy {
+                if opened {
+                    tile = tile.child(self.enemy_places(&enemy, 56.));
+                }
+                tile = tile
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(rgb(palette().gold)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.toggle(key.clone(), Some(enemy.clone()), cx)
+                    }));
+            }
+            grid = grid.child(tile);
         }
         div()
             .flex()
             .flex_col()
             .gap(px(6.))
             .child(register(
-                "DÓNDE IR · MEJOR OPCIÓN POR PIEZA",
+                tr!(
+                    "DÓNDE IR · MEJOR OPCIÓN POR PIEZA",
+                    "WHERE TO GO · BEST PLACE PER PART"
+                ),
                 9.,
                 palette().gold,
             ))
@@ -535,7 +814,11 @@ impl CodexView {
     fn filters(&self, codex: &Codex, family: &str, cx: &mut Context<Self>) -> Div {
         let drops = codex.family_drops(family);
         let kinds: BTreeSet<Kind> = drops.iter().map(|drop| drop.kind).collect();
-        let parts: BTreeSet<String> = codex.dropping(family).map(|i| part_label(i)).collect();
+        // Filter key -> what the chip shows.
+        let parts: std::collections::BTreeMap<String, String> = codex
+            .dropping(family)
+            .map(|i| (part_label(i), part_shown(i)))
+            .collect();
         let has_relics = kinds.contains(&Kind::Relic);
         let has_events = drops.iter().any(|drop| drop.event);
         let mut row = div().flex().flex_wrap().items_center().gap(px(6.));
@@ -560,13 +843,13 @@ impl CodexView {
         }
         if parts.len() > 1 {
             row = row.child(div().w(px(6.)));
-            for part in parts {
+            for (part, shown) in parts {
                 let on = self.part.as_deref() == Some(part.as_str());
                 let chosen = part.clone();
                 row = row.child(
                     chip(
                         SharedString::from(format!("codex-part-{part}")),
-                        part.to_uppercase(),
+                        shown.to_uppercase(),
                         on,
                     )
                     .on_click(cx.listener(move |v, _, _, cx| {
@@ -580,18 +863,18 @@ impl CodexView {
         if has_relics {
             let on = self.hide_vaulted;
             row = row.child(div().w(px(6.))).child(
-                chip("codex-vaulted", "SIN VAULTEADAS", on).on_click(cx.listener(
-                    move |v, _, _, cx| {
+                chip("codex-vaulted", tr!("SIN VAULTEADAS", "NO VAULTED"), on).on_click(
+                    cx.listener(move |v, _, _, cx| {
                         v.hide_vaulted = !on;
                         cx.notify()
-                    },
-                )),
+                    }),
+                ),
             );
         }
         if has_events {
             let on = self.hide_events;
             row = row.child(
-                chip("codex-events", "SIN EVENTOS", on).on_click(cx.listener(
+                chip("codex-events", tr!("SIN EVENTOS", "NO EVENTS"), on).on_click(cx.listener(
                     move |v, _, _, cx| {
                         v.hide_events = !on;
                         cx.notify()
@@ -607,21 +890,21 @@ impl CodexView {
         let mut tags = div().flex().flex_wrap().gap(px(4.));
         if drop.relic().is_some_and(|relic| codex.vaulted(relic)) {
             tags = tags.child(hallmark(
-                "VAULTEADA",
+                tr!("VAULTEADA", "VAULTED"),
                 palette().touchstone,
                 rgb(palette().oxblood),
             ));
         }
         if drop.event {
             tags = tags.child(hallmark(
-                "EVENTO",
+                tr!("EVENTO", "EVENT"),
                 palette().touchstone,
                 rgb(palette().gold_dim),
             ));
         }
         if let Some(standing) = drop.standing {
             tags = tags.child(register(
-                format!("{standing} reputación"),
+                trf!("{standing} reputación", "{standing} standing"),
                 8.,
                 palette().platinum_dim,
             ));
@@ -641,13 +924,20 @@ impl CodexView {
             .bg(rgb(palette().well));
         if sources.is_empty() {
             return list.child(register(
-                "Vaulteada: ya no cae en ninguna misión. Solo por intercambio.",
+                tr!(
+                    "Vaulteada: ya no cae en ninguna misión. Solo por intercambio.",
+                    "Vaulted: no mission drops it any more. Trade only."
+                ),
                 8.,
                 palette().oxblood,
             ));
         }
         list = list.child(register(
-            format!("DÓNDE CAE {}", relic.to_uppercase()),
+            trf!(
+                "DÓNDE CAE {}",
+                "WHERE {} DROPS",
+                crate::names::item(relic).to_uppercase()
+            ),
             8.,
             palette().gold_dim,
         ));
@@ -665,7 +955,11 @@ impl CodexView {
         }
         if sources.len() > RELIC_PLACES {
             list = list.child(register(
-                format!("y {} sitios más", sources.len() - RELIC_PLACES),
+                trf!(
+                    "y {} sitios más",
+                    "and {} more places",
+                    sources.len() - RELIC_PLACES
+                ),
                 8.,
                 palette().platinum_deep,
             ));
@@ -682,8 +976,21 @@ impl CodexView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let relic = drop.relic().map(str::to_owned);
+        let enemy = met_in_missions(drop).then(|| source_name(drop));
         let key = format!("{}|{}", drop.item, drop.source);
-        let opened = relic.is_some() && self.relics_open.contains(&key);
+        let opens = relic.is_some() || enemy.is_some();
+        let opened = opens && self.expanded.contains(&key);
+        let hint = enemy.is_some().then(|| {
+            register(
+                if opened {
+                    tr!("▾ DÓNDE ESTÁ", "▾ WHERE IT IS")
+                } else {
+                    tr!("▸ DÓNDE ESTÁ", "▸ WHERE IT IS")
+                },
+                7.,
+                palette().gold_dim,
+            )
+        });
         let ground = if index.is_multiple_of(2) {
             palette().plate
         } else {
@@ -705,7 +1012,7 @@ impl CodexView {
                         .items_center()
                         .gap(px(8.))
                         .child(self.icon(&drop.item, 24.))
-                        .child(register(part_label(&drop.item), 9., palette().platinum)),
+                        .child(register(part_shown(&drop.item), 9., palette().platinum)),
                 )
                 .child(
                     div()
@@ -717,7 +1024,8 @@ impl CodexView {
                         .gap(px(6.))
                         .child(mark(place(drop), 13., palette().platinum))
                         .child(register(drop.kind.label(), 7., palette().platinum_deep))
-                        .child(self.tags(codex, drop)),
+                        .child(self.tags(codex, drop))
+                        .children(hint),
                 )
                 .child(div().w(px(70.)).flex_none().child(chance))
                 .child(div().w(px(120.)).flex_none().child(register(
@@ -750,12 +1058,12 @@ impl CodexView {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(register(part_label(&drop.item), 9., palette().gold))
+                                .child(register(part_shown(&drop.item), 9., palette().gold))
                                 .child(chance)
                                 .child(register(drop.kind.label(), 7., palette().platinum_deep)),
                         )
                         .child(mark(place(drop), 12., palette().platinum))
-                        .child(self.tags(codex, drop))
+                        .child(self.tags(codex, drop).children(hint))
                         .child(register(
                             format!("{} · {}", expected(drop), guaranteed(drop)),
                             8.,
@@ -769,19 +1077,18 @@ impl CodexView {
             .flex_col()
             .bg(rgb(ground))
             .child(line);
-        if relic.is_some() {
+        if opened {
+            if let Some(relic) = &relic {
+                row = row.child(self.relic_places(codex, relic));
+            } else if let Some(enemy) = &enemy {
+                row = row.child(self.enemy_places(enemy, 46.));
+            }
+        }
+        if opens {
             row = row
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(palette().raised)))
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    if !v.relics_open.remove(&key) {
-                        v.relics_open.insert(key.clone());
-                    }
-                    cx.notify()
-                }));
-        }
-        if let (Some(relic), true) = (relic, opened) {
-            row = row.child(self.relic_places(codex, &relic));
+                .on_click(cx.listener(move |v, _, _, cx| v.toggle(key.clone(), enemy.clone(), cx)));
         }
         row.into_any_element()
     }
@@ -805,35 +1112,46 @@ impl CodexView {
                     .gap(px(10.))
                     .px(px(8.))
                     .py(px(4.))
-                    .child(head("PIEZA", Some(200.)))
-                    .child(head("FUENTE / ROTACIÓN", None))
-                    .child(head("PROB.", Some(70.)))
-                    .child(head("ESPERADO", Some(120.)))
-                    .child(head("CASI GARANTIZADO", Some(150.))),
+                    .child(head(tr!("PIEZA", "PART"), Some(200.)))
+                    .child(head(tr!("FUENTE / ROTACIÓN", "SOURCE / ROTATION"), None))
+                    .child(head(tr!("PROB.", "CHANCE"), Some(70.)))
+                    .child(head(tr!("ESPERADO", "EXPECTED"), Some(120.)))
+                    .child(head(tr!("CASI GARANTIZADO", "NEAR-CERTAIN"), Some(150.))),
             );
         }
         for (index, drop) in rows.iter().take(self.shown).enumerate() {
             table = table.child(self.row(codex, drop, index, wide, cx));
         }
         if total == 0 {
-            table = table.child(prose("Nada con estos filtros."));
+            table = table.child(prose(tr!(
+                "Nada con estos filtros.",
+                "Nothing with these filters."
+            )));
         }
         if total > self.shown {
-            table = table.child(div().pt(px(6.)).child(
-                stamp("codex-more", format!("Ver más ({} de {total})", self.shown)).on_click(
-                    cx.listener(|v, _, _, cx| {
+            table = table.child(
+                div().pt(px(6.)).child(
+                    stamp(
+                        "codex-more",
+                        trf!(
+                            "Ver más ({} de {total})",
+                            "Show more ({} of {total})",
+                            self.shown
+                        ),
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| {
                         v.shown += ROWS * 2;
                         cx.notify()
-                    }),
+                    })),
                 ),
-            ));
+            );
         }
         div()
             .flex()
             .flex_col()
             .gap(px(6.))
             .child(register(
-                format!("TODAS LAS FUENTES · {total}"),
+                trf!("TODAS LAS FUENTES · {total}", "ALL SOURCES · {total}"),
                 9.,
                 palette().gold,
             ))
@@ -844,18 +1162,20 @@ impl CodexView {
         let found = codex.find(query, MATCHES);
         let mut row = div().flex().flex_wrap().gap(px(6.));
         if found.is_empty() {
-            return row.child(prose(
-                "Nada coincide. Prueba con el nombre en inglés, como en el juego.",
-            ));
+            return row.child(prose(tr!(
+                "Nada coincide. Prueba con otro nombre, en español o en inglés.",
+                "Nothing matches. Try another name."
+            )));
         }
         for family in found {
             let on = self.open.as_deref() == Some(family);
             let name = family.to_string();
             let parts = codex.items(family).len();
+            let shown = crate::names::item(family);
             let label = if parts > 1 {
-                format!("{family} · {parts}")
+                format!("{shown} · {parts}")
             } else {
-                family.to_string()
+                shown
             };
             row = row.child(
                 div()
@@ -937,11 +1257,12 @@ impl Render for CodexView {
                 .flex_wrap()
                 .items_end()
                 .gap(px(12.))
-                .child(title("Códice", if small { 20. } else { 28. }))
+                .child(title(tr!("Códice", "Codex"), if small { 20. } else { 28. }))
                 .when_some(self.codex.as_ref(), |row, codex| {
                     row.child(register(
-                        format!(
+                        trf!(
                             "{} objetos · {} fuentes · tablas oficiales de DE",
+                            "{} items · {} sources · DE's official tables",
                             codex.family_count(),
                             codex.len()
                         ),
@@ -954,17 +1275,27 @@ impl Render for CodexView {
         let Some(codex) = self.codex.clone() else {
             return page.child(match &self.failed {
                 Some(error) => register(
-                    format!("No se pudieron cargar las tablas de drops: {error}"),
+                    trf!(
+                        "No se pudieron cargar las tablas de drops: {error}",
+                        "Could not load the drop tables: {error}"
+                    ),
                     9.,
                     palette().oxblood,
                 ),
-                None => register("Cargando las tablas de drops…", 9., palette().platinum_dim),
+                None => register(
+                    tr!("Cargando las tablas de drops…", "Loading the drop tables…"),
+                    9.,
+                    palette().platinum_dim,
+                ),
             });
         };
         let query = self.search.read(cx).text().to_string();
         if query.trim().is_empty() && self.open.is_none() {
             return page.child(prose(
-                "Busca cualquier cosa que caiga en el juego: una pieza, un warframe, un mod, un arcano, un recurso o una reliquia. Verás dónde se consigue, con qué probabilidad por intento y cuántos intentos hacen falta. Las reliquias se abren para ver dónde caen.",
+                tr!(
+                    "Busca cualquier cosa que caiga en el juego: una pieza, un warframe, un mod, un arcano, un recurso o una reliquia. Verás dónde se consigue, con qué probabilidad por intento y cuántos intentos hacen falta. Las reliquias se abren para ver dónde caen, y los enemigos para ver dónde aparecen.",
+                    "Search anything the game drops: a part, a warframe, a mod, an arcane, a resource or a relic. See where to get it, the chance per try and how many tries it takes. Relics open onto where they drop, and enemies onto where they appear."
+                ),
             ));
         }
         if !query.trim().is_empty() {
@@ -979,9 +1310,12 @@ impl Render for CodexView {
                         .gap(px(12.))
                         .pt(px(4.))
                         .child(self.icon(&family, if small { 40. } else { 56. }))
-                        .child(title(family.clone(), if small { 18. } else { 24. })),
+                        .child(title(
+                            crate::names::item(&family),
+                            if small { 18. } else { 24. },
+                        )),
                 )
-                .when_some(self.locations.get(&family).cloned(), |page, found| {
+                .when_some(self.locations.get(&family).map(Found::shown), |page, found| {
                     page.child(
                         div()
                             .flex()
@@ -991,17 +1325,20 @@ impl Render for CodexView {
                             .bg(rgb(palette().plate))
                             .border_1()
                             .border_color(rgb(palette().rule))
-                            .child(register("DÓNDE SE ENCUENTRA", 9., palette().gold))
+                            .child(register(tr!("DÓNDE SE ENCUENTRA", "WHERE IT IS FOUND"), 9., palette().gold))
                             .child(mark(found, 13., palette().platinum)),
                     )
                 })
                 .when(codex.family_drops(&family).is_empty(), |page| {
                     page.child(prose(
-                        "No aparece en las tablas de drops de DE: se consigue como recompensa fija, en una tienda o fabricándolo.",
+                        tr!(
+                            "No aparece en las tablas de drops de DE: se consigue como recompensa fija, en una tienda o fabricándolo.",
+                            "Not in DE's drop tables: it comes as a fixed reward, from a vendor or by crafting it."
+                        ),
                     ))
                 })
                 .when(!codex.family_drops(&family).is_empty(), |page| {
-                    page.child(self.best_places(&codex, &family, width))
+                    page.child(self.best_places(&codex, &family, width, cx))
                 })
                 .when_some(self.wiki_section(&family), |page, section| page.child(section))
                 .when(!codex.family_drops(&family).is_empty(), |page| {
@@ -1009,7 +1346,10 @@ impl Render for CodexView {
                         .child(self.table(&codex, &family, width, cx))
                 })
                 .child(register(
-                    "Probabilidad por intento. «Casi garantizado»: intentos para tenerlo con un 99,9% de seguridad (± lo que va del 99% al 99,99%).",
+                    tr!(
+                        "Probabilidad por intento. «Casi garantizado»: intentos para tenerlo con un 99,9% de seguridad (± lo que va del 99% al 99,99%).",
+                        "Chance per try. \"Near-certain\": tries to have it with 99.9% certainty (± the span from 99% to 99.99%)."
+                    ),
                     8.,
                     palette().platinum_deep,
                 ));

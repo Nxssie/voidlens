@@ -13,6 +13,61 @@ const LINES: usize = 14;
 /// The page's Acquisition section as plain lines, following one redirect. Empty when the page
 /// has no such section.
 pub fn acquisition(name: &str) -> Result<Vec<String>> {
+    Ok(page(name)?.map_or_else(Vec::new, |text| section(&text)))
+}
+
+/// Where an enemy is met, from its page: the infobox's planet, missions and level, and the nodes
+/// its "Farming Locations" table lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Whereabouts {
+    /// `("planet", "Void")`, `("mission", "Level ≥40 Orokin Void missions")`, `("level", "40-50")`:
+    /// the key is drawn translated, the value as the wiki writes it (English).
+    pub facts: Vec<(&'static str, String)>,
+    /// Node names (`Mot`), or open worlds (`Orb Vallis`), in the page's order.
+    pub nodes: Vec<String>,
+    /// The page's Locations section, when it has no infobox facts nor nodes.
+    pub notes: Vec<String>,
+}
+
+/// See [`Whereabouts`]. Empty when there is no page.
+pub fn enemy(name: &str) -> Result<Whereabouts> {
+    Ok(page(name)?.map_or_else(Whereabouts::default, |text| whereabouts(&text)))
+}
+
+pub fn whereabouts(text: &str) -> Whereabouts {
+    const FACTS: &[(&str, &str)] = &[
+        ("planet", "planet"),
+        ("mission", "mission"),
+        ("spawnlevel", "level"),
+    ];
+    let mut found = Whereabouts::default();
+    for (field, label) in FACTS {
+        let value = text.lines().find_map(|line| {
+            let (key, value) = line.trim().strip_prefix('|')?.split_once('=')?;
+            (key.trim() == *field).then(|| plain(value))
+        });
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            found.facts.push((label, value));
+        }
+    }
+    static TABLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\{\{\s*MissionTable\s*\|([^{}]*)\}\}").unwrap());
+    for caps in TABLE.captures_iter(text) {
+        for node in caps[1].split('|').filter(|arg| !arg.contains('=')) {
+            let node = plain(node);
+            if !node.is_empty() && !found.nodes.contains(&node) {
+                found.nodes.push(node);
+            }
+        }
+    }
+    if found.facts.is_empty() && found.nodes.is_empty() {
+        found.notes = section_named(text, &["Locations", "Location", "Farming Locations"]);
+    }
+    found
+}
+
+/// The page's raw text, following one redirect; `None` when there is no page.
+fn page(name: &str) -> Result<Option<String>> {
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("voidlens/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(20))
@@ -22,7 +77,7 @@ pub fn acquisition(name: &str) -> Result<Vec<String>> {
         let url = format!("{PAGE}{}?action=raw", title.replace(' ', "_"));
         let response = client.get(&url).send()?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let text = response
             .error_for_status()?
@@ -32,7 +87,7 @@ pub fn acquisition(name: &str) -> Result<Vec<String>> {
             title = target;
             continue;
         }
-        return Ok(section(&text));
+        return Ok(Some(text));
     }
     bail!("too many redirects for {name}")
 }
@@ -54,8 +109,15 @@ fn heading(line: &str) -> Option<&str> {
 
 /// The Acquisition section's lines without the markup; tables and empty lines dropped.
 pub fn section(text: &str) -> Vec<String> {
+    section_named(text, &["Acquisition"])
+}
+
+/// The first level-2 section with one of these names, as [`section`] reads it.
+fn section_named(text: &str, names: &[&str]) -> Vec<String> {
     let mut lines = text.lines();
-    if !lines.any(|line| heading(line).is_some_and(|h| h.eq_ignore_ascii_case("Acquisition"))) {
+    if !lines.any(|line| {
+        heading(line).is_some_and(|h| names.iter().any(|name| h.eq_ignore_ascii_case(name)))
+    }) {
         return Vec::new();
     }
     let mut kept = Vec::new();
@@ -122,7 +184,10 @@ pub fn plain(text: &str) -> String {
     text = LABELLED.replace_all(&text, "$1").into_owned();
     text = LINK.replace_all(&text, "$1").into_owned();
     text = EXTERNAL.replace_all(&text, "$1").into_owned();
-    text = text.replace("<br>", " ").replace("<br/>", " ").replace("<br />", " ");
+    text = text
+        .replace("<br>", " ")
+        .replace("<br/>", " ")
+        .replace("<br />", " ");
     text = TAG.replace_all(&text, "").into_owned();
     text = text.replace("'''", "").replace("''", "");
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -161,7 +226,50 @@ The {{Resource|Voidplume Quill}} is an uncommon resource.
         );
         assert!(section("no sections here").is_empty());
         assert_eq!(plain("{{WF|{{M|Gyre}}}} x"), "Gyre x");
-        assert_eq!(redirect("#REDIRECT [[Voidplume#Quill]]"), Some("Voidplume".into()));
+        assert_eq!(
+            redirect("#REDIRECT [[Voidplume#Quill]]"),
+            Some("Voidplume".into())
+        );
+    }
+
+    const VOR: &str = r#"{{Enemy
+|spawnlevel = 40-50
+|name = Corrupted Vor
+|planet = [[Void]]
+|mission = Level ≥40 [[Orokin Void]] missions
+|other_drops = <!-- [[Argon Crystal]] 50% -->
+}}
+==Farming Locations==
+{{MissionTable|Mithra|Mot|Aten}}
+==Notes==
+{{MissionTable|Mot|Ukko}}
+"#;
+
+    #[test]
+    fn an_enemy_page_says_where_it_is() {
+        let found = whereabouts(VOR);
+        assert_eq!(
+            found.facts,
+            [
+                ("planet", "Void".to_string()),
+                ("mission", "Level ≥40 Orokin Void missions".to_string()),
+                ("level", "40-50".to_string()),
+            ]
+        );
+        assert_eq!(found.nodes, ["Mithra", "Mot", "Aten", "Ukko"]);
+        assert!(found.notes.is_empty());
+
+        let bare = whereabouts("{{Enemy}}\n==Locations==\n*[[Deimos]] tunnels\n");
+        assert_eq!(bare.notes, ["• Deimos tunnels"]);
+        assert_eq!(whereabouts("{{Enemy}}"), Whereabouts::default());
+    }
+
+    #[test]
+    #[ignore = "reads the live wiki"]
+    fn live_vor() {
+        let found = enemy("Corrupted Vor").unwrap();
+        println!("{found:#?}");
+        assert!(found.nodes.contains(&"Mot".to_string()));
     }
 
     #[test]

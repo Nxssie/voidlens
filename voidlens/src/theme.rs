@@ -291,17 +291,24 @@ pub fn glyph(glyph: Glyph, size: f32, opacity: f32) -> AnyElement {
 pub fn ledger_word(mark: &warframe_domain::MasteryMark) -> Option<String> {
     use warframe_domain::MasteryMark::*;
     Some(match mark {
-        Mastered => "DOMINADO".into(),
-        Built { rank, max_rank } => format!("CONSTRUIDO · R{rank}/{max_rank}"),
-        InFoundry => "EN LA FUNDICIÓN".into(),
+        Mastered => tr!("DOMINADO", "MASTERED").into(),
+        Built { rank, max_rank } => trf!(
+            "CONSTRUIDO · R{rank}/{max_rank}",
+            "BUILT · R{rank}/{max_rank}"
+        ),
+        InFoundry => tr!("EN LA FUNDICIÓN", "IN THE FOUNDRY").into(),
         Unmastered {
             completes: true, ..
-        } => "COMPLETA EL SET".into(),
+        } => tr!("COMPLETA EL SET", "COMPLETE THE SET").into(),
         Unmastered {
             subject: Some(subject),
             ..
-        } => format!("SIN DOMINAR · {}", subject.to_uppercase()),
-        Unmastered { .. } => "SIN DOMINAR".into(),
+        } => trf!(
+            "SIN DOMINAR · {}",
+            "UNMASTERED · {}",
+            subject.to_uppercase()
+        ),
+        Unmastered { .. } => tr!("SIN DOMINAR", "UNMASTERED").into(),
         Unknown => return None,
     })
 }

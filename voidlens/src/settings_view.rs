@@ -6,7 +6,7 @@ use crate::{
     desktop::*,
     ee_log,
     pages::{self, note, prose, section, setting, switch},
-    settings::{MAX_PRICE_FLOOR, Settings},
+    settings::{Language, MAX_PRICE_FLOOR, Settings},
     updater::{self, Phase, UpdateChanged, Updater},
 };
 use gpui::{prelude::*, *};
@@ -70,7 +70,10 @@ impl SettingsView {
         };
         if let Err(error) = result {
             self.saved_note = Some((
-                format!("No se pudo guardar el ajuste · {error}"),
+                trf!(
+                    "No se pudo guardar el ajuste · {error}",
+                    "Could not save the setting · {error}"
+                ),
                 palette().oxblood,
             ));
         }
@@ -90,16 +93,27 @@ impl SettingsView {
         {
             self.saved_note = Some(match (&path, exists) {
                 (None, _) => (
-                    "Ruta borrada: se usará la detección automática al reiniciar Void Lens.".into(),
+                    tr!(
+                        "Ruta borrada: se usará la detección automática al reiniciar Void Lens.",
+                        "Path cleared: automatic detection will be used when Void Lens restarts."
+                    )
+                    .into(),
                     palette().platinum,
                 ),
                 (Some(_), true) => (
-                    "Ruta guardada. Se aplica al reiniciar Void Lens.".into(),
+                    tr!(
+                        "Ruta guardada. Se aplica al reiniciar Void Lens.",
+                        "Path saved. It applies when Void Lens restarts."
+                    )
+                    .into(),
                     palette().platinum,
                 ),
                 (Some(_), false) => (
-                    "Ruta guardada, pero ese archivo no existe todavía. Se aplica al reiniciar Void Lens."
-                        .into(),
+                    tr!(
+                        "Ruta guardada, pero ese archivo no existe todavía. Se aplica al reiniciar Void Lens.",
+                        "Path saved, but that file does not exist yet. It applies when Void Lens restarts."
+                    )
+                    .into(),
                     palette().gold,
                 ),
             });
@@ -170,6 +184,39 @@ impl SettingsView {
             }))
     }
 
+    fn language_picker(&self, selected: Language, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let options = [
+            (Language::Auto, "lang-auto", "Auto"),
+            (Language::Es, "lang-es", "Español"),
+            (Language::En, "lang-en", "English"),
+        ];
+        div()
+            .flex()
+            .when(narrow, |row| row.flex_wrap().gap(px(6.)))
+            .when(!narrow, |row| row.gap(px(8.)))
+            .children(options.map(|(choice, id, label)| {
+                let active = selected == choice;
+                let text = if active {
+                    format!("◆ {label}")
+                } else {
+                    label.to_owned()
+                };
+                stamp(id, text)
+                    .when(active, |button| {
+                        button
+                            .border_color(rgb(palette().gold))
+                            .text_color(rgb(palette().gold))
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if !active {
+                            view.update(cx, |settings| settings.language = choice);
+                            crate::names::activate(view.dir.clone(), choice, cx);
+                            cx.refresh_windows();
+                        }
+                    }))
+            }))
+    }
+
     fn path_field(&self, narrow: bool, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let focused = self.field.is_focused(window);
         let placeholder = ee_log::detected().display().to_string();
@@ -206,9 +253,11 @@ impl SettingsView {
                     .font_family(REGISTER)
                     .whitespace_nowrap()
                     .child(if self.draft.is_empty() {
-                        div()
-                            .text_color(rgb(palette().platinum_deep))
-                            .child(format!("Automática · {placeholder}"))
+                        div().text_color(rgb(palette().platinum_deep)).child(trf!(
+                            "Automática · {}",
+                            "Automatic · {}",
+                            placeholder
+                        ))
                     } else {
                         div()
                             .text_color(rgb(palette().platinum))
@@ -230,34 +279,43 @@ impl SettingsView {
         let phase = self.updater.read(cx).phase.clone();
         let (text, color) = match &phase {
             Phase::Idle => (
-                "Sin comprobar en esta sesión.".to_owned(),
+                tr!("Sin comprobar en esta sesión.", "Not checked this session.").to_owned(),
                 palette().platinum_deep,
             ),
             Phase::Checking => (
-                "Consultando las versiones publicadas…".to_owned(),
+                tr!(
+                    "Consultando las versiones publicadas…",
+                    "Checking published releases…"
+                )
+                .to_owned(),
                 palette().platinum_dim,
             ),
             Phase::NoReleases => (
-                "Sin versiones publicadas.".to_owned(),
+                tr!("Sin versiones publicadas.", "No published releases.").to_owned(),
                 palette().platinum_dim,
             ),
             Phase::UpToDate(version) => (
-                format!("Void Lens está al día. Última versión publicada: {version}."),
+                trf!(
+                    "Void Lens está al día. Última versión publicada: {version}.",
+                    "Void Lens is up to date. Latest published release: {version}."
+                ),
                 palette().platinum,
             ),
             Phase::Incomplete(version, _) => (
-                format!(
+                trf!(
                     "La versión {version} no trae {} con su suma SHA-256: no se puede instalar desde aquí.",
+                    "Release {version} does not include {} with its SHA-256 sum: it cannot be installed from here.",
                     updater::ASSET
                 ),
                 palette().gold,
             ),
             Phase::Offered(offer) => (
-                format!(
+                trf!(
                     "Hay una versión nueva: {}{}. Se descarga solo si lo pides.",
+                    "A new release is available: {}{}. It downloads only if you ask.",
                     offer.version,
                     if offer.size > 0 {
-                        format!(" · {:.1} MB", offer.size as f64 / 1_048_576.)
+                        crate::i18n::decimal(format!(" · {:.1} MB", offer.size as f64 / 1_048_576.))
                     } else {
                         String::new()
                     }
@@ -265,15 +323,22 @@ impl SettingsView {
                 palette().gold,
             ),
             Phase::Installing(offer) => (
-                format!("Descargando y verificando {}…", offer.version),
+                trf!(
+                    "Descargando y verificando {}…",
+                    "Downloading and verifying {}…",
+                    offer.version
+                ),
                 palette().gold,
             ),
             Phase::Installed(version) => (
-                format!("Void Lens {version} instalado y verificado. Reinicia para usarlo."),
+                trf!(
+                    "Void Lens {version} instalado y verificado. Reinicia para usarlo.",
+                    "Void Lens {version} installed and verified. Restart to use it."
+                ),
                 palette().gold,
             ),
             Phase::Failed(error) => (
-                format!("No se pudo actualizar · {error}"),
+                trf!("No se pudo actualizar · {error}", "Update failed · {error}"),
                 palette().oxblood,
             ),
         };
@@ -292,27 +357,36 @@ impl SettingsView {
         if !matches!(phase, Phase::Checking | Phase::Installing(_)) {
             let updater = updater.clone();
             actions = actions.child(
-                stamp("check-now", "COMPROBAR AHORA")
+                stamp("check-now", tr!("COMPROBAR AHORA", "CHECK NOW"))
                     .on_click(move |_, _, cx| updater.update(cx, |u, cx| u.check(cx))),
             );
         }
         if let Phase::Offered(offer) = &phase {
             let updater = updater.clone();
             actions = actions.child(
-                stamp("install", format!("DESCARGAR E INSTALAR {}", offer.version))
-                    .on_click(move |_, _, cx| updater.update(cx, |u, cx| u.install(cx))),
+                stamp(
+                    "install",
+                    trf!(
+                        "DESCARGAR E INSTALAR {}",
+                        "DOWNLOAD AND INSTALL {}",
+                        offer.version
+                    ),
+                )
+                .on_click(move |_, _, cx| updater.update(cx, |u, cx| u.install(cx))),
             );
         }
         if matches!(phase, Phase::Installed(_)) {
             let updater = updater.clone();
             actions = actions.child(
-                stamp("restart", "REINICIAR VOID LENS")
+                stamp("restart", tr!("REINICIAR VOID LENS", "RESTART VOID LENS"))
                     .on_click(move |_, _, cx| updater.update(cx, |u, cx| u.restart(cx))),
             );
         }
         let page = page.unwrap_or_else(|| updater::RELEASES_PAGE.to_owned());
-        actions = actions
-            .child(stamp("releases", "VER VERSIONES").on_click(move |_, _, cx| cx.open_url(&page)));
+        actions = actions.child(
+            stamp("releases", tr!("VER VERSIONES", "VIEW RELEASES"))
+                .on_click(move |_, _, cx| cx.open_url(&page)),
+        );
         div()
             .flex()
             .flex_col()
@@ -326,12 +400,12 @@ impl SettingsView {
                     .items_center()
                     .gap(px(12.))
                     .child(register(
-                        format!("VERSIÓN {}", updater::CURRENT),
+                        trf!("VERSIÓN {}", "VERSION {}", updater::CURRENT),
                         9.,
                         palette().platinum,
                     ))
                     .child(register(
-                        format!("· RELEASES {}*", updater::TAG_PREFIX),
+                        trf!("· RELEASES {}*", "· RELEASES {}*", updater::TAG_PREFIX),
                         9.,
                         palette().platinum_deep,
                     )),
@@ -370,7 +444,7 @@ impl Render for SettingsView {
             )
             .child(div().w(px(92.)).flex().justify_center().child(register(
                 if floor == 0 {
-                    "SIN SUELO".to_owned()
+                    tr!("SIN SUELO", "NO FLOOR").to_owned()
                 } else {
                     format!("{floor} PL")
                 },
@@ -400,61 +474,87 @@ impl Render for SettingsView {
             .gap(px(22.))
             .child(pages::head(
                 width,
-                "AJUSTES",
-                "Se guardan en settings.json, junto a la colección, en esta máquina. Nada sale de ella.",
+                tr!("AJUSTES", "SETTINGS"),
+                tr!(
+                    "Se guardan en settings.json, junto a la colección, en esta máquina. Nada sale de ella.",
+                    "Stored in settings.json, next to the collection, on this machine. Nothing leaves it."
+                ),
             ))
             .child(setting(
                 width,
-                "TEMA",
-                "El tema se aplica al instante a la ventana principal y a los overlays del juego.",
+                tr!("TEMA", "THEME"),
+                tr!(
+                    "El tema se aplica al instante a la ventana principal y a los overlays del juego.",
+                    "The theme applies immediately to the main window and the in-game overlays."
+                ),
                 self.theme_picker(settings.theme, narrow, cx),
             ))
+            .child(setting(
+                width,
+                tr!("IDIOMA", "LANGUAGE"),
+                tr!(
+                    "Textos y nombres del juego (mods, objetos, nodos). Auto sigue el idioma del juego y, si no, el del sistema. Los enemigos y el wiki solo existen en inglés.",
+                    "Labels and game names (mods, items, nodes). Auto follows the game's language, then the system's. Enemies and the wiki only exist in English."
+                ),
+                self.language_picker(settings.language, narrow, cx),
+            ))
             .child(
-                section("I", "ACCESO A WARFRAME").child(setting(
+                section("I", tr!("ACCESO A WARFRAME", "WARFRAME ACCESS")).child(setting(
                     width,
-                    "NIVEL DE ACCESO",
+                    tr!("NIVEL DE ACCESO", "ACCESS LEVEL"),
                     match access {
                         Some(access) => format!("{} · {}", access.name(), access.boundary()),
-                        None => "Sin confirmar: Void Lens no observa el juego hasta que elijas un nivel."
-                            .to_owned(),
+                        None => tr!(
+                            "Sin confirmar: Void Lens no observa el juego hasta que elijas un nivel.",
+                            "Not confirmed: Void Lens does not observe the game until you choose a level."
+                        )
+                        .to_owned(),
                     },
-                    stamp("change-access", "CAMBIAR ACCESO").on_click(
+                    stamp("change-access", tr!("CAMBIAR ACCESO", "CHANGE ACCESS")).on_click(
                         cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenAccess)),
                     ),
                 )),
             )
             .child(
-                section("II", "TASACIÓN")
+                section("II", tr!("TASACIÓN", "VALUATION"))
                     .child(setting(
                         width,
-                        "OCULTAR DUCADOS",
-                        "Quita las cifras en ducados del registro cuando solo te importa el platino.",
+                        tr!("OCULTAR DUCADOS", "HIDE DUCATS"),
+                        tr!(
+                            "Quita las cifras en ducados del registro cuando solo te importa el platino.",
+                            "Hides ducat figures from the ledger when only platinum matters to you."
+                        ),
                         switch("hide-ducats", settings.hide_ducats).on_click(cx.listener(
                             |v, _, _, cx| v.update(cx, |s| s.hide_ducats = !s.hide_ducats),
                         )),
                     ))
                     .child(setting(
                         width,
-                        "POOL DE LA SQUAD",
-                        "Al cargar una fisura, enseña sobre el juego las cinco mejores recompensas de las reliquias de la squad, con su probabilidad y su valor.",
+                        tr!("POOL DE LA SQUAD", "SQUAD POOL"),
+                        tr!(
+                            "Al cargar una fisura, enseña sobre el juego las cinco mejores recompensas de las reliquias de la squad, con su probabilidad y su valor.",
+                            "As a fissure loads, shows the five best rewards from the squad's relics over the game, with their chance and value."
+                        ),
                         switch("squad-pool", settings.squad_pool).on_click(cx.listener(
                             |v, _, _, cx| v.update(cx, |s| s.squad_pool = !s.squad_pool),
                         )),
                     ))
                     .child(setting(
                         width,
-                        "SUELO DE PRECIO",
-                        format!(
-                            "El valor de los duplicados deja fuera las piezas que se cotizan por debajo de este precio: lo que nadie compra suelto no es vendible. Hasta {MAX_PRICE_FLOOR} pl."
+                        tr!("SUELO DE PRECIO", "PRICE FLOOR"),
+                        trf!(
+                            "El valor de los duplicados deja fuera las piezas que se cotizan por debajo de este precio: lo que nadie compra suelto no es vendible. Hasta {MAX_PRICE_FLOOR} pl.",
+                            "The duplicate value leaves out parts quoted below this price: what nobody buys on its own is not sellable. Up to {MAX_PRICE_FLOOR} pl."
                         ),
                         stepper,
                     )),
             )
             .child(
-                section("III", "REGISTRO DEL JUEGO")
-                    .child(prose(
+                section("III", tr!("REGISTRO DEL JUEGO", "GAME LOG"))
+                    .child(prose(tr!(
                         "Void Lens busca EE.log en las rutas habituales de Steam. Si tu Warframe está en otra biblioteca o en otro lanzador, escribe aquí la ruta completa. La variable VOIDLENS_EE_LOG, si existe, tiene prioridad.",
-                    ))
+                        "Void Lens looks for EE.log in the usual Steam paths. If your Warframe is in another library or launcher, type its full path here. The VOIDLENS_EE_LOG variable, if set, takes priority."
+                    )))
                     .child(
                         div()
                             .flex()
@@ -463,10 +563,10 @@ impl Render for SettingsView {
                             .gap(px(10.))
                             .child(self.path_field(narrow, window, cx))
                             .child(
-                                stamp("save-path", "GUARDAR RUTA")
+                                stamp("save-path", tr!("GUARDAR RUTA", "SAVE PATH"))
                                     .on_click(cx.listener(|v, _, _, cx| v.save_path(cx))),
                             )
-                            .child(stamp("detect-path", "USAR DETECCIÓN").on_click(
+                            .child(stamp("detect-path", tr!("USAR DETECCIÓN", "USE DETECTION")).on_click(
                                 cx.listener(|v, _, _, cx| {
                                     v.draft.clear();
                                     v.save_path(cx)
@@ -474,14 +574,15 @@ impl Render for SettingsView {
                             )),
                     )
                     .child(note(
-                        format!(
+                        trf!(
                             "En uso ahora: {} ({}) · {}",
+                            "Currently in use: {} ({}) · {}",
                             path.display(),
                             source.label(),
                             if path.is_file() {
-                                "encontrado"
+                                tr!("encontrado", "found")
                             } else {
-                                "no existe"
+                                tr!("no existe", "does not exist")
                             }
                         ),
                         if path.is_file() { palette().platinum_dim } else { palette().gold },
@@ -491,11 +592,14 @@ impl Render for SettingsView {
                     }),
             )
             .child(
-                section("IV", "ACTUALIZACIONES")
+                section("IV", tr!("ACTUALIZACIONES", "UPDATES"))
                     .child(setting(
                         width,
-                        "COMPROBAR AL ABRIR",
-                        "Consulta las versiones publicadas de Void Lens en GitHub una vez por sesión. Nunca descarga sin preguntar.",
+                        tr!("COMPROBAR AL ABRIR", "CHECK ON STARTUP"),
+                        tr!(
+                            "Consulta las versiones publicadas de Void Lens en GitHub una vez por sesión. Nunca descarga sin preguntar.",
+                            "Checks Void Lens's published releases on GitHub once per session. It never downloads without asking."
+                        ),
                         switch("auto-update", settings.check_updates).on_click(cx.listener(
                             |v, _, _, cx| v.update(cx, |s| s.check_updates = !s.check_updates),
                         )),

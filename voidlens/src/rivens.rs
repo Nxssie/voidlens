@@ -321,6 +321,155 @@ fn stat(tag: &str, melee: bool) -> &str {
         other => other,
     }
 }
+/// Official English names for the stat labels the panel stores, matches and sends with Spanish
+/// keys: the Spanish label stays the identity, and this is only what is drawn in English.
+pub fn stat_en(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Calor" => "Heat",
+        "Frío" => "Cold",
+        "Electricidad" => "Electricity",
+        "Toxina" => "Toxin",
+        "Prob. crítica" => "Critical Chance",
+        "Daño crítico" => "Critical Damage",
+        "Daño" => "Damage",
+        "Multidisparo" => "Multishot",
+        "Zoom" => "Zoom",
+        "Prob. de estado" => "Status Chance",
+        "Cargador" => "Magazine Capacity",
+        "Recarga" => "Reload Speed",
+        "Retroceso" => "Recoil",
+        "Munición" => "Ammo Maximum",
+        "Alcance" => "Range",
+        "Velocidad de ataque" => "Attack Speed",
+        "Cadencia" => "Fire Rate",
+        "Eficiencia de ataque pesado" => "Heavy Attack Efficiency",
+        "Prob. de combo adicional" => "Additional Combo Count Chance",
+        "Obtención de combo" => "Combo Count Chance",
+        "Combo inicial" => "Initial Combo",
+        "Perforación" => "Puncture",
+        "Cortante" => "Slash",
+        "Impacto" => "Impact",
+        "Duración de estado" => "Status Duration",
+        "Daño de remate" => "Finisher Damage",
+        "Prob. crítica al deslizar" => "Critical Chance for Slide Attack",
+        "Velocidad de proyectil" => "Projectile Speed",
+        "Atravesar" => "Punch Through",
+        "Duración de combo" => "Combo Duration",
+        "Corpus" => "Corpus",
+        "Grineer" => "Grineer",
+        "Infestados" => "Infested",
+        "Viral" => "Viral",
+        "Corrosivo" => "Corrosive",
+        "Explosión" => "Blast",
+        "Radiación" => "Radiation",
+        "Gas" => "Gas",
+        "Magnético" => "Magnetic",
+        "Orokin" => "Orokin",
+        "Scaldra" => "Scaldra",
+        "Techrot" => "Techrot",
+        // Recipe, market and glossary labels that `stat` does not produce.
+        "Daño a puntos débiles" | "Daño en punto débil" => "Weak Point Damage",
+        "Prob. crítica en punto débil" | "Prob. crítica en puntos débiles" => {
+            "Weak Point Critical Chance"
+        }
+        "Eficiencia de munición" => "Ammo Efficiency",
+        "Recarga enfundada" => "Holstered Reload",
+        "Daño de estado" => "Status Damage",
+        "Daño de ataque pesado" => "Heavy Attack Damage",
+        "Velocidad de preparación pesada" | "Carga de ataque pesado" => {
+            "Heavy Attack Wind Up Speed"
+        }
+        "Ángulo de bloqueo" | "Ángulo de parada" => "Parry Angle",
+        "Daño de golpe contra el suelo" | "Daño de golpe en el suelo" => "Slam Attack Damage",
+        "Daño contra Orokin" => "Damage to Orokin",
+        "Daño contra Techrot" => "Damage to Techrot",
+        "Daño contra Scaldra" => "Damage to Scaldra",
+        _ => return None,
+    })
+}
+
+/// A stat label as drawn: the stored Spanish name, or its English name when English is chosen.
+pub fn stat_label(name: &str) -> String {
+    if crate::i18n::is_en()
+        && let Some(en) = stat_en(name)
+    {
+        return en.to_owned();
+    }
+    name.to_owned()
+}
+
+/// A trait (`+Calor`, `−Zoom`) as drawn, sign kept.
+pub fn trait_label(tag: &str) -> String {
+    let rest = tag.trim_start_matches(['+', '−', '-']);
+    let prefix = &tag[..tag.len() - rest.len()];
+    match stat_en(rest.trim()) {
+        Some(en) if crate::i18n::is_en() => format!("{prefix}{en}"),
+        _ => tag.to_owned(),
+    }
+}
+
+/// A stat label in both languages, for search.
+pub fn stat_search(name: &str) -> String {
+    match stat_en(name) {
+        Some(en) if en != name => format!("{name} {en}"),
+        _ => name.to_owned(),
+    }
+}
+
+fn kind_in(class: &str, en: bool) -> &str {
+    match class.trim_end_matches(" Riven Mod") {
+        "Pistol" if en => "Pistol",
+        "Pistol" => "Pistola",
+        "Melee" if en => "Melee",
+        "Melee" => "Cuerpo a cuerpo",
+        "Shotgun" if en => "Shotgun",
+        "Shotgun" => "Escopeta",
+        "Archgun" if en => "Archgun",
+        "Archgun" => "Archcañón",
+        other => other,
+    }
+}
+
+/// A riven class (`Pistol Riven Mod`) as drawn: `Pistola` in Spanish, `Pistol` in English.
+pub fn kind_label(class: &str) -> &str {
+    kind_in(class, crate::i18n::is_en())
+}
+
+/// A class's English label.
+pub fn kind_label_en(class: &str) -> &str {
+    kind_in(class, true)
+}
+
+/// A class's labels in both languages, for search (`Pistola Pistol`).
+pub fn kind_search(class: &str) -> String {
+    let (es, en) = (kind_in(class, false), kind_in(class, true));
+    if es == en {
+        es.to_owned()
+    } else {
+        format!("{es} {en}")
+    }
+}
+
+/// A recipe kind (`Todos`, `A distancia`, `Cuerpo a cuerpo`) as drawn.
+pub fn recipe_kind_label(kind: &str) -> &str {
+    match kind {
+        "Todos" => tr!("Todos", "All"),
+        "A distancia" => tr!("A distancia", "Ranged"),
+        "Cuerpo a cuerpo" => tr!("Cuerpo a cuerpo", "Melee"),
+        other => other,
+    }
+}
+
+/// A recipe kind in both languages, for search.
+pub fn recipe_kind_search(kind: &str) -> String {
+    match kind {
+        "Todos" => "Todos All".to_owned(),
+        "A distancia" => "A distancia Ranged".to_owned(),
+        "Cuerpo a cuerpo" => "Cuerpo a cuerpo Melee".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 pub const RECIPES: &[(&str, &str, &str, &str)] = &[
     ("Todos", "Toxina", "Calor", "Gas"),
     ("Todos", "Toxina", "Electricidad", "Corrosivo"),

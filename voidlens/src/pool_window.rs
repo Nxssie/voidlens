@@ -43,24 +43,32 @@ impl Render for PoolSlip {
                     .flex()
                     .justify_between()
                     .child(register(
-                        "RELIQUIAS DEL ESCUADRÓN",
+                        tr!("RELIQUIAS DEL ESCUADRÓN", "SQUAD RELICS"),
                         10.,
                         palette().platinum_deep,
                     ))
                     .child(register(
-                        format!(
+                        trf!(
                             "MEJOR OPCIÓN ≈ {} pl",
+                            "BEST PICK ≈ {} pl",
                             relic_plan::plat(self.pool.best_pick)
                         ),
                         10.,
                         palette().gold,
                     )),
             )
-            .child(div().pb(px(4.)).overflow_hidden().child(register(
-                self.pool.relics.join(" · "),
-                8.,
-                palette().platinum_deep,
-            )));
+            .child(
+                div().pb(px(4.)).overflow_hidden().child(register(
+                    self.pool
+                        .relics
+                        .iter()
+                        .map(|relic| crate::names::item(relic))
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                    8.,
+                    palette().platinum_deep,
+                )),
+            );
         for line in self.pool.lines.iter().take(TOP) {
             slip = slip.child(
                 div()
@@ -78,7 +86,7 @@ impl Render for PoolSlip {
                     .child(
                         div().flex_1().min_w(px(0.)).overflow_hidden().child(
                             mark(
-                                line.name.replace(" Blueprint", " BP"),
+                                crate::names::item(&line.name).replace(" Blueprint", " BP"),
                                 12.,
                                 palette().platinum,
                             )

@@ -16,6 +16,17 @@ pub enum Theme {
     Orbiter,
 }
 
+/// The language Void Lens is drawn in. `Auto` follows the game client, then the system.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    Es,
+    En,
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
 /// How far Void Lens may reach into the running game, as TennoScope's three access levels.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,13 +39,43 @@ pub enum Access {
     Full,
 }
 
-/// What no level ever does, as TennoScope promised.
-pub const ALWAYS_OFF: [&str; 5] = [
-    "Escribir o inyectar en la memoria",
-    "Escribir archivos del juego",
-    "Entrada automatizada",
-    "Redirigir tráfico",
-    "Telemetría de Void Lens",
+/// What no level ever does, as TennoScope promised, in the active language.
+pub fn always_off() -> [&'static str; 5] {
+    [
+        tr!(
+            "Escribir o inyectar en la memoria",
+            "Writing to or injecting into memory"
+        ),
+        tr!("Escribir archivos del juego", "Writing game files"),
+        tr!("Entrada automatizada", "Automated input"),
+        tr!("Redirigir tráfico", "Redirecting traffic"),
+        tr!("Telemetría de Void Lens", "Void Lens telemetry"),
+    ]
+}
+
+const COMPANION_ADDS_ES: &[&str] =
+    &["Nada leído de Warframe: la colección guardada, los precios y el mercado siguen disponibles"];
+const COMPANION_ADDS_EN: &[&str] =
+    &["Nothing read from Warframe: the saved collection, prices and the market stay available"];
+const OVERLAY_ADDS_ES: &[&str] = &[
+    "Presencia del proceso de Warframe",
+    "EE.log, solo las líneas de recompensa",
+    "OCR de los píxeles visibles de la pantalla de recompensas",
+    "Overlay que deja pasar los clics",
+];
+const OVERLAY_ADDS_EN: &[&str] = &[
+    "Presence of the Warframe process",
+    "EE.log, reward lines only",
+    "OCR of the visible pixels of the reward screen",
+    "Click-through overlay",
+];
+const FULL_ADDS_ES: &[&str] = &[
+    "Memoria del proceso en solo lectura: el ID de cuenta y un nonce",
+    "Inventario leído de mobile.warframe.com, y de ningún otro sitio",
+];
+const FULL_ADDS_EN: &[&str] = &[
+    "Read-only process memory: the account ID and a nonce",
+    "Inventory read from mobile.warframe.com, and nowhere else",
 ];
 
 impl Access {
@@ -46,36 +87,36 @@ impl Access {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Companion => "COMPAÑERO",
-            Self::Overlay => "OVERLAY",
-            Self::Full => "COMPLETO",
+            Self::Companion => tr!("COMPAÑERO", "COMPANION"),
+            Self::Overlay => tr!("OVERLAY", "OVERLAY"),
+            Self::Full => tr!("COMPLETO", "FULL"),
         }
     }
 
     pub fn boundary(self) -> &'static str {
         match self {
-            Self::Companion => "No lee nada de Warframe",
-            Self::Overlay => "Añade EE.log y los píxeles de la pantalla",
-            Self::Full => "Añade memoria de solo lectura e inventario",
+            Self::Companion => tr!("No lee nada de Warframe", "Reads nothing from Warframe"),
+            Self::Overlay => tr!(
+                "Añade EE.log y los píxeles de la pantalla",
+                "Adds EE.log and screen pixels"
+            ),
+            Self::Full => tr!(
+                "Añade memoria de solo lectura e inventario",
+                "Adds read-only memory and inventory"
+            ),
         }
     }
 
     /// What this level adds over the one below it.
     pub fn adds(self) -> &'static [&'static str] {
-        match self {
-            Self::Companion => &[
-                "Nada leído de Warframe: la colección guardada, los precios y el mercado siguen disponibles",
-            ],
-            Self::Overlay => &[
-                "Presencia del proceso de Warframe",
-                "EE.log, solo las líneas de recompensa",
-                "OCR de los píxeles visibles de la pantalla de recompensas",
-                "Overlay que deja pasar los clics",
-            ],
-            Self::Full => &[
-                "Memoria del proceso en solo lectura: el ID de cuenta y un nonce",
-                "Inventario leído de mobile.warframe.com, y de ningún otro sitio",
-            ],
+        let es = !crate::i18n::is_en();
+        match (self, es) {
+            (Self::Companion, true) => COMPANION_ADDS_ES,
+            (Self::Companion, false) => COMPANION_ADDS_EN,
+            (Self::Overlay, true) => OVERLAY_ADDS_ES,
+            (Self::Overlay, false) => OVERLAY_ADDS_EN,
+            (Self::Full, true) => FULL_ADDS_ES,
+            (Self::Full, false) => FULL_ADDS_EN,
         }
     }
 
@@ -92,6 +133,9 @@ pub const MAX_PRICE_FLOOR: u32 = 20;
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    /// Labels and game names (items, mods, nodes) in this language.
+    #[serde(default)]
+    pub language: Language,
     /// `None` until the player confirms a level; nothing observes the game before that.
     pub access: Option<Access>,
     /// Hide ducat figures when only platinum matters.
@@ -123,6 +167,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::default(),
+            language: Language::default(),
             access: None,
             hide_ducats: false,
             price_floor: 0,
@@ -163,6 +208,7 @@ mod tests {
         assert_eq!(Settings::load(dir.path()).access, None);
         let settings = Settings {
             theme: Theme::Tenno,
+            language: Language::En,
             access: Some(Access::Full),
             hide_ducats: true,
             price_floor: 7,

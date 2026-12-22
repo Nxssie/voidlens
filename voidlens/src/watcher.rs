@@ -44,9 +44,91 @@ pub struct Card {
     /// What the synced collection says about the item this reward builds.
     pub mastery: Option<MasteryMark>,
 }
+/// What the log follower is doing while it has nothing to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Idle {
+    /// The collection starts here before the follower reports.
+    Standby,
+    ReaderOff,
+    WaitingLog,
+    ListeningLog,
+}
+
+impl Idle {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Standby => tr!("Lector en espera", "Reader on standby"),
+            Self::ReaderOff => tr!(
+                "Lector apagado · acceso Companion",
+                "Reader off · Companion access"
+            ),
+            Self::WaitingLog => tr!("Esperando EE.log", "Waiting for EE.log"),
+            Self::ListeningLog => tr!("Escuchando EE.log", "Listening to EE.log"),
+        }
+    }
+}
+
+/// What the reward reader is doing, structured so the window draws it in the active language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StatusKind {
+    CatalogOffline,
+    PreparingDemo,
+    ReadingRewards,
+    UnreliableRead,
+    CardsNotAllRead,
+    GameWindowNotFound,
+    RealSelectionInProgress,
+    LoadingCatalog,
+    MissingTestNames,
+    InvalidTestCapture,
+    /// A reason written by the OCR layer, drawn as it comes.
+    External(String),
+}
+
+impl StatusKind {
+    pub fn text(&self) -> String {
+        match self {
+            Self::CatalogOffline => tr!(
+                "Catálogo sin conexión · reintentando",
+                "Catalog offline · retrying"
+            )
+            .to_owned(),
+            Self::PreparingDemo => tr!("Preparando demo…", "Preparing demo…").to_owned(),
+            Self::ReadingRewards => tr!("Leyendo recompensas…", "Reading rewards…").to_owned(),
+            Self::UnreliableRead => tr!("Sin lectura fiable", "No reliable read").to_owned(),
+            Self::CardsNotAllRead => tr!(
+                "No se pudieron leer todas las tarjetas",
+                "Could not read every card"
+            )
+            .to_owned(),
+            Self::GameWindowNotFound => tr!(
+                "No se localizó la ventana del juego",
+                "Game window not found"
+            )
+            .to_owned(),
+            Self::RealSelectionInProgress => tr!(
+                "Selección real en curso · prueba omitida",
+                "Live selection in progress · demo skipped"
+            )
+            .to_owned(),
+            Self::LoadingCatalog => tr!("Cargando catálogo…", "Loading catalog…").to_owned(),
+            Self::MissingTestNames => {
+                tr!("Faltan nombres de prueba", "Missing test names").to_owned()
+            }
+            Self::InvalidTestCapture => {
+                tr!("Captura de prueba inválida", "Invalid test capture").to_owned()
+            }
+            Self::External(reason) => reason.clone(),
+        }
+    }
+}
+
 pub enum Message {
-    Idle(&'static str),
+    Idle(Idle),
+    /// Text for a plain-status consumer (the CLI replay check); the window uses `Activity`.
     Status(String),
+    /// The same status as `Status`, structured so the window redraws it on a language change.
+    Activity(StatusKind),
     Show(u64, WindowRect, Vec<Card>, bool),
     Hide(u64),
     /// The Ducat Kiosk overlay, driven by the same log follower.
@@ -90,8 +172,10 @@ const DEMO_PIECES: [&str; 4] = [
     "Alternox Prime Receiver",
 ];
 
-fn status(tx: &Sender, text: impl Into<String>) {
-    let _ = tx.send_blocking(Message::Status(text.into()));
+fn status(tx: &Sender, kind: StatusKind) {
+    let text = kind.text();
+    let _ = tx.send_blocking(Message::Status(text));
+    let _ = tx.send_blocking(Message::Activity(kind));
 }
 
 fn log_path() -> PathBuf {
@@ -391,7 +475,7 @@ fn follow(
         // Below Overlay access nothing reads the game's log, not even to wait for it.
         if !watching.load(Ordering::SeqCst) {
             if !off {
-                let _ = tx.send_blocking(Message::Idle("Lector apagado · acceso Companion"));
+                let _ = tx.send_blocking(Message::Idle(Idle::ReaderOff));
                 off = true;
                 waiting = false;
             }
@@ -403,7 +487,7 @@ fn follow(
             Ok(log) => log,
             Err(_) => {
                 if !waiting {
-                    let _ = tx.send_blocking(Message::Idle("Esperando EE.log"));
+                    let _ = tx.send_blocking(Message::Idle(Idle::WaitingLog));
                     waiting = true;
                 }
                 thread::sleep(Duration::from_secs(2));
@@ -415,7 +499,7 @@ fn follow(
         kiosk.attach(&path);
         let mut tail = Tail::default();
         let mut buffer = [0; 65536];
-        let _ = tx.send_blocking(Message::Idle("Escuchando EE.log"));
+        let _ = tx.send_blocking(Message::Idle(Idle::ListeningLog));
         while !tx.is_closed() {
             if log.changed(&path) || !watching.load(Ordering::SeqCst) {
                 break;
@@ -488,14 +572,15 @@ fn replay_image(
 fn demo_read(
     pool: &[RewardCatalogEntry],
     catalog: &[RewardCatalogEntry],
-) -> Result<Vec<(String, f32)>, &'static str> {
+) -> Result<Vec<(String, f32)>, StatusKind> {
     let names = LocalizedNames::from_market_items("es", ES_NAMES.as_bytes())
-        .ok_or("Faltan nombres de prueba")?;
+        .ok_or(StatusKind::MissingTestNames)?;
     let image = image::load_from_memory(include_bytes!(
         "../tests/fixtures/reward-screen-es-4p-rescaled.png"
     ))
-    .map_err(|_| "Captura de prueba inválida")?;
+    .map_err(|_| StatusKind::InvalidTestCapture)?;
     replay_image(&image, pool, catalog, &names)
+        .map_err(|reason| StatusKind::External(reason.to_owned()))
 }
 
 /// Without a game there is no window to anchor to. The demo still has to appear, so it uses the
@@ -550,7 +635,7 @@ impl CatalogKeeper {
                     return;
                 }
                 _ => {
-                    status(tx, "Catálogo sin conexión · reintentando");
+                    status(tx, StatusKind::CatalogOffline);
                     self.retry_at = Instant::now() + CATALOG_RETRY;
                 }
             }
@@ -604,11 +689,11 @@ impl Worker<'_> {
         let read = if demo {
             let pool = demo_catalog(catalog.map_or(&[], |catalog| catalog.entries.as_slice()));
             let entries = catalog.map_or(pool.as_slice(), |catalog| catalog.entries.as_slice());
-            status(tx, "Preparando demo…");
+            status(tx, StatusKind::PreparingDemo);
             demo_read(&pool, entries)
         } else {
             let Some(catalog) = catalog else {
-                status(tx, "Catálogo sin conexión · reintentando");
+                status(tx, StatusKind::CatalogOffline);
                 return;
             };
             let pool = catalog.pool(&job.paths);
@@ -621,8 +706,9 @@ impl Worker<'_> {
                 pool: &pool,
                 catalog: &catalog.entries,
             };
-            status(tx, "Leyendo recompensas…");
-            let mut result = Err("Sin lectura fiable");
+            status(tx, StatusKind::ReadingRewards);
+            let mut result: Result<Vec<(String, f32)>, StatusKind> =
+                Err(StatusKind::UnreliableRead);
             let mut previous = None;
             for attempt in 1..=MAX_READS {
                 if !alive(job) {
@@ -630,13 +716,15 @@ impl Worker<'_> {
                     return;
                 }
                 let started = Instant::now();
-                result = screen.choices(candidates);
+                result = screen
+                    .choices(candidates)
+                    .map_err(|reason| StatusKind::External(reason.to_owned()));
                 log::info!(
                     "recompensas: intento {attempt} de OCR en {} ms · {}",
                     started.elapsed().as_millis(),
                     match &result {
                         Ok(read) => format!("{} tarjetas", read.len()),
-                        Err(reason) => (*reason).to_owned(),
+                        Err(reason) => reason.text(),
                     }
                 );
                 // The read can start while the cards are still fading in. With no count from the
@@ -651,7 +739,7 @@ impl Worker<'_> {
                     break;
                 }
                 previous = count;
-                result = Err("No se pudieron leer todas las tarjetas");
+                result = Err(StatusKind::CardsNotAllRead);
                 thread::sleep(READ_RETRY);
             }
             result
@@ -672,7 +760,7 @@ impl Worker<'_> {
             match reward_ocr::latest_matched_rect() {
                 Some(rect) => rect,
                 None => {
-                    status(tx, "No se localizó la ventana del juego");
+                    status(tx, StatusKind::GameWindowNotFound);
                     return;
                 }
             }
@@ -794,7 +882,7 @@ fn run(
             if let Some(job) = demo_job(&generation) {
                 worker.run_job(&job, true, catalog.get());
             } else {
-                status(&tx, "Selección real en curso · prueba omitida");
+                status(&tx, StatusKind::RealSelectionInProgress);
             }
             continue;
         }
@@ -814,7 +902,7 @@ fn run(
             // A real screen outlives the catalogue retry only if the load was already running.
             // Keep the job until its screen expires instead of starting a read with no names.
             if !waiting_catalog {
-                status(&tx, "Cargando catálogo…");
+                status(&tx, StatusKind::LoadingCatalog);
                 waiting_catalog = true;
             }
             pending = Some(job);
