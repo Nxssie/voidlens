@@ -176,6 +176,7 @@ pub fn command(dir: &Path) -> Result<bool> {
         }
         ["--replay-check"] => crate::check_replay(dir)?,
         ["--relics"] => relics_check(dir)?,
+        ["--varzia"] => varzia_check(dir)?,
         ["--loadouts"] => {
             let shared = crate::backend::Shared::open(dir)?;
             crate::backend::install_items(&shared, crate::backend::load_items(dir)?);
@@ -212,7 +213,7 @@ pub fn command(dir: &Path) -> Result<bool> {
             )
         }
         ["--help"] => println!(
-            "voidlens [--import RUTA_SQLITE | --set NOMBRE CANTIDAD | --catalog | --prices | --capture-check | --replay-check | --loadouts | --relics]"
+            "voidlens [--import RUTA_SQLITE | --set NOMBRE CANTIDAD | --catalog | --prices | --capture-check | --replay-check | --loadouts | --relics | --varzia]"
         ),
         _ => bail!("Opción desconocida. Usa --help"),
     }
@@ -246,6 +247,46 @@ pub fn history(
         (&slug, now(), serde_json::to_string(&result)?),
     )?;
     Ok(result)
+}
+
+/// Varzia's rotation against the saved inventory, and the sets she sold before.
+fn varzia_check(dir: &Path) -> Result<()> {
+    use crate::{varzia, varzia_view};
+    let schedule = varzia::load(dir).context("Sin rotación de Varzia")?;
+    let shared = crate::backend::Shared::open(dir)?;
+    if let Ok(items) = crate::backend::load_items(dir) {
+        crate::backend::install_items(&shared, items);
+    }
+    let board = varzia_view::board(dir, &shared, &schedule)
+        .context("Sin tabla de reliquias en catalog/relics.json")?;
+    if let Some((rotation, cards)) = &board.current {
+        println!(
+            "{} · hasta {} · {} Aya",
+            rotation.offer.label(),
+            rotation.end,
+            board.aya
+        );
+        for card in cards {
+            println!("{} x{}", card.name, card.held);
+            for line in card.lines.iter().filter(|line| line.lacking) {
+                println!("    falta {} ({}%)", line.name, line.chance);
+            }
+        }
+    }
+    if let Some(next) = &board.next {
+        println!("Después: {} desde {}", next.offer.label(), next.start);
+    }
+    for (past, cards) in &board.past {
+        println!(
+            "{:<20} {} · {} veces · {} reliquias · faltan {}",
+            past.frames.join(" + "),
+            past.runs[0].0,
+            past.runs.len(),
+            cards.len(),
+            varzia_view::lacking(cards)
+        );
+    }
+    Ok(())
 }
 
 /// The planner's top rows from the saved inventory, and the pool of the last fissure in EE.log.
