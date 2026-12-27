@@ -58,7 +58,7 @@ nonce.
 | Destino | Para qué | Qué envía |
 |---|---|---|
 | `www-static.warframe.com` | Estadísticas semanales de Rivens para PC al abrir la pestaña | Nada del jugador |
-| `api.warframestat.us` | Catálogo de objetos | Nada del jugador |
+| `api.warframestat.us` | Catálogo de objetos y, al abrir Varzia en Reliquias, su calendario | Nada del jugador |
 | `drops.warframestat.us` | Tablas oficiales de drops de DE para el Códice, al abrir la pestaña (se guardan en `catalog/codex-1.json` y se renuevan tras 3 días); las búsquedas son locales | Nada del jugador |
 | `wiki.warframe.com` | Armas distintivas y variantes Prime para el filtro de Rivens; en el Códice, la sección de obtención del objeto que abras (solo en memoria) | Nombre del objeto abierto en el Códice |
 | `docs.google.com` | La hoja comunitaria Rolls & Resources, exportada como CSV, con las tiradas recomendadas | Nada del jugador |

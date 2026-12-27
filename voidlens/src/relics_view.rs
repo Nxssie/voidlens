@@ -1,6 +1,6 @@
 //! The RELIQUIAS tab: every relic stack in the synced inventory, with what it pays out on average
 //! in platinum and ducats, its best reward, whether radiant is worth the traces and what the relic
-//! itself sells for. A row opens onto its six rewards.
+//! itself sells for. A row opens onto its six rewards. A switch turns it to Varzia's rotations.
 
 use crate::{
     backend::Shared,
@@ -8,6 +8,7 @@ use crate::{
     collection::{prose, thousands},
     desktop::*,
     relic_plan::{self, Basis, Era, Market, PlanRow, PlanSort, Rarity, Table},
+    varzia_view::VarziaView,
 };
 use gpui::{prelude::*, *};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
@@ -34,6 +35,9 @@ pub struct RelicsView {
     open: Option<String>,
     loading: bool,
     loaded: bool,
+    varzia: Entity<VarziaView>,
+    /// Varzia's rotations instead of the relics held.
+    show_varzia: bool,
 }
 
 struct Loaded {
@@ -73,6 +77,8 @@ fn load(dir: PathBuf, backend: Shared, table: Option<Arc<Table>>) -> Loaded {
 
 impl RelicsView {
     pub fn new(dir: PathBuf, backend: Shared, cx: &mut Context<Self>) -> Self {
+        let varzia = cx.new(|_| VarziaView::new(dir.clone(), backend.clone()));
+        cx.observe(&varzia, |_, _, cx| cx.notify()).detach();
         let mut view = Self {
             dir,
             backend,
@@ -89,6 +95,8 @@ impl RelicsView {
             open: None,
             loading: false,
             loaded: false,
+            varzia,
+            show_varzia: false,
         };
         view.refresh(cx);
         view
@@ -100,6 +108,9 @@ impl RelicsView {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.show_varzia {
+            self.varzia.update(cx, |varzia, cx| varzia.refresh(cx));
+        }
         if self.loading {
             return;
         }
@@ -119,6 +130,14 @@ impl RelicsView {
             });
         })
         .detach();
+    }
+
+    fn set_varzia(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.show_varzia != show {
+            self.show_varzia = show;
+            self.refresh(cx);
+        }
+        cx.notify()
     }
 
     fn owned(&self, reward: &str) -> u32 {
@@ -190,7 +209,7 @@ fn chip(id: impl Into<ElementId>, label: &'static str, on: bool) -> Stateful<Div
         ))
 }
 
-fn rarity_color(rarity: Rarity) -> u32 {
+pub(crate) fn rarity_color(rarity: Rarity) -> u32 {
     match rarity {
         Rarity::Common if current() == Theme::Tenno => 0x774624,
         Rarity::Uncommon if current() == Theme::Tenno => 0x495568,
@@ -204,7 +223,7 @@ fn figure(value: Option<u32>, suffix: &str) -> String {
     value.map_or_else(|| "—".into(), |value| format!("{value}{suffix}"))
 }
 
-fn cell(width: f32, content: Div) -> Div {
+pub(crate) fn cell(width: f32, content: Div) -> Div {
     div().w(px(width)).flex_none().child(content)
 }
 
@@ -468,17 +487,17 @@ impl RelicsView {
 
 impl Render for RelicsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Masthead, title, filters, table head and pager; a row stands 37 px.
+        // Masthead, title, the Varzia switch, filters, table head and pager; a row stands 37 px.
         let width = f32::from(window.viewport_size().width);
         let narrow = compact(width);
         let content = content_width(width);
         let height = f32::from(window.viewport_size().height)
             - if narrow {
-                300.
+                344.
             } else if content < 1300. {
-                420.
+                464.
             } else {
-                372.
+                416.
             };
         // A two-line row stands about 62 px; the table's heading is gone in a docked window.
         let rows = if narrow {
@@ -500,13 +519,31 @@ impl Render for RelicsView {
                     tr!("Reliquias", "Relics"),
                     if narrow { 22. } else { 30. },
                 ))
-                .when(!narrow, |head| {
+                .when(!narrow && !self.show_varzia, |head| {
                     head.child(div().max_w(px(420.)).child(prose(tr!(
                         "Todas se valoran con el mismo refinamiento: intactas, o maxeadas a radiante. Radiante indica cuánto sube el valor medio al refinar. Selecciona una para ver sus recompensas.",
                         "All are valued at the same refinement: intact, or maxed to radiant. Radiant shows how much the average value rises when refining. Select one to see its rewards."
                     ))))
                 }),
         );
+        let mut switch = div().flex().gap(px(6.));
+        for (varzia, key, label) in [
+            (false, "held", tr!("MIS RELIQUIAS", "MY RELICS")),
+            (true, "varzia", tr!("VARZIA", "VARZIA")),
+        ] {
+            switch = switch.child(
+                chip(
+                    SharedString::from(format!("relics-{key}")),
+                    label,
+                    self.show_varzia == varzia,
+                )
+                .on_click(cx.listener(move |v, _, _, cx| v.set_varzia(varzia, cx))),
+            );
+        }
+        sheet = sheet.child(switch);
+        if self.show_varzia {
+            return sheet.child(self.varzia.clone());
+        }
         if self.rows.is_empty() {
             let note = if !self.loaded || self.loading {
                 tr!("Leyendo tus reliquias…", "Reading your relics…")

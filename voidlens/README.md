@@ -97,6 +97,11 @@ segundos sobre el juego las cinco mejores recompensas de las reliquias que ha ca
 con la probabilidad de que salga cada una y lo que vale de media la mejor carta. `voidlens --relics`
 imprime lo mismo en la terminal.
 
+Dentro de Reliquias, **Varzia** enseña las que vende ahora por Aya con las piezas que te faltan de
+cada una, hasta cuándo están, qué viene después y el historial de rotaciones; abre una para ver sus
+reliquias. No se sabe qué llevaron los eventos Last Chance, así que no salen en el historial.
+`voidlens --varzia` lo imprime en la terminal.
+
 Solo corre una copia por carpeta de datos: abrir Void Lens otra vez trae al frente la ventana que
 ya estaba abierta.
 
@@ -217,6 +222,7 @@ voidlens/game-builds.json        builds de cada warframe de la última sincroniz
 voidlens/builds.json             builds del editor, una por warframe
 voidlens/overframe-frames.json   perfiles de stats de Overframe para las recomendaciones de Builds
 voidlens/catalog/sol-nodes.json  nodos del mapa estelar con su facción (se renueva cada semana)
+voidlens/catalog/varzia.json     calendario de Varzia (se renueva cada 6 horas al abrirlo)
 voidlens/catalog/codex-1.json    tablas de drops del Códice (se renuevan cada 3 días)
 ```
 

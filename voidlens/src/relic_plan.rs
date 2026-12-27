@@ -257,6 +257,10 @@ impl Table {
         Self::parse(&fs::read(dir.join("catalog/relics.json")).ok()?)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = &Relic> {
+        self.relics.values()
+    }
+
     pub fn get(&self, path: &str) -> Option<&Relic> {
         self.relics.get(path)
     }

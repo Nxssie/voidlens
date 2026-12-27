@@ -293,7 +293,7 @@ impl KioskSession {
         if let Some(poller) = self.poller.take() {
             self.retired_pollers.push(poller);
         }
-        self.machine = kiosk_log::KioskLogMachine::default();
+        self.machine.retire();
         self.active_session = None;
         kiosk_view.clear();
         if std::mem::take(&mut self.overlay_up) {

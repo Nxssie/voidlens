@@ -47,6 +47,8 @@ mod text_field;
 mod theme;
 mod thumbs;
 mod updater;
+mod varzia;
+mod varzia_view;
 mod watcher;
 
 // Share the same matcher, translations and log grammar as the legacy UI.
