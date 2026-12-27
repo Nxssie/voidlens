@@ -33,6 +33,11 @@
 //! stays a close report, never a verdict: whichever witness arrives first opens the grace
 //! window, and the rebuild markers arriving inside it cancel the teardown.
 //!
+//! `InventoryTest.swf` is not the kiosk's own: the ordinary inventory, in the orbiter or a relay,
+//! is the same screen in another mode (EE.log 2026-12-27 has `CurrMode: Inventory` twice and
+//! `CurrMode: Selling Prime Parts` once). So the mode line decides, and the screen being built
+//! only counts while the last mode named was the kiosk's, which is how a popup's return reads.
+//!
 //! What the log deliberately does *not* decide is whether the grid is readable. Presence and
 //! readability were one question here for a while, keyed off the OCR miss streak, and every
 //! hiccup in the reader (a scroll the tracker could not measure, a frame that located no
@@ -47,7 +52,12 @@ pub enum KioskLogEvent {
     KioskClosed,
 }
 
-const MODE_MARKER: &str = "InventoryTest - CurrMode: Selling Prime Parts";
+/// Names what the inventory screen is about to be used for, before the screen is built.
+const MODE_MARKER: &str = "InventoryTest - CurrMode: ";
+const KIOSK_MODE: &str = "Selling Prime Parts";
+/// The screen being built. `TopMenu: Queuing …InventoryTest.swf` is left out on purpose: it is
+/// written before the mode line, when the last mode known is still the previous visit's.
+const CREATED_MARKER: &str = "Created /Lotus/Interface/InventoryTest.swf";
 const SWF_MARKER: &str = "/Lotus/Interface/InventoryTest.swf";
 const POPULATE_MARKER: &str = "PopulateGrid()";
 /// The kiosk's teardown line, written as the screen goes away, including mid-visit rebuilds
@@ -61,10 +71,19 @@ const SUBSCRIBE_MARKER: &str = "Subscribing for /Lotus/Interface/";
 #[derive(Default)]
 pub struct KioskLogMachine {
     open: bool,
+    /// Whether the last mode line named the kiosk.
+    kiosk_mode: bool,
     carry: Vec<u8>,
 }
 
 impl KioskLogMachine {
+    /// Forget the visit but not the mode: a popup's return can come after the visit was retired,
+    /// with no mode line of its own.
+    pub fn retire(&mut self) {
+        self.open = false;
+        self.carry.clear();
+    }
+
     /// Feed raw log bytes; complete lines only are processed, partial tails are carried over,
     /// same contract as `RewardLogMachine::observe_bytes`, because both machines are fed from the
     /// same byte stream.
@@ -103,13 +122,20 @@ impl KioskLogMachine {
     /// that ends it is recognised when it arrives.
     pub fn adopt_open(&mut self) {
         self.open = true;
+        self.kiosk_mode = true;
     }
 
     pub fn observe_line(&mut self, line: &str) -> Vec<KioskLogEvent> {
+        let mode = line
+            .split_once(MODE_MARKER)
+            .map(|(_, mode)| mode.trim() == KIOSK_MODE);
+        if let Some(kiosk) = mode {
+            self.kiosk_mode = kiosk;
+        }
         if self.open {
             // Close before anything else: the exit line and the open lines both name the
             // screen, and a session that is ending has nothing else worth reporting.
-            if line.contains(CLOSE_MARKER) || input_left_the_kiosk(line) {
+            if line.contains(CLOSE_MARKER) || input_left_the_kiosk(line) || mode == Some(false) {
                 self.open = false;
                 return vec![KioskLogEvent::KioskClosed];
             }
@@ -118,7 +144,7 @@ impl KioskLogMachine {
             }
             return Vec::new();
         }
-        if line.contains(MODE_MARKER) || line.contains(SWF_MARKER) {
+        if mode == Some(true) || (self.kiosk_mode && line.contains(CREATED_MARKER)) {
             self.open = true;
             return vec![KioskLogEvent::KioskOpened];
         }
@@ -157,12 +183,50 @@ mod tests {
         );
     }
 
+    /// The player's own inventory is the same screen in another mode, in the orbiter or a relay
+    /// (EE.log 2026-12-27, t=2878.728 to t=2889.762). Reading it is not the overlay's business,
+    /// whether or not a kiosk was visited before.
     #[test]
-    fn swf_marker_also_opens() {
+    fn the_ordinary_inventory_is_not_the_kiosk() {
+        let transcript = [
+            "2878.728 Script [Info]: TopMenu.lua: TopMenu: Queuing /Lotus/Interface/InventoryTest.swf",
+            "2879.132 Script [Info]: InventoryTest.lua: USE SLOW UPDATE TOUCH BUTTONS\tfalse",
+            "2879.132 Script [Info]: InventoryTest.lua: InventoryTest - CurrMode: Inventory",
+            "2879.133 Script [Info]: InventoryTest.lua: DBG: HudVis 1",
+            "2879.136 Script [Info]: InventoryTest.lua: PopulateGrid()",
+            "2879.167 Sys [Info]: Created /Lotus/Interface/InventoryTest.swf",
+            SUBSCRIBE_LINE,
+            "2889.762 Script [Info]: InventoryTest.lua: DBG: HudVis 0",
+        ];
         let mut m = KioskLogMachine::default();
-        assert!(
-            m.observe_line(SWF_LINE)
-                .contains(&KioskLogEvent::KioskOpened)
+        for line in transcript {
+            assert!(m.observe_line(line).is_empty(), "{line}");
+        }
+        assert!(!KioskLogMachine::state_after(
+            format!("{}\n", transcript[..7].join("\n")).as_bytes()
+        ));
+        let _ = m.observe_line(MODE_LINE);
+        let _ = m.observe_line(HUD_VIS_ZERO_LINE);
+        m.retire();
+        for line in transcript {
+            assert!(m.observe_line(line).is_empty(), "after a kiosk: {line}");
+        }
+    }
+
+    /// The screen alone says nothing until a mode line has named the kiosk.
+    #[test]
+    fn the_screen_without_a_mode_does_not_open() {
+        let mut m = KioskLogMachine::default();
+        assert!(m.observe_line(SWF_LINE).is_empty());
+    }
+
+    #[test]
+    fn another_mode_closes_the_session() {
+        let mut m = KioskLogMachine::default();
+        let _ = m.observe_line(MODE_LINE);
+        assert_eq!(
+            m.observe_line("InventoryTest.lua: InventoryTest - CurrMode: Inventory"),
+            vec![KioskLogEvent::KioskClosed]
         );
     }
 

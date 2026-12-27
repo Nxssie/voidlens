@@ -282,7 +282,7 @@ fn a_second_visit_starts_a_fresh_poller() {
 
     let t0 = Instant::now();
     let settled = after_grace(t0);
-    session.observe(SWF_LINE.as_bytes(), &kiosk, &|| (), &spawns.hook(), t0);
+    session.observe(MODE_LINE.as_bytes(), &kiosk, &|| (), &spawns.hook(), t0);
     session.observe(CLOSE_LINE.as_bytes(), &kiosk, &|| (), &spawns.hook(), t0);
     assert!(
         session.take_close(&kiosk, &|| (), settled),
